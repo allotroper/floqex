@@ -1,0 +1,6 @@
+*
+!.gitignore
+!default.conf
+!default.conf.example
+!production.conf.example
+!test.conf.example

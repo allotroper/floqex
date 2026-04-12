@@ -1,0 +1,43 @@
+server {
+    listen 80;
+    server_name _;
+
+    location /api/ {
+        rewrite ^/api/?(.*)$ /$1 break;
+        proxy_pass http://api:3000;
+        include /etc/nginx/proxy.conf;
+    }
+
+    location / {
+        root /usr/share/nginx/html/floqexai-index;
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+server {
+    listen 3001;
+    http2 on;
+    server_name _;
+
+    location / {
+        grpc_pass grpc://api:3001;
+        grpc_set_header Host $host;
+        grpc_read_timeout 600s;
+        grpc_send_timeout 600s;
+        client_max_body_size 0;
+    }
+}
+
+server {
+    listen 3002;
+    http2 on;
+    server_name _;
+
+    location / {
+        grpc_pass grpc://microservice:3002;
+        grpc_set_header Host $host;
+        grpc_read_timeout 600s;
+        grpc_send_timeout 600s;
+        client_max_body_size 0;
+    }
+}

@@ -1,0 +1,38 @@
+package app
+
+import (
+	"encoding/json"
+
+	"github.com/gin-gonic/gin"
+	"github.com/thedevsaddam/govalidator"
+
+	"github.com/allotroper/floqex/api/app/http/requests"
+)
+
+type SaveAppWorkflowRequest struct {
+	WorkspaceID string          `valid:"workspace_id" uri:"workspace_id"`
+	AppID       string          `valid:"app_id" uri:"app_id"`
+	Graph       json.RawMessage `valid:"graph" json:"graph"`
+}
+
+func SaveAppWorkflow(data interface{}, c *gin.Context) map[string][]string {
+	rules := govalidator.MapData{
+		"workspace_id": []string{"required", "snowflake"},
+		"app_id":       []string{"required", "snowflake"},
+		"graph":        []string{"required"},
+	}
+	messages := govalidator.MapData{
+		"workspace_id": []string{
+			"required:工作空间 ID 为必填项",
+			"snowflake:工作空间 ID 格式无效",
+		},
+		"app_id": []string{
+			"required:应用 ID 为必填项",
+			"snowflake:应用 ID 格式无效",
+		},
+		"graph": []string{
+			"required:画板数据为必填项",
+		},
+	}
+	return requests.Validation(data, rules, messages)
+}

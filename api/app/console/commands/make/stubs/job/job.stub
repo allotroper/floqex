@@ -1,0 +1,13 @@
+package {{ParentFolderName}}
+
+const {{StructNamePlural}}Queue = "default"
+
+type {{StructNamePlural}}Job struct {
+    // Put fields in here
+
+}
+
+func (j *{{StructNamePlural}}Job) Handle() {
+	// TODO
+
+}

@@ -1,0 +1,26 @@
+package {{ParentFolderName}}
+
+import (
+    "github.com/gin-gonic/gin"
+    "{{AppName}}/app/http/controllers"
+)
+
+type {{StructName}} struct {
+    controllers.BaseController
+}
+
+func (con *{{StructName}}) Show(c *gin.Context) {
+
+}
+
+func (con *{{StructName}}) Store(c *gin.Context) {
+
+}
+
+func (con *{{StructName}}) Update(c *gin.Context) {
+
+}
+
+func (con *{{StructName}}) Destroy(c *gin.Context) {
+
+}

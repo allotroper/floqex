@@ -1,0 +1,68 @@
+syntax = "proto3";
+package dataset;
+option go_package = "github.com/allotroper/floqex/microservice/app/rpc/pb/server/dataset";
+
+
+message HitTestingRequest{
+  string dataset = 1;
+  string query = 2;
+  string retrievalMethod = 3;
+}
+
+message HitTestingResponse{
+  string results = 1;
+}
+
+message SearchSegmentsRequest{
+  string dataset = 1;
+  string query = 2;
+  string retrievalMethod = 3;
+  string segmentType = 4;
+}
+
+message SearchSegmentsResponse{
+  string results = 1;
+}
+
+message WriteSegmentRequest{
+  string dataset = 1;
+  string content = 2;
+  string indexNodeId = 3;
+  string indexNodeHash = 4;
+  string source = 5;
+  int32 startIndex = 6;
+  string segmentType = 7;
+  repeated string keywords = 8;
+  bool isAutoKeyword = 9;
+}
+
+message WriteSegmentResponse{
+  string indexNodeId = 1;
+  string indexNodeHash = 2;
+  repeated string keywords = 3;
+}
+
+message DeleteSegmentNodesRequest{
+  string dataset = 1;
+  repeated string nodeIds = 2;
+}
+
+message DeleteSegmentNodesResponse{
+  bool deleted = 1;
+}
+
+message DeleteDatasetCollectionRequest{
+  string dataset = 1;
+}
+
+message DeleteDatasetCollectionResponse{
+  bool deleted = 1;
+}
+
+service DatasetService{
+  rpc HitTesting(HitTestingRequest) returns (HitTestingResponse);
+  rpc SearchSegments(SearchSegmentsRequest) returns (SearchSegmentsResponse);
+  rpc WriteSegment(WriteSegmentRequest) returns (WriteSegmentResponse);
+  rpc DeleteSegmentNodes(DeleteSegmentNodesRequest) returns (DeleteSegmentNodesResponse);
+  rpc DeleteDatasetCollection(DeleteDatasetCollectionRequest) returns (DeleteDatasetCollectionResponse);
+}

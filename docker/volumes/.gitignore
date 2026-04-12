@@ -1,0 +1,8 @@
+*
+!.gitignore
+!pg/
+!redis/
+!minio/
+!rabbitmq/
+!weaviate/
+!html/

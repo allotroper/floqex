@@ -1,0 +1,6 @@
+*
+!.gitignore
+!conf.d/
+!certs/
+!nginx.conf
+!proxy.conf

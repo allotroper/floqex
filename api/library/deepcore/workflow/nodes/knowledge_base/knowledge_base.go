@@ -1,0 +1,221 @@
+package knowledge_base
+
+import (
+	"context"
+	"strings"
+
+	"github.com/allotroper/floqex/api/app/services/dataset"
+	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/icons"
+	nodeutils "github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/utils"
+)
+
+type Node struct {
+	base.Node
+
+	DatabaseID      string                     `json:"database_id"`
+	RetrievalMethod *knowledge.RetrievalMethod `json:"retrieval_method,omitempty"`
+}
+
+func Create() (node *Node) {
+	node = new(Node)
+	node.ID = "knowledge_base"
+	node.Name = "知识库"
+	node.Description = "从知识库检索分段"
+	node.IconSvg = icons.KnowledgeBase
+	node.Slug = constant.NodeObjectSlugKnowledgeBase
+	node.Inputs = &base.Inputs{Data: []base.Input{
+		{Name: "query", Type: constant.ParameterTypeString},
+	}}
+	node.Outputs = &base.Outputs{Data: []base.Output{
+		{Name: "segment_results", Type: constant.ParameterTypeArray},
+	}}
+	return
+}
+
+func (node *Node) Convert() base.WorkflowNode {
+	node.Node.Convert()
+	return node
+}
+
+func cloneRetrievalMethod(src *knowledge.RetrievalMethod) knowledge.RetrievalMethod {
+	if src == nil {
+		return knowledge.RetrievalMethod{}
+	}
+	rm := *src
+	if src.ScoreThreshold != nil {
+		v := *src.ScoreThreshold
+		rm.ScoreThreshold = &v
+	}
+	if src.Weights != nil {
+		w := *src.Weights
+		if src.Weights.Vector != nil {
+			vv := *src.Weights.Vector
+			w.Vector = &vv
+		}
+		if src.Weights.Keyword != nil {
+			kw := *src.Weights.Keyword
+			w.Keyword = &kw
+		}
+		rm.Weights = &w
+	}
+	return rm
+}
+
+// mergeDatasetEmbeddingIntoWorkflowVector 仅用知识库侧索引对应的向量模型字段覆盖工作流权重中的 vector（线性权重等仍保留工作流配置）。
+func mergeDatasetEmbeddingIntoWorkflowVector(rm *knowledge.RetrievalMethod, dsRetrieval *knowledge.RetrievalMethod) {
+	if rm == nil || dsRetrieval == nil || dsRetrieval.Weights == nil || dsRetrieval.Weights.Vector == nil {
+		return
+	}
+	src := dsRetrieval.Weights.Vector
+	if rm.Weights == nil {
+		rm.Weights = &knowledge.Weights{}
+	}
+	if rm.Weights.Vector == nil {
+		rm.Weights.Vector = &knowledge.WeightVector{}
+	}
+	v := rm.Weights.Vector
+	wfWeight := v.Weight
+	v.EmbeddingModel = src.EmbeddingModel
+	v.EmbeddingModelId = src.EmbeddingModelId
+	v.EmbeddingModelOverride = src.EmbeddingModelOverride
+	v.EmbeddingProviderId = src.EmbeddingProviderId
+	if wfWeight != 0 {
+		v.Weight = wfWeight
+	} else if src.Weight > 0 {
+		v.Weight = src.Weight
+	}
+}
+
+func (node *Node) buildRetrievalMethod(dsRetrieval *knowledge.RetrievalMethod) knowledge.RetrievalMethod {
+	var rm knowledge.RetrievalMethod
+	if node.RetrievalMethod != nil {
+		rm = cloneRetrievalMethod(node.RetrievalMethod)
+	}
+	if rm.TopK <= 0 {
+		rm.TopK = 5
+	}
+	mergeDatasetEmbeddingIntoWorkflowVector(&rm, dsRetrieval)
+	return rm
+}
+
+func (node *Node) Run(ctx context.Context) base.NodeRunResult {
+	events := make(chan base.Event)
+	finalCh := make(chan base.FinalResult, 1)
+	close(events)
+
+	go func() {
+		out := node.Outputs
+		if out == nil {
+			out = &base.Outputs{Data: []base.Output{}}
+		}
+
+		databaseID := node.DatabaseID
+		if databaseID == "" {
+			databaseID = nodeutils.GetInputString(node.Inputs, "database_id")
+		}
+		if databaseID == "" {
+			finalCh <- base.FinalResult{
+				Status:  base.RunStatusFailed,
+				Inputs:  node.Inputs,
+				Outputs: out,
+				Error:   "知识库节点缺少 database_id 参数",
+			}
+			return
+		}
+
+		ds, err := dataset.GetDataset(databaseID)
+		if err != nil {
+			finalCh <- base.FinalResult{
+				Status:  base.RunStatusFailed,
+				Inputs:  node.Inputs,
+				Outputs: out,
+				Error:   err.Error(),
+			}
+			return
+		}
+		if ds.ID == "" {
+			finalCh <- base.FinalResult{
+				Status:  base.RunStatusFailed,
+				Inputs:  node.Inputs,
+				Outputs: out,
+				Error:   "知识库不存在",
+			}
+			return
+		}
+
+		query := nodeutils.GetInputString(node.Inputs, "query")
+		if query == "" {
+			finalCh <- base.FinalResult{
+				Status:  base.RunStatusFailed,
+				Inputs:  node.Inputs,
+				Outputs: out,
+				Error:   "知识库节点缺少 query 输入",
+			}
+			return
+		}
+
+		if ds.RetrievalMethodStruct == nil {
+			finalCh <- base.FinalResult{
+				Status:  base.RunStatusFailed,
+				Inputs:  node.Inputs,
+				Outputs: out,
+				Error:   "知识库未配置检索/索引信息",
+			}
+			return
+		}
+
+		retrievalMethod := node.buildRetrievalMethod(ds.RetrievalMethodStruct)
+		if strings.TrimSpace(retrievalMethod.SearchMethod) == "" {
+			finalCh <- base.FinalResult{
+				Status:  base.RunStatusFailed,
+				Inputs:  node.Inputs,
+				Outputs: out,
+				Error:   "知识库节点未在工作流中配置检索方式（retrieval_method）",
+			}
+			return
+		}
+
+		docs, err := dataset.SearchSegments(ctx, ds, query, retrievalMethod)
+		if err != nil {
+			finalCh <- base.FinalResult{
+				Status:  base.RunStatusFailed,
+				Inputs:  node.Inputs,
+				Outputs: out,
+				Error:   err.Error(),
+			}
+			return
+		}
+
+		texts := make([]string, 0, len(docs))
+		for _, doc := range docs {
+			if doc.PageContent != "" {
+				texts = append(texts, doc.PageContent)
+			}
+		}
+		var outVal interface{} = texts
+		if o := nodeutils.FindOutput(out, "segment_results"); o != nil {
+			nodeutils.SetOutputValue(o, outVal)
+		} else {
+			out.Data = append(out.Data, base.Output{
+				Name:  "segment_results",
+				Type:  constant.ParameterTypeArray,
+				Value: &outVal,
+			})
+		}
+
+		finalCh <- base.FinalResult{
+			Status:  base.RunStatusSuccess,
+			Inputs:  node.Inputs,
+			Outputs: out,
+		}
+	}()
+
+	return base.NodeRunResult{
+		Events: events,
+		Final:  func() base.FinalResult { return <-finalCh },
+		Cancel: func() {},
+	}
+}

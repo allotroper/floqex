@@ -1,0 +1,21 @@
+package {{ParentFolderName}}
+
+import (
+    "{{AppName}}/app/models/{{PackageName}}"
+)
+
+func Make{{StructNamePlural}}(count int) []{{PackageName}}.{{StructName}} {
+
+    var objs []{{PackageName}}.{{StructName}}
+
+    // faker.SetGenerateUniqueValues(true)
+
+    for i := 0; i < count; i++ {
+        {{VariableName}}Model := {{PackageName}}.{{StructName}}{
+            // TODO
+        }
+        objs = append(objs, {{VariableName}}Model)
+    }
+
+    return objs
+}

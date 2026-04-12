@@ -1,0 +1,95 @@
+package index_processor
+
+import (
+	"errors"
+	"github.com/google/uuid"
+	"strings"
+	"github.com/allotroper/floqex/api/library/deepcore/cleaner"
+	"github.com/allotroper/floqex/api/library/deepcore/document"
+	"github.com/allotroper/floqex/api/library/deepcore/extractor"
+	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
+	"github.com/allotroper/floqex/api/library/deepcore/model"
+	_splitter "github.com/allotroper/floqex/api/library/deepcore/splitter"
+	"github.com/allotroper/floqex/api/library/hash"
+)
+
+const IndexTypeParagraph = "text"
+
+type ParagraphIndex struct {
+}
+
+func (pi *ParagraphIndex) Extract(container extractor.ExtractContainer, args ...interface{}) ([]document.Document, error) {
+	if len(args) == 0 {
+		return nil, errors.New("args is empty")
+	}
+
+	processingRule, ok := args[0].(knowledge.ProcessRule)
+	if !ok {
+		return nil, errors.New("args is not knowledge.ProcessRule")
+	}
+
+	extract, err := extractor.Extract(
+		container,
+		processingRule.Mode == knowledge.ModeAutomatic ||
+			processingRule.Mode == knowledge.ModeHierarchical,
+		nil,
+	)
+
+	if err != nil {
+		return nil, err
+	}
+
+	return extract, nil
+}
+
+func (pi *ParagraphIndex) Transform(documents []document.Document, args ...interface{}) ([]document.Document, error) {
+	if len(args) == 0 {
+		return nil, errors.New("args is empty")
+	}
+
+	processingRule, ok := args[0].(knowledge.ProcessRule)
+	if !ok {
+		return nil, errors.New("args is not knowledge.ProcessRule")
+	}
+
+	var rules knowledge.Rules
+	if processingRule.Mode == knowledge.ModeAutomatic {
+		rules = knowledge.AutomaticRules()
+	} else {
+		rules = processingRule.Rules
+	}
+
+	if rules.Segmentation.Separator == "" {
+		return nil, errors.New("segmentation is nil")
+	}
+
+	splitter, _ := getSplitter(
+		processingRule.Mode,
+		rules.Segmentation.Separator,
+		rules.Segmentation.MaxTokens,
+		rules.Segmentation.ChunkOverlap,
+		args[1].(*model.Entity),
+	)
+
+	allDocs := []document.Document{}
+	for _, doc := range documents {
+		doc.PageContent = cleaner.Clean(doc.PageContent, processingRule)
+		docNodes := _splitter.SplitDocuments(splitter, []document.Document{doc})
+
+		for _, docNode := range docNodes {
+			if strings.TrimSpace(docNode.PageContent) == "" {
+				continue
+			}
+
+			docNode.MetaData.DocumentId = uuid.New().String()
+			docNode.MetaData.DocumentHash = hash.TextHash(docNode.PageContent)
+			docNode.PageContent = cleaner.RemoveLeadingSymbols(docNode.PageContent)
+			if docNode.PageContent == "" {
+				continue
+			}
+			allDocs = append(allDocs, docNode)
+		}
+	}
+
+	return allDocs, nil
+}

@@ -1,0 +1,10 @@
+FROM node:lts-alpine
+
+WORKDIR /floqex/frontend
+
+COPY package.json package-lock.json ./
+RUN npm ci
+
+COPY . .
+
+CMD ["sh", "-c", "npm run dev"]

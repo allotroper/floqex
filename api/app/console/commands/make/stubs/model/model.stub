@@ -1,0 +1,27 @@
+package {{PackageName}}
+
+import (
+	"gorm.io/gorm"
+    "{{AppName}}/app/models"
+    "{{AppName}}/library/database"
+)
+
+type {{StructName}} struct {
+    models.BaseModel
+
+    // Put fields in here
+
+    models.CommonTimestampsField
+}
+
+func ({{VariableName}} *{{StructName}}) Create() *gorm.DB {
+    return database.DB.Create(&{{VariableName}})
+}
+
+func ({{VariableName}} *{{StructName}}) Save() *gorm.DB {
+    return database.DB.Save(&{{VariableName}})
+}
+
+func ({{VariableName}} *{{StructName}}) Delete() *gorm.DB {
+    return database.DB.Delete(&{{VariableName}})
+}

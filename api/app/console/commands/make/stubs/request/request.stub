@@ -1,0 +1,21 @@
+package {{ParentFolderName}}
+
+import (
+    "github.com/gin-gonic/gin"
+    "github.com/thedevsaddam/govalidator"
+    "{{AppName}}/app/http/requests"
+)
+
+type {{StructName}}Request struct {
+}
+
+func {{StructName}}(data interface{}, c *gin.Context) map[string][]string {
+
+    rules := govalidator.MapData{
+
+    }
+    messages := govalidator.MapData{
+
+    }
+    return requests.Validation(data, rules, messages)
+}

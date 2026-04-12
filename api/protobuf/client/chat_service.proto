@@ -1,0 +1,18 @@
+syntax = "proto3";
+package dataset;
+option go_package = "github.com/allotroper/floqex/api/app/rpc/pb/client/chat";
+
+message SendMessageRequest {
+  map<string, string> params = 1;
+}
+
+message SendMessageResponse {
+  map<string, string> result = 1;
+  string delta = 2;
+  bool completed = 3;
+  string error = 4;
+}
+
+service ChatService{
+  rpc SendMessage(SendMessageRequest) returns (stream SendMessageResponse);
+}

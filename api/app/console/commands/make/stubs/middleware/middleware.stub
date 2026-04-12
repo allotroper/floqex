@@ -1,0 +1,14 @@
+package {{ParentFolderName}}
+
+import (
+	"github.com/gin-gonic/gin"
+)
+
+func {{StructNamePlural}}() gin.HandlerFunc {
+
+	return func(c *gin.Context) {
+	    // TODO
+
+		c.Next()
+	}
+}

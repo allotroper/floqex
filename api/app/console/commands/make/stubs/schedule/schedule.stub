@@ -1,0 +1,21 @@
+package {{ParentFolderName}}
+
+var {{StructName}}Scheduler {{StructName}}
+
+type {{StructName}} struct {
+	Spec string
+}
+
+func (s *{{StructName}}) Schedule() string {
+	return s.Spec
+}
+
+func (s *{{StructName}}) Run() {
+    // TODO
+}
+
+func init() {
+	{{StructName}}Scheduler = {{StructName}}{
+		Spec: "* * * * * *",
+	}
+}

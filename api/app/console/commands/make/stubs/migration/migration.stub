@@ -1,0 +1,30 @@
+package {{ParentFolderName}}
+
+import (
+    "database/sql"
+    "{{AppName}}/app/models"
+    "{{AppName}}/library/migrate"
+
+    "gorm.io/gorm"
+)
+
+func init() {
+
+    type {{StructName}} struct {
+        models.BaseModel
+
+        // fields
+
+        models.CommonTimestampsField
+    }
+
+    up := func(migrator gorm.Migrator, DB *sql.DB) {
+        migrator.AutoMigrate(&{{StructName}}{})
+    }
+
+    down := func(migrator gorm.Migrator, DB *sql.DB) {
+        migrator.DropTable(&{{StructName}}{})
+    }
+
+    migrate.Add("{{FileName}}", up, down)
+}

@@ -1,0 +1,162 @@
+package routes
+
+import (
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/app"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/dataset"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/meta"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/plaza"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/provider"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/storage"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/workflow"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/workspace"
+	"github.com/allotroper/floqex/api/app/http/middlewares"
+
+	"github.com/gin-gonic/gin"
+)
+
+func RegisterAPIRoutes(r *gin.Engine) {
+
+	v1 := r.Group("/v1")
+	metaController := new(meta.MetaController)
+	v1.GET("/meta/about", metaController.About)
+
+	RegisterAuthRoutes(v1)
+
+	workflowRoutes := v1.Group("/workflows")
+	{
+		nodeObjectController := new(workflow.NodeObjectController)
+		workflowRoutes.GET("/node-objects", nodeObjectController.Show)
+	}
+
+	providerRoutes := v1.Group("/providers")
+	providerController := new(provider.ProviderController)
+	{
+		providerRoutes.GET("/plates/:base", providerController.ShowPlates)
+	}
+
+	plazaRoutes := v1.Group("/plaza/workspace/:workspace_id")
+	plazaRoutes.Use(middlewares.AuthJWT(), middlewares.CheckWorkspaces())
+	{
+		plazaController := new(plaza.PlazaController)
+		plazaRoutes.GET("/apps/released", plazaController.ShowReleasedApps)
+		plazaRoutes.GET("/apps/:app_id/conversations/:conversation_id", plazaController.ShowConversation)
+		plazaRoutes.GET("/apps/:app_id/conversations", plazaController.ShowConversations)
+		plazaRoutes.POST("/apps/:app_id/run", plazaController.RunReleasedApp)
+	}
+
+	workspaceRoutes := v1.Group("/workspace")
+	{
+		workspaceController := new(workspace.WorkspaceController)
+		workspaceRoutes.POST("", workspaceController.Store)
+		workspaceRoutes.POST("/join", middlewares.AuthJWT(), workspaceController.JoinByCode)
+
+		workspaceWithIdRoutes := workspaceRoutes.Group("/:workspace_id")
+		workspaceWithIdRoutes.Use(middlewares.AuthJWT(), middlewares.CheckWorkspaces())
+
+		workspaceWithIdRoutes.PUT("", workspaceController.Update)
+		workspaceWithIdRoutes.DELETE("", workspaceController.Destroy)
+		workspaceWithIdRoutes.GET("/invite-code", workspaceController.ShowInviteCode)
+		workspaceWithIdRoutes.GET("/invite-records", workspaceController.ShowInviteRecords)
+		workspaceWithIdRoutes.GET("/members", workspaceController.ShowMembers)
+		workspaceWithIdRoutes.DELETE("/members/:user_id", workspaceController.RemoveMember)
+		workspaceWithIdRoutes.POST("/leave", workspaceController.LeaveWorkspace)
+
+		workspaceProviderRoutes := workspaceWithIdRoutes.Group("/providers")
+		{
+			workspaceProviderRoutes.GET("", providerController.Show)
+			workspaceProviderRoutes.POST("", providerController.Store)
+			workspaceProviderRoutes.PUT("/:provider_id", providerController.Update)
+			workspaceProviderRoutes.DELETE("/:provider_id", providerController.Destroy)
+
+			workspaceProviderRoutes.POST("/:provider_id/models", providerController.AddModel)
+			workspaceProviderRoutes.PUT("/:provider_id/models/:model_id", providerController.UpdateModel)
+			workspaceProviderRoutes.DELETE("/:provider_id/models/:model_id", providerController.RemoveModel)
+		}
+
+		appRoutes := workspaceWithIdRoutes.Group("/apps")
+		{
+			appController := new(app.AppController)
+			appRoutes.GET("", appController.Show)
+			appRoutes.POST("", appController.Store)
+			appRoutes.GET("/:app_id", appController.Detail)
+			appRoutes.PUT("/:app_id", appController.Update)
+			appRoutes.DELETE("/:app_id", appController.Destroy)
+			appRoutes.GET("/:app_id/release", appController.ShowRelease)
+			appRoutes.POST("/:app_id/release", appController.Release)
+
+			appChatRoutes := appRoutes.Group("/:app_id/conversations")
+			{
+				appChatController := new(app.ConversationController)
+				appChatRoutes.GET("", appChatController.Show)
+				appChatRoutes.POST("", appChatController.Store)
+				appChatRoutes.PUT("/:conversation_id", appChatController.Update)
+				appChatRoutes.DELETE("/:conversation_id", appChatController.Destroy)
+			}
+
+			appWorkflowRoutes := appRoutes.Group("/:app_id/workflows")
+			{
+				appWorkflowDrawRoutes := appWorkflowRoutes.Group("/draws")
+				{
+					appWorkflowController := new(app.WorkflowController)
+					appWorkflowDrawRoutes.GET("", appWorkflowController.Show)
+					appWorkflowDrawRoutes.POST("", appWorkflowController.Store)
+					appWorkflowDrawRoutes.POST("/run", appWorkflowController.Run)
+					appWorkflowDrawRoutes.POST("/run/:run_id/stop", appWorkflowController.StopRun)
+				}
+			}
+
+			appMemoryRoutes := appRoutes.Group("/:app_id/memories")
+			{
+				memoryController := new(app.MemoryController)
+				appMemoryRoutes.GET("/config", memoryController.ShowConfig)
+				appMemoryRoutes.GET("/libraries/:library_id/segments", memoryController.ListLibrarySegments)
+				appMemoryRoutes.POST("/libraries/:library_id/segments", memoryController.StoreLibrarySegment)
+				appMemoryRoutes.PUT("/libraries/:library_id/segments/:segment_id", memoryController.UpdateLibrarySegment)
+				appMemoryRoutes.DELETE("/libraries/:library_id/segments/:segment_id", memoryController.DestroyLibrarySegment)
+				appMemoryRoutes.GET("/libraries/:library_id", memoryController.ShowLibrary)
+				appMemoryRoutes.GET("/libraries", memoryController.ListLibraries)
+				appMemoryRoutes.PUT("/embedding-model", memoryController.UpdateEmbeddingModel)
+			}
+		}
+
+		datasetRoutes := workspaceWithIdRoutes.Group("/datasets")
+		{
+			datasetController := new(dataset.DatasetController)
+			datasetRoutes.GET("", datasetController.Show)
+			datasetRoutes.POST("/custom-store", datasetController.CustomStore)
+			datasetRoutes.POST("/default-store", datasetController.DefaultStore)
+			datasetRoutes.PUT("/:dataset_id", datasetController.Update)
+			datasetRoutes.DELETE("/:dataset_id", datasetController.Destroy)
+			datasetRoutes.POST("/index-preview", datasetController.IndexPreview)
+			datasetRoutes.GET("/:dataset_id/process-rule", datasetController.ShowProcessRule)
+			datasetRoutes.PUT("/:dataset_id/process-rule", datasetController.UpdateProcessRule)
+			datasetRoutes.POST("/:dataset_id/hit-testing", datasetController.HitTesting)
+
+			documentRoutes := datasetRoutes.Group("/:dataset_id/documents")
+			{
+				documentController := new(dataset.DocumentController)
+				documentRoutes.GET("", documentController.Show)
+				documentRoutes.POST("", documentController.Store)
+				documentRoutes.PUT("/:document_id/name", documentController.UpdateName)
+				documentRoutes.PUT("/:document_id/status", documentController.UpdateStatus)
+				documentRoutes.DELETE("/:document_id", documentController.Destroy)
+
+				segmentsRoutes := documentRoutes.Group("/:document_id/segments")
+				{
+					segmentsController := new(dataset.SegmentController)
+					segmentsRoutes.GET("", segmentsController.Show)
+					segmentsRoutes.POST("", segmentsController.Store)
+					segmentsRoutes.PUT("/:segment_id", segmentsController.Update)
+					segmentsRoutes.DELETE("/:segment_id", segmentsController.Destroy)
+				}
+			}
+		}
+
+		storageRoutes := workspaceWithIdRoutes.Group("/storage")
+		{
+			storageController := new(storage.StorageController)
+			storageRoutes.POST("/upload-chunk", storageController.UploadChunk)
+		}
+	}
+
+}

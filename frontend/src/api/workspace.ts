@@ -1,0 +1,240 @@
+import { api, type ApiResponse } from './client'
+
+export interface App {
+  id: string
+  name: string
+  mode: string
+  description?: string
+  workspace_id: string
+  updated_at?: string
+  updatedAt?: string
+  creator_name?: string
+}
+
+export interface ReleasedApp extends App {
+  app_id: string
+  mode: string
+  last_release_at?: string
+  override_configs?: unknown
+}
+
+export interface PlazaChatConversation {
+  id: string
+  workspace_id: string
+  app_id: string
+  app_release_id?: string
+  title: string
+  mode?: string
+  inputs?: Record<string, unknown> | null
+  last_message_at?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface PlazaChatMessage {
+  id: string
+  conversation_id?: string
+  role: string
+  content: string
+  created_at?: string
+}
+
+export interface PlazaConversationsData {
+  conversations: PlazaChatConversation[]
+  pager?: Pager
+}
+
+export interface PlazaConversationDetailData {
+  conversation: PlazaChatConversation
+  messages: PlazaChatMessage[]
+  has_more?: boolean
+}
+
+export interface Dataset {
+  id: string
+  name: string
+  workspace_id: string
+  indexing_method?: 'expensive'
+  updated_at?: string
+  updatedAt?: string
+  document_count?: number
+  creator_name?: string
+}
+
+export interface ProviderModel {
+  id: string
+  provider_id: string
+  model_name: string
+  model_type: string
+  configs?: Record<string, unknown>
+  is_available: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface Provider {
+  id: string
+  workspace_id: string
+  provider_name: string
+  remark: string
+  is_available: boolean
+  secret_config?: Record<string, unknown>
+  models?: ProviderModel[]
+  created_at?: string
+  updated_at?: string
+}
+
+export interface WorkspaceInviteCode {
+  id: string
+  workspace_id: string
+  code: string
+  created_by: string
+  expired_at?: string | null
+  max_uses?: number
+  used_count?: number
+  created_at?: string
+}
+
+export interface WorkspaceInviteRecord {
+  id: string
+  workspace_id: string
+  invite_code_id: string
+  inviter_id: string
+  invitee_id: string
+  inviter_email?: string
+  invitee_email?: string
+  status: string
+  created_at?: string
+}
+
+export interface WorkspaceMember {
+  user_id: string
+  name: string
+  email?: string
+  role: 'manager' | 'member' | string
+  joined_at?: string
+}
+
+/** POST /v1/workspace/join 成功时 data 为所加入的工作空间 */
+export interface JoinedWorkspacePayload {
+  id: string
+  name: string
+  type?: string
+}
+
+interface AppsData {
+  apps: App[]
+  pager?: Pager
+}
+
+interface ReleasedAppsData {
+  apps: ReleasedApp[]
+}
+
+export interface Pager {
+  CurrentPage: number
+  PerPage: number
+  TotalPage: number
+  TotalCount: number
+}
+
+interface DatasetsData {
+  datasets: Dataset[]
+  pager?: Pager
+}
+
+export interface CreateAppBody {
+  name: string
+  mode: 'normal' | 'workflow'
+  description?: string
+}
+
+export interface UpdateAppBody {
+  name: string
+  description?: string
+}
+
+export const workspaceApi = {
+  getApps: (workspaceId: string, page = 1, perPage = 10) =>
+    api.get<ApiResponse<AppsData>>(`/v1/workspace/${workspaceId}/apps`, {
+      params: { page, per_page: perPage },
+    }),
+
+  getApp: (workspaceId: string, appId: string) =>
+    api.get<ApiResponse<App>>(`/v1/workspace/${workspaceId}/apps/${appId}`),
+
+  createApp: (workspaceId: string, body: CreateAppBody) =>
+    api.post<ApiResponse<App>>(`/v1/workspace/${workspaceId}/apps`, body),
+
+  updateApp: (workspaceId: string, appId: string, body: UpdateAppBody) =>
+    api.put<ApiResponse<App>>(`/v1/workspace/${workspaceId}/apps/${appId}`, body),
+
+  deleteApp: (workspaceId: string, appId: string) =>
+    api.delete<ApiResponse<unknown>>(`/v1/workspace/${workspaceId}/apps/${appId}`),
+
+  getReleasedApps: (workspaceId: string) =>
+    api.get<ApiResponse<ReleasedAppsData>>(`/v1/plaza/workspace/${workspaceId}/apps/released`),
+
+  listPlazaConversations: (workspaceId: string, appId: string, page = 1, perPage = 15) =>
+    api.get<ApiResponse<PlazaConversationsData>>(
+      `/v1/plaza/workspace/${workspaceId}/apps/${appId}/conversations`,
+      { params: { page, per_page: perPage }, skipSuccessToast: true },
+    ),
+
+  getPlazaConversation: (
+    workspaceId: string,
+    appId: string,
+    conversationId: string,
+    opts?: { before_id?: string; per_page?: number },
+  ) =>
+    api.get<ApiResponse<PlazaConversationDetailData>>(
+      `/v1/plaza/workspace/${workspaceId}/apps/${appId}/conversations/${conversationId}`,
+      {
+        params: {
+          per_page: opts?.per_page ?? 30,
+          ...(opts?.before_id ? { before_id: opts.before_id } : {}),
+        },
+      },
+    ),
+
+  runReleasedApp: (workspaceId: string, appId: string, body: { query: string; conversation_id?: string; inputs?: Record<string, unknown> }) => {
+    const token = localStorage.getItem('token')
+    const base = import.meta.env.VITE_API_BASE ?? '/api'
+    return fetch(`${base}/v1/plaza/workspace/${workspaceId}/apps/${appId}/run`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify(body),
+    })
+  },
+
+  getDatasets: (workspaceId: string, page = 1, perPage = 10) =>
+    api.get<ApiResponse<DatasetsData>>(`/v1/workspace/${workspaceId}/datasets`, {
+      params: { page, per_page: perPage },
+    }),
+
+  getProviders: (workspaceId: string, params?: { model_type?: 'llm' | 'text-embedding' | 'reranker' }) =>
+    api.get<ApiResponse<Provider[]>>(`/v1/workspace/${workspaceId}/providers`, { params }),
+
+  getInviteCode: (workspaceId: string) =>
+    api.get<ApiResponse<WorkspaceInviteCode>>(`/v1/workspace/${workspaceId}/invite-code`),
+
+  getInviteRecords: (workspaceId: string) =>
+    api.get<ApiResponse<{ invite_records: WorkspaceInviteRecord[] }>>(`/v1/workspace/${workspaceId}/invite-records`),
+
+  joinWorkspace: (code: string) =>
+    api.post<ApiResponse<JoinedWorkspacePayload>>(`/v1/workspace/join`, { code }),
+
+  getMembers: (workspaceId: string, page = 1, perPage = 10, name = '') =>
+    api.get<ApiResponse<{ members: WorkspaceMember[]; pager?: Pager; my_role?: string }>>(`/v1/workspace/${workspaceId}/members`, {
+      params: { page, per_page: perPage, name },
+    }),
+
+  removeMember: (workspaceId: string, userId: string) =>
+    api.delete<ApiResponse<unknown>>(`/v1/workspace/${workspaceId}/members/${userId}`),
+
+  leaveWorkspace: (workspaceId: string) =>
+    api.post<ApiResponse<unknown>>(`/v1/workspace/${workspaceId}/leave`),
+}

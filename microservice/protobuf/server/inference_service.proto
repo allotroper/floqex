@@ -1,0 +1,44 @@
+syntax = "proto3";
+package inference;
+option go_package = "github.com/allotroper/floqex/microservice/app/rpc/pb/server/inference";
+
+message ChatGenerateWorkerRequest{
+  string provider = 1;
+  string host = 2;
+  string secretKey = 3;
+  string model = 4;
+  string systemPrompt = 5;
+  string userPrompt = 6;
+  string prompt = 7;
+  float temperature = 8;
+  string modelConfigs = 9;
+}
+
+message ChatGenerateWorkerResponse{
+  string answer = 1;
+  string append = 2;
+  bool done = 3;
+  string error = 4;
+  string think = 5;
+  string thinkAppend = 6;
+}
+
+message CodeExecuteWorkerRequest{
+  string language = 1;
+  string code = 2;
+  string argsJson = 3;
+  int32 timeoutSeconds = 4;
+}
+
+message CodeExecuteWorkerResponse{
+  string resultJson = 1;
+  string stdout = 2;
+  string stderr = 3;
+  string error = 4;
+}
+
+service InferenceService{
+  rpc ChatGenerateStreamWorker(ChatGenerateWorkerRequest) returns (stream ChatGenerateWorkerResponse);
+  rpc ChatGenerateWorker(ChatGenerateWorkerRequest) returns (ChatGenerateWorkerResponse);
+  rpc CodeExecuteWorker(CodeExecuteWorkerRequest) returns (CodeExecuteWorkerResponse);
+}

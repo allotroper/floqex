@@ -1,0 +1,55 @@
+syntax = "proto3";
+package inference;
+option go_package = "github.com/allotroper/floqex/api/app/rpc/pb/server/callback";
+
+message CommonResponse{
+  int32 status = 1;
+  string message = 2;
+  string data = 3;
+}
+
+message GetDatasetCollectionRequest{
+  string datasetId = 1;
+}
+
+message UpdateDocumentStatusRequest{
+  string documentId = 1;
+  string userId = 2;
+  string status = 3;
+  int64 tokens = 4;
+}
+
+message CreateDocumentSegmentsRequest{
+  string documentId = 1;
+  string userId = 2;
+  string segments = 3;
+}
+
+message UpdateDocumentSegmentsStatusRequest{
+  string documentId = 1;
+  string userId = 2;
+  string status = 3;
+  string nodeIds = 4;
+}
+
+message GetTextCacheEmbeddingRequest{
+  string hash = 1;
+  string model = 2;
+  string provider = 3;
+}
+
+message SaveTextCacheEmbeddingsRequest{
+  string embedSaveIndices = 1;
+  string model = 2;
+  string provider = 3;
+}
+
+
+service CallbackService{
+  rpc GetDatasetCollection(GetDatasetCollectionRequest) returns (CommonResponse);
+  rpc UpdateDocumentStatus(UpdateDocumentStatusRequest) returns (CommonResponse);
+  rpc CreateDocumentSegments(CreateDocumentSegmentsRequest) returns (CommonResponse);
+  rpc UpdateDocumentSegmentsStatus(UpdateDocumentSegmentsStatusRequest) returns (CommonResponse);
+  rpc GetTextCacheEmbedding(GetTextCacheEmbeddingRequest) returns (CommonResponse);
+  rpc SaveTextCacheEmbeddings(SaveTextCacheEmbeddingsRequest) returns (CommonResponse);
+}

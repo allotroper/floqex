@@ -1,0 +1,4 @@
+package casbin
+
+func Init() {
+}

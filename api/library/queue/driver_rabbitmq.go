@@ -3,13 +3,16 @@ package queue
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/streadway/amqp"
 	"time"
+
 	"github.com/allotroper/floqex/api/library/app"
 	"github.com/allotroper/floqex/api/library/config"
 	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/allotroper/floqex/api/library/snowflake"
+	"github.com/streadway/amqp"
 )
+
+const rabbitMQReconnectInterval = 5 * time.Second
 
 type RabbitMQConnector struct {
 	Config     *Config
@@ -37,16 +40,32 @@ func getRabbitMQConfig() Config {
 
 func NewRabbitMQConnector() *RabbitMQConnector {
 	rabbitmqctl := &RabbitMQConnector{}
-	err := rabbitmqctl.connect(getRabbitMQConfig())
-	if err != nil {
-		panic("RabbitMQ Connection Error: " + err.Error())
-		return nil
+	for {
+		err := rabbitmqctl.connect(getRabbitMQConfig())
+		if err == nil {
+			break
+		}
+		logger.ErrorString("MQ", "RabbitMQ Connection Error", err.Error())
+		time.Sleep(rabbitMQReconnectInterval)
 	}
-
+	go rabbitmqctl.watchNotifyClose()
 	return rabbitmqctl
 }
 
 func (connector *RabbitMQConnector) connect(cfg Config) error {
+	return connector.establishSession(cfg)
+}
+
+func (connector *RabbitMQConnector) establishSession(cfg Config) error {
+	if connector.Channel != nil {
+		_ = connector.Channel.Close()
+		connector.Channel = nil
+	}
+	if connector.Connection != nil {
+		_ = connector.Connection.Close()
+		connector.Connection = nil
+	}
+
 	conn, err := amqp.Dial(fmt.Sprintf("amqp://%s:%s@%s:%d/%s", cfg.User, cfg.Password, cfg.Host, cfg.Port, cfg.Vhost))
 	if err != nil {
 		return err
@@ -55,40 +74,44 @@ func (connector *RabbitMQConnector) connect(cfg Config) error {
 
 	ch, err := connector.Connection.Channel()
 	if err != nil {
+		_ = connector.Connection.Close()
+		connector.Connection = nil
 		return err
 	}
 	connector.Channel = ch
 
-	go func() {
-		defer func() {
-			if err := recover(); err != nil {
-				for {
-					time.Sleep(5 * time.Second)
-					errConn := connector.connect(getRabbitMQConfig())
-					if errConn != nil {
-						logger.ErrorString("MQ", "Listen Queue Recovered from panic", errConn.Error())
-						continue
-					}
-					break
-				}
-			}
-		}()
+	logger.InfoString("MQ", "RabbitMQ Connected", "SUCCESS")
+	return nil
+}
 
-		closeChan := make(chan *amqp.Error, 1)
-		notifyClose := connector.Channel.NotifyClose(closeChan)
-
-		for {
-			select {
-			case e := <-notifyClose:
-				panic(e.Error())
-			}
+func (connector *RabbitMQConnector) watchNotifyClose() {
+	for {
+		ch := connector.Channel
+		if ch == nil {
+			time.Sleep(rabbitMQReconnectInterval)
+			continue
 		}
 
-	}()
+		closeChan := make(chan *amqp.Error, 1)
+		ch.NotifyClose(closeChan)
 
-	logger.InfoString("MQ", "RabbitMQ Connected", "SUCCESS")
+		e := <-closeChan
+		if e != nil {
+			logger.ErrorString("MQ", "RabbitMQ channel closed", e.Error())
+		} else {
+			logger.ErrorString("MQ", "RabbitMQ channel closed", "connection closed")
+		}
 
-	return nil
+		for {
+			time.Sleep(rabbitMQReconnectInterval)
+			errConn := connector.establishSession(getRabbitMQConfig())
+			if errConn != nil {
+				logger.ErrorString("MQ", "RabbitMQ reconnect failed", errConn.Error())
+				continue
+			}
+			break
+		}
+	}
 }
 
 func (connector *RabbitMQConnector) ListenMessageQueue(queueName string, messageChan chan<- []byte) {

@@ -13,7 +13,7 @@ type Props = {
   onCaptchaAnswerChange: (v: string) => void
   onRefreshCaptcha: () => void
   onSubmit: (e: FormEvent) => void
-  onSwitchToSignup: () => void
+  onSwitchToSignup?: () => void
 }
 
 export default function LoginForm({
@@ -81,12 +81,14 @@ export default function LoginForm({
         </button>
       </form>
 
-      <div className="auth-switch">
-        <span className="auth-switch-muted">新用户？</span>{' '}
-        <button type="button" className="auth-switch-link" onClick={onSwitchToSignup}>
-          开始注册
-        </button>
-      </div>
+      {onSwitchToSignup && (
+        <div className="auth-switch">
+          <span className="auth-switch-muted">新用户？</span>{' '}
+          <button type="button" className="auth-switch-link" disabled={loading} onClick={onSwitchToSignup}>
+            开始注册
+          </button>
+        </div>
+      )}
     </>
   )
 }

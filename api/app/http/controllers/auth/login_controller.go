@@ -28,9 +28,10 @@ func (lc *LoginController) LoginByPassword(c *gin.Context) {
 		response.Unauthorized(c, "账号不存在或密码错误")
 
 	} else {
-		token := jwt.NewJWT().IssueToken(user.GetStringID(), user.Name)
+		token := jwt.NewJWT().IssueToken(user.GetStringID(), user.Name, user.SessionVersion)
 		response.Data(c, gin.H{
-			"token": token,
+			"token":                token,
+			"must_change_password": user.MustChangePassword,
 		})
 	}
 }

@@ -1,11 +1,11 @@
 package captcha
 
 import (
-	"github.com/mojocn/base64Captcha"
-	"sync"
 	"github.com/allotroper/floqex/api/library/app"
 	"github.com/allotroper/floqex/api/library/config"
 	"github.com/allotroper/floqex/api/library/redis"
+	"github.com/mojocn/base64Captcha"
+	"sync"
 )
 
 type Captcha struct {
@@ -45,7 +45,7 @@ func (c *Captcha) GenerateCaptcha() (id string, b64s string, answer string, err 
 
 func (c *Captcha) VerifyCaptcha(id string, answer string) (match bool) {
 
-	if !app.IsProduction() && id == config.GetString("captcha.testing_key") {
+	if app.IsTesting() && id == config.GetString("captcha.testing_key") {
 		return true
 	}
 

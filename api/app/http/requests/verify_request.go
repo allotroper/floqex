@@ -1,8 +1,8 @@
 package requests
 
 import (
-	"github.com/gin-gonic/gin"
 	"github.com/allotroper/floqex/api/app/http/requests/validators"
+	"github.com/gin-gonic/gin"
 
 	"github.com/thedevsaddam/govalidator"
 )
@@ -45,6 +45,7 @@ func VerifyCodePhone(data interface{}, c *gin.Context) map[string][]string {
 }
 
 type VerifyCodeEmailRequest struct {
+	Purpose       string `json:"purpose,omitempty"`
 	CaptchaID     string `json:"captcha_id,omitempty" valid:"captcha_id"`
 	CaptchaAnswer string `json:"captcha_answer,omitempty" valid:"captcha_answer"`
 
@@ -78,7 +79,9 @@ func VerifyCodeEmail(data interface{}, c *gin.Context) map[string][]string {
 	errs := Validation(data, rules, messages)
 
 	_data := data.(*VerifyCodeEmailRequest)
-	errs = validators.ValidateCaptcha(_data.CaptchaID, _data.CaptchaAnswer, errs)
+	if len(errs) == 0 {
+		errs = validators.ValidateCaptcha(_data.CaptchaID, _data.CaptchaAnswer, errs)
+	}
 
 	return errs
 }

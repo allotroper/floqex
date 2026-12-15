@@ -1,4 +1,4 @@
-import { api, type ApiResponse } from './client'
+import { api, postStream, type ApiResponse } from './client'
 
 export interface App {
   id: string
@@ -197,18 +197,8 @@ export const workspaceApi = {
       },
     ),
 
-  runReleasedApp: (workspaceId: string, appId: string, body: { query: string; conversation_id?: string; inputs?: Record<string, unknown> }) => {
-    const token = localStorage.getItem('token')
-    const base = import.meta.env.VITE_API_BASE ?? '/api'
-    return fetch(`${base}/v1/plaza/workspace/${workspaceId}/apps/${appId}/run`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify(body),
-    })
-  },
+  runReleasedApp: (workspaceId: string, appId: string, body: { query: string; conversation_id?: string; inputs?: Record<string, unknown> }) =>
+    postStream(`/v1/plaza/workspace/${workspaceId}/apps/${appId}/run`, body),
 
   getDatasets: (workspaceId: string, page = 1, perPage = 10) =>
     api.get<ApiResponse<DatasetsData>>(`/v1/workspace/${workspaceId}/datasets`, {

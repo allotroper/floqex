@@ -4,7 +4,6 @@ import (
 	"github.com/allotroper/floqex/api/app/http/controllers"
 	"github.com/allotroper/floqex/api/app/http/requests"
 	"github.com/allotroper/floqex/api/app/http/response"
-	"github.com/allotroper/floqex/api/app/models/user"
 	"github.com/gin-gonic/gin"
 )
 
@@ -22,12 +21,10 @@ func (pc *PasswordController) ResetByEmail(c *gin.Context) {
 		return
 	}
 
-	userModel := user.GetByEmail(request.Email)
-	if userModel.ID == "" {
-		response.Abort404(c)
-	} else {
-		userModel.Password = request.Password
-		userModel.Save()
-		response.Success(c)
+	// Use the account version bound to the consumed code, never a later reload.
+	if err := request.Account.UpdatePassword(request.Password, false); err != nil {
+		response.Abort500(c, "重置失败，请重试")
+		return
 	}
+	response.Success(c)
 }

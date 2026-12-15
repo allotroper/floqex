@@ -1,7 +1,37 @@
 import axios from 'axios'
 import { showToast } from '@/utils/toast'
 
+declare module 'axios' {
+  interface AxiosRequestConfig {
+    skipSuccessToast?: boolean
+  }
+}
+
 const API_BASE = import.meta.env.VITE_API_BASE ?? '/api'
+
+function endSession(authorization?: string) {
+  const token = localStorage.getItem('token')
+  // A slow response from a previous login must not clear a newer session.
+  if (!token || authorization !== `Bearer ${token}`) return
+  localStorage.removeItem('token')
+  window.location.replace('/login')
+}
+
+/** Streaming requests cannot use the normal JSON interceptor. */
+export async function postStream(path: string, body: unknown) {
+  const token = localStorage.getItem('token')
+  const authorization = token ? `Bearer ${token}` : undefined
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(authorization ? { Authorization: authorization } : {}),
+    },
+    body: JSON.stringify(body),
+  })
+  if (response.status === 401) endSession(authorization)
+  return response
+}
 
 export const api = axios.create({
   baseURL: API_BASE,
@@ -30,20 +60,20 @@ api.interceptors.response.use(
       })
       return Promise.reject(err)
     }
-    const skipSuccessToast = Boolean((res.config as { skipSuccessToast?: boolean }).skipSuccessToast)
+    const skipSuccessToast = res.config.skipSuccessToast
     if (!skipSuccessToast && data && Number(data.status) === 0 && message) {
       showToast(message, 'success')
     }
     return res
   },
   (err) => {
-    const isAuthPage = typeof window !== 'undefined' && window.location.pathname === '/login'
-    if (!isAuthPage && (err.response?.status === 401 || err.response?.data?.status === 999)) {
-      localStorage.removeItem('token')
-      window.location.href = '/login'
+    if (err.response?.status === 401 || err.response?.data?.status === 999) {
+      endSession(err.config?.headers?.Authorization)
+    } else if (err.response?.data?.code === 'SETUP_REQUIRED' && err.config?.url !== '/v1/meta/bootstrap') {
+      window.location.reload()
     }
     const msg = err.response?.data?.message
-    if (!err.__toastShown && typeof msg === 'string' && msg.trim()) {
+    if (window.location.pathname !== '/login' && !err.__toastShown && typeof msg === 'string' && msg.trim()) {
       showToast(msg.trim(), 'error')
     }
     return Promise.reject(err)

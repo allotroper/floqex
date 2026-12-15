@@ -5,6 +5,7 @@ x-env-file: &env_file
 
 services:
   db:
+    container_name: floqex-db
     image: postgres:15-alpine
     env_file: *env_file
     restart: always
@@ -19,6 +20,7 @@ services:
       - floqex-net
 
   redis:
+    container_name: floqex-redis
     image: redis:6-alpine
     env_file: *env_file
     restart: always
@@ -29,6 +31,7 @@ services:
       - floqex-net
 
   minio:
+    container_name: floqex-minio
     image: minio/minio
     env_file: *env_file
     restart: always
@@ -43,6 +46,7 @@ services:
       - floqex-net
 
   mq:
+    container_name: floqex-mq
     image: rabbitmq:3.13-management
     env_file: *env_file
     hostname: ${RABBITMQ_HOSTNAME:-rabbitserver}
@@ -61,6 +65,7 @@ services:
 
   # ---------- api + nginx ----------
   api:
+    container_name: floqex-api
     build:
       context: ../api
       dockerfile: docker/Dockerfile
@@ -88,6 +93,7 @@ services:
       - floqex-net
 
   nginx:
+    container_name: floqex-nginx
     image: nginx:latest
     env_file: *env_file
     privileged: true
@@ -112,6 +118,7 @@ services:
 
   # ---------- microservice ----------
   microservice:
+    container_name: floqex-microservice
     build:
       context: ../microservice
       dockerfile: docker/Dockerfile
@@ -124,6 +131,8 @@ services:
       - ../microservice:/floqex/microservice
     environment:
       REBUILD: ${MICROSERVICE_REBUILD:-true}
+      MAX_BUFFER_GOROUTINE_POOL_NUM: ${MAX_BUFFER_GOROUTINE_POOL_NUM:-16}
+      MAX_CHAT_GOROUTINE_POOL_NUM: ${MAX_CHAT_GOROUTINE_POOL_NUM:-4}
       GRPC_LISTEN_PORT: ${MICROSERVICE_GRPC_PORT:-3002}
       GRPC_CLIENT_HOST: ${MICROSERVICE_GRPC_CLIENT_HOST:-api}
       GRPC_CLIENT_PORT: ${MICROSERVICE_GRPC_CLIENT_PORT:-3001}
@@ -139,6 +148,7 @@ services:
       - floqex-net
 
   weaviate:
+    container_name: floqex-weaviate
     image: semitechnologies/weaviate:1.21.2
     env_file: *env_file
     restart: always
@@ -159,6 +169,7 @@ services:
       - floqex-net
 
   frontend:
+    container_name: floqex-frontend
     build:
       context: ../frontend
       dockerfile: docker/Dockerfile
@@ -167,8 +178,22 @@ services:
     image: floqex-frontend:local
     command: sh -c "rm -rf /output/* && cp -r /floqex/frontend/dist/. /output/"
     volumes:
-      - ./volumes/html:/output
+      - ./volumes/html/floqexai-index:/output
     restart: "no"
+    networks:
+      - floqex-net
+
+  admin:
+    container_name: floqex-admin
+    build:
+      context: ../admin
+      dockerfile: docker/Dockerfile
+    image: floqex-admin:local
+    restart: always
+    ports:
+      - "${ADMIN_PORT:-5174}:5174"
+    depends_on:
+      - api
     networks:
       - floqex-net
 

@@ -1,15 +1,14 @@
 package middlewares
 
 import (
+	"github.com/allotroper/floqex/api/app/http/response"
+	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
 	"net"
-	"net/http/httputil"
 	"os"
 	"strings"
 	"time"
-	"github.com/allotroper/floqex/api/app/http/response"
-	"github.com/allotroper/floqex/api/library/logger"
 )
 
 func Recovery() gin.HandlerFunc {
@@ -19,7 +18,7 @@ func Recovery() gin.HandlerFunc {
 			if err := recover(); err != nil {
 
 				// 获取用户的请求信息
-				httpRequest, _ := httputil.DumpRequest(c.Request, true)
+				httpRequest := c.Request.Method + " " + c.Request.URL.Path
 
 				// 链接中断，客户端中断连接为正常行为，不需要记录堆栈信息
 				var brokenPipe bool
@@ -36,7 +35,7 @@ func Recovery() gin.HandlerFunc {
 					logger.Error(c.Request.URL.Path,
 						zap.Time("time", time.Now()),
 						zap.Any("error", err),
-						zap.String("request", string(httpRequest)),
+						zap.String("request", httpRequest),
 					)
 					c.Error(err.(error))
 					c.Abort()
@@ -47,7 +46,7 @@ func Recovery() gin.HandlerFunc {
 				logger.Error("recovery from panic",
 					zap.Time("time", time.Now()),
 					zap.Any("error", err),
-					zap.String("request", string(httpRequest)),
+					zap.String("request", httpRequest),
 					zap.Stack("stacktrace"),
 				)
 

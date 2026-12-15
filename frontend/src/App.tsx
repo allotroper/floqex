@@ -2,6 +2,9 @@ import { Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { WorkspaceProvider } from '@/contexts/WorkspaceContext'
 import { ThemeProvider } from '@/contexts/ThemeContext'
+import type { Bootstrap } from '@/api/meta'
+import DeploymentGate from '@/components/auth/DeploymentGate'
+import ChangePassword from '@/components/auth/ChangePassword'
 import Layout from '@/layouts/Layout'
 import Login from '@/pages/Login'
 import Dashboard from '@/pages/Dashboard'
@@ -19,16 +22,18 @@ import DocumentDetail from './pages/DocumentDetail'
 import Settings from '@/pages/Settings'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
-  const { isAuthenticated, loading } = useAuth()
-  if (loading) return <div className="loading-screen">加载中...</div>
+  const { isAuthenticated } = useAuth()
   if (!isAuthenticated) return <Navigate to="/login" replace />
   return <>{children}</>
 }
 
-function AppRoutes() {
+function AppRoutes({ settings, refresh }: { settings: Bootstrap; refresh: () => void }) {
+  const { user, loading } = useAuth()
+  if (loading) return <div className="loading-screen">加载中...</div>
+  if (user?.must_change_password) return <ChangePassword />
   return (
     <Routes>
-      <Route path="/login" element={<Login />} />
+      <Route path="/login" element={<Login settings={settings} refresh={refresh} />} />
       <Route
         path="/"
         element={
@@ -64,10 +69,14 @@ function AppRoutes() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <ThemeProvider>
-        <AppRoutes />
-      </ThemeProvider>
-    </AuthProvider>
+    <ThemeProvider>
+      <DeploymentGate>
+        {(settings, refresh) => (
+          <AuthProvider>
+            <AppRoutes settings={settings} refresh={refresh} />
+          </AuthProvider>
+        )}
+      </DeploymentGate>
+    </ThemeProvider>
   )
 }

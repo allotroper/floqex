@@ -65,7 +65,7 @@ cd floqex
 cp docker/.env.example docker/.env
 ```
 
-如需调整配置，可按需修改 `docker/.env`。
+首次部署前将 `docker/.env` 中的 `APP_KEY` 换成独立的随机密钥，修改示例服务密码，保持各服务与客户端配置一致。前台使用同源的 `VITE_API_BASE=/api`，后台默认端口为 `ADMIN_PORT=5174`。如果服务器同时对公网开放前台，请限制后台端口的访问范围，并在远程使用时配置 HTTPS。
 
 ### 3. 启动服务
 
@@ -73,15 +73,66 @@ cp docker/.env.example docker/.env
 docker compose --env-file docker/.env -f docker/docker-compose.yaml up -d --build
 ```
 
-### 4. 访问系统
+### 4. 初始化管理后台
 
-默认情况下可通过以下地址访问：
+`floqex-api` 启动时自动运行数据库迁移。首次创建独立的管理员账号 `admin` 时，随机初始密码只输出一次。等待构建和迁移完成后，从容器日志中查找「初始密码」。
 
-- Web 界面：`http://localhost`
+```bash
+docker logs floqex-api 2>&1 | grep -C 5 '初始密码'
+```
 
-如果你修改了 `docker/.env` 中的端口配置，请按实际端口访问。
+1. 打开 [管理后台](http://localhost:5174)，用 `admin` 登录并修改初始密码。管理员和前台用户使用不同的账号与会话，管理账号没有工作空间。
+2. 选择是否公开注册、注册时是否要求六位邮箱验证码。关闭公开注册后，可在「用户管理」创建普通用户。免邮箱验证的公开注册仍需通过图形验证码。
+3. 按需配置 MAIL 并发送测试邮件，也可以跳过。确认设置后点击「完成初始化」。此前前台页面和普通业务 API 均不可用，完成后 [前台](http://localhost) 会自动更新。
+4. 从左侧「设置」进入「策略规则」可修改注册和邮箱验证规则，进入「邮件服务」可配置 SMTP 和发送测试邮件。各项保存后下一次请求生效。在「用户管理」中可以创建用户、禁用或启用账号、重置密码。创建和重置均支持随机生成或手动设置，可要求下次登录先改密。生成的密码仅显示一次。
 
-### 5. 停止服务
+禁用用户或重置密码会立即撤销该账号在所有设备上的登录与续期凭据。旧页面在下次请求时返回登录页，已开始的工作流可继续运行。重新启用不会恢复旧凭据。
+
+### 5. 管理后台用户名与密码
+
+已登录时，从左侧「设置」进入「后台用户」，即可修改当前管理员的用户名和密码。用户名保存后，下次登录请使用新用户名。遗失密码或无法获取首次日志时，执行下方命令。
+
+```bash
+docker exec -it floqex-api /floqex/api/server admin reset-password
+```
+
+新临时密码仅显示在当前终端。所有管理员会话立即失效，请使用当前用户名和临时密码重新登录并改密。操作保留当前用户名、系统设置和初始化进度。重启不会重新生成密码，旧日志中仍可能保留已失效的初始密码，请限制日志访问权限。
+
+### 6. 邮件配置
+
+MAIL 选填。启用注册邮箱验证后仍可跳过 MAIL 完成初始化。此时用户请求发码会收到「未配置 MAIL」，无法跳过邮箱验证。验证码默认有效 15 分钟（`VERIFY_CODE_EXPIRE`），重发会替换旧码，验证成功即失效。
+
+| 邮件来源 | 保存后的行为 |
+| --- | --- |
+| 环境变量 | 默认使用 `MAIL_HOST`、`MAIL_PORT`、`MAIL_FROM_ADDRESS` 和可选的 `MAIL_FROM_NAME`。需要认证时同时填写 `MAIL_USERNAME` 与 `MAIL_PASSWORD`。切回此选项将删除后台保存的邮件配置。 |
+| 后台配置 | 整组优先使用后台填写的 SMTP 信息。服务器、端口和用户名均未改变时，密码留空会保留已保存的密码。 |
+| 清空配置 | 清空后台 SMTP 配置，同时停用环境变量中的邮件服务。要恢复环境配置，请显式选择「环境变量」并保存。 |
+
+后台的 SMTP 密码加密存储。单实例默认在首次保存密码时生成 `api/storage/keys/mail.key`，请持久化并妥善备份。多实例部署应在首次保存前为所有 API 实例设置相同、至少 32 字节的随机 `MAIL_ENCRYPTION_KEY`。密钥遗失或更换后需要重新填写 SMTP 密码。
+
+### 7. 升级已有实例
+
+备份数据库、现有配置、邮件密钥及上一版代码和镜像。保留原有 `docker/.env`、`APP_KEY` 和数据目录，检查 `VITE_API_BASE=/api` 和后台端口。若已使用自定义 Compose 项目名，所有 Compose 命令均需沿用该名称，例如 `docker compose -p floqex`。以下命令会按配置重建需要更新的容器，应用固定容器名并在 API 启动时执行迁移。
+
+```bash
+docker compose --env-file docker/.env -f docker/docker-compose.yaml up -d --build
+```
+
+如果仅更新了挂载的 API 源代码，请执行 `docker restart floqex-api` 以运行启动迁移。
+
+升级依据原用户表或其迁移记录识别已有实例，即使用户数为零也不强制初始化。首次引入后台会生成独立管理员，改密后直接进入「策略规则」。保留旧版的公开注册、六位邮箱验证及环境邮件配置。重复启动不会覆盖已保存的设置。
+
+迁移失败时先排查 `api` 日志，修复后重新启动。需要回退时先暂停外部访问，恢复配套的数据库备份、配置、密钥、代码和镜像。旧版不执行新版本的禁用和会话撤销规则，重新开放前请核对账号状态。
+
+### 8. 开发环境
+
+将上述命令的 Compose 文件换为 `docker/docker-compose-dev.yaml`。开发前台在 [5173](http://localhost:5173)，管理后台在 [5174](http://localhost:5174)。两端通过同源路径代理到同一个 API。两套 Compose 使用相同的 `floqex-<服务名>` 容器名和数据目录，同一台主机只运行其中一套。查看日志和重置密码沿用前文的命令。
+
+```bash
+docker compose --env-file docker/.env -f docker/docker-compose-dev.yaml up -d --build
+```
+
+### 9. 停止服务
 
 ```bash
 docker compose --env-file docker/.env -f docker/docker-compose.yaml down

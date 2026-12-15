@@ -1,7 +1,8 @@
 package verify
 
+import "time"
+
 type Store interface {
-	Set(id string, value string) bool
-	Get(id string, clear bool) string
-	Verify(id, answer string, clear bool) bool
+	Set(key, value string, ttl time.Duration) bool
+	Verify(key, answer string, clear bool) bool
 }

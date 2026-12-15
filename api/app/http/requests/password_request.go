@@ -1,9 +1,11 @@
 package requests
 
 import (
+	"github.com/allotroper/floqex/api/app/http/requests/validators"
+	"github.com/allotroper/floqex/api/app/models/user"
+	"github.com/allotroper/floqex/api/library/verify"
 	"github.com/gin-gonic/gin"
 	"github.com/thedevsaddam/govalidator"
-	"github.com/allotroper/floqex/api/app/http/requests/validators"
 )
 
 type ResetByPhoneRequest struct {
@@ -43,9 +45,11 @@ func ResetByPhone(data interface{}, c *gin.Context) map[string][]string {
 }
 
 type ResetByEmailRequest struct {
-	Email      string `json:"email,omitempty" valid:"email"`
-	VerifyCode string `json:"verify_code,omitempty" valid:"verify_code"`
-	Password   string `valid:"password" json:"password,omitempty"`
+	// Bind the password update to the same session version as the verified code.
+	Account    user.User `json:"-"`
+	Email      string    `json:"email,omitempty" valid:"email"`
+	VerifyCode string    `json:"verify_code,omitempty" valid:"verify_code"`
+	Password   string    `valid:"password" json:"password,omitempty"`
 }
 
 func ResetByEmail(data interface{}, c *gin.Context) map[string][]string {
@@ -75,7 +79,20 @@ func ResetByEmail(data interface{}, c *gin.Context) map[string][]string {
 	errs := Validation(data, rules, messages)
 
 	_data := data.(*ResetByEmailRequest)
-	errs = validators.ValidateVerifyCode(_data.Email, _data.VerifyCode, errs)
-
-	return errs
+	if len(_data.Password) > 72 {
+		errs["password"] = append(errs["password"], "密码不能超过 72 字节")
+	}
+	if len(errs) != 0 {
+		return errs
+	}
+	account := user.GetByEmail(_data.Email)
+	if account.ID == "" || account.DisabledAt != nil {
+		return map[string][]string{"verify_code": {"邮箱验证码错误或已过期"}}
+	}
+	_data.Account = account
+	challenge := verify.EmailChallenge{
+		Email: _data.Email, Purpose: verify.ResetPassword,
+		UserID: account.ID, SessionVersion: account.SessionVersion,
+	}
+	return validators.ValidateEmailCode(challenge, _data.VerifyCode, errs)
 }

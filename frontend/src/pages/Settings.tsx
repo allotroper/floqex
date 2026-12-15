@@ -14,7 +14,7 @@ const THEME_OPTIONS: SelectOption[] = [
 type TabKey = 'profile' | 'account' | 'appearance'
 
 export default function Settings() {
-  const { user, refreshUser } = useAuth()
+  const { user, refreshUser, logout } = useAuth()
   const { theme, setTheme } = useTheme()
   const [tab, setTab] = useState<TabKey>('account')
 
@@ -83,7 +83,7 @@ export default function Settings() {
       return false
     }
     try {
-      await authApi.sendEmailVerifyCode(trimmedEmail, captchaId, captchaAnswer)
+      await authApi.sendEmailVerifyCode(trimmedEmail, captchaId, captchaAnswer, 'change_email')
       setEmailCountdown(60)
       setEmailVerifyCode('')
       await fetchCaptcha()
@@ -157,7 +157,8 @@ export default function Settings() {
       setCurrentPassword('')
       setNewPassword('')
       setNewPasswordConfirm('')
-      showToast('密码已更新', 'success')
+      logout()
+      showToast('密码已更新，请使用新密码重新登录', 'success')
     } catch {
       // 错误提示由 API 拦截器统一处理，避免重复 toast
     } finally {

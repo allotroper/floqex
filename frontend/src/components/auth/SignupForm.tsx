@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 
 type Props = {
   step: 1 | 2
+  verifyEmail: boolean
   email: string
   name: string
   password: string
@@ -21,7 +22,6 @@ type Props = {
   onVerifyCodeChange: (v: string) => void
   onCaptchaAnswerChange: (v: string) => void
   onRefreshCaptcha: () => void
-  onRequestEmailCode: () => void
   onResendEmailCode: () => void
   onBackToForm: () => void
   onSubmit: (e: FormEvent) => void
@@ -30,6 +30,7 @@ type Props = {
 
 export default function SignupForm({
   step,
+  verifyEmail,
   email,
   name,
   password,
@@ -48,7 +49,6 @@ export default function SignupForm({
   onVerifyCodeChange,
   onCaptchaAnswerChange,
   onRefreshCaptcha,
-  onRequestEmailCode,
   onResendEmailCode,
   onBackToForm,
   onSubmit,
@@ -77,15 +77,38 @@ export default function SignupForm({
     otpRefs.current[Math.max(0, nextIndex)]?.focus()
   }
 
+  const captcha = (
+    <div className="form-group captcha-group">
+      <label>图形验证码</label>
+      <div className="captcha-row">
+        {captchaImage && (
+          <img src={captchaImgSrc} alt="验证码" className="captcha-img" onClick={onRefreshCaptcha} />
+        )}
+        <input
+          type="text"
+          value={captchaAnswer}
+          onChange={(e) => onCaptchaAnswerChange(e.target.value)}
+          placeholder="请输入图形验证码"
+          required={step === 1}
+          maxLength={6}
+        />
+        <button type="button" onClick={onRefreshCaptcha} className="refresh-captcha">
+          刷新
+        </button>
+      </div>
+    </div>
+  )
+
   return (
     <>
       {step === 1 ? (
         <>
-          <form onSubmit={(e) => e.preventDefault()}>
+          <form onSubmit={onSubmit}>
             <div className="form-group">
               <label htmlFor="signupEmail">邮箱</label>
               <input
                 id="signupEmail"
+                maxLength={30}
                 type="email"
                 value={email}
                 onChange={(e) => onEmailChange(e.target.value)}
@@ -97,6 +120,8 @@ export default function SignupForm({
               <label htmlFor="signupName">用户名</label>
               <input
                 id="signupName"
+                pattern="[a-zA-Z0-9]{3,20}"
+                title="3–20 位英文或数字"
                 type="text"
                 value={name}
                 onChange={(e) => onNameChange(e.target.value)}
@@ -128,33 +153,17 @@ export default function SignupForm({
                 minLength={6}
               />
             </div>
-            <div className="form-group captcha-group">
-              <label>图形验证码</label>
-              <div className="captcha-row">
-                {captchaImage && (
-                  <img src={captchaImgSrc} alt="验证码" className="captcha-img" onClick={onRefreshCaptcha} />
-                )}
-                <input
-                  type="text"
-                  value={captchaAnswer}
-                  onChange={(e) => onCaptchaAnswerChange(e.target.value)}
-                  placeholder="请输入图形验证码"
-                  maxLength={6}
-                />
-                <button type="button" onClick={onRefreshCaptcha} className="refresh-captcha">
-                  刷新
-                </button>
-              </div>
-            </div>
+            {(!verifyEmail || countdown === 0) && captcha}
             {error && <div className="error-msg">{error}</div>}
-            <button type="button" disabled={loading} className="submit-btn" onClick={onRequestEmailCode}>
-              {loading ? '处理中...' : '提交'}
+            <button type="submit" disabled={loading} className="submit-btn">
+              {loading ? '处理中...' : !verifyEmail ? '注册' : countdown > 0 ? '继续验证邮箱' : '发送验证码'}
             </button>
           </form>
         </>
       ) : (
         <>
           <form onSubmit={onSubmit}>
+            <p className="auth-explanation">六位验证码已发送至 {email}，请查收邮件。</p>
             <div className="form-group">
               <label>邮箱验证码</label>
               <div className="otp-row" onPaste={(e) => handleOtpPaste(e.clipboardData.getData('text'))}>
@@ -177,11 +186,17 @@ export default function SignupForm({
                   />
                 ))}
               </div>
+              {countdown === 0 && (
+                <>
+                  <p className="captcha-hint">如需重新发送，请填写下方图形验证码。</p>
+                  {captcha}
+                </>
+              )}
               <div className="otp-actions">
-                <button type="button" className="send-code-btn" onClick={onResendEmailCode} disabled={countdown > 0}>
+                <button type="button" className="send-code-btn" onClick={onResendEmailCode} disabled={countdown > 0 || loading}>
                   {countdown > 0 ? `${countdown}s 后重发` : '重新发送验证码'}
                 </button>
-                <button type="button" className="btn-link" onClick={onBackToForm}>
+                <button type="button" className="btn-link" disabled={loading} onClick={onBackToForm}>
                   返回修改信息
                 </button>
               </div>
@@ -196,7 +211,7 @@ export default function SignupForm({
 
       <div className="auth-switch">
         <span className="auth-switch-muted">已有账号？</span>{' '}
-        <button type="button" className="auth-switch-link" onClick={onSwitchToLogin}>
+        <button type="button" className="auth-switch-link" disabled={loading} onClick={onSwitchToLogin}>
           返回登录
         </button>
       </div>

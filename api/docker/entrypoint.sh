@@ -1,26 +1,25 @@
-chmod -R 777 storage
-
+#!/bin/sh
+set -eu
+cd /floqex/api
 export PATH="$PATH:/floqex/api"
-APP_ROOT="/floqex/api"
+mkdir -p storage/logs
 
-if [[ "$SLEEP" == "true" ]]; then
-  sleep infinity
+if [ "${SLEEP:-false}" = true ]; then
+  exec sleep infinity
 fi
 
-go run "$APP_ROOT/main.go" migrate up
+# go build reuses its cache and also handles a clean checkout or stale host binary.
+if [ "${REBUILD:-false}" = true ]; then
+  go mod download
+fi
+go build -o ./server .
+./server migrate up
 
-if [[ "$USE_AIR" == "true" ]]; then
-  cd "$APP_ROOT" || exit 1
+if [ "${USE_AIR:-false}" = true ]; then
   if ! command -v air >/dev/null 2>&1; then
     go install github.com/air-verse/air@latest
   fi
-  air -c .air.toml
-  exit $?
+  exec air -c .air.toml
 fi
 
-if [[ "$REBUILD" == "true" ]]; then
-  go mod download
-  go build -o "$APP_ROOT/server" "$APP_ROOT/main.go"
-fi
-
-"$APP_ROOT/server" | tee -a "$APP_ROOT/storage/logs/server.log"
+exec ./server

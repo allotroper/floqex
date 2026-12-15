@@ -14,6 +14,7 @@ var scheduler *cron.Cron
 func AddCommands(comm *cobra.Command) {
 	comm.AddCommand(
 		commands.Serve,
+		commands.Admin,
 		commands.Key,
 		commands.Id,
 		commands.Migrate,

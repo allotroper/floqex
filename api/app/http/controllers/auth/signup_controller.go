@@ -43,10 +43,8 @@ func (sc *SignupController) SignupUsingEmail(c *gin.Context) {
 		Email:    &request.Email,
 		Password: request.Password,
 	}
-	userModel.Create()
-
-	if userModel.ID != "" {
-		token := jwt.NewJWT().IssueToken(userModel.GetStringID(), userModel.Name)
+	if err := userModel.Create(); err == nil {
+		token := jwt.NewJWT().IssueToken(userModel.GetStringID(), userModel.Name, userModel.SessionVersion)
 		response.Data(c, gin.H{
 			"token": token,
 			"data":  userModel,

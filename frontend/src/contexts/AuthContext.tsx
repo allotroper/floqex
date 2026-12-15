@@ -29,23 +29,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const fetchUser = useCallback(async () => {
     const token = localStorage.getItem('token')
     if (!token) {
+      setUser(null)
       setLoading(false)
       return
     }
     try {
       const { data } = await authApi.currentUser()
-      if (data.status === 0 && data.data) {
-        setUser(data.data as User)
+      if (data.status === 0 && data.data && localStorage.getItem('token') === token) {
+        setUser(data.data)
       }
-    } catch {
-      localStorage.removeItem('token')
+    } catch (err) {
+      if (localStorage.getItem('token') === token) {
+        localStorage.removeItem('token')
+        setUser(null)
+      }
+      throw err
     } finally {
       setLoading(false)
     }
   }, [])
 
   useEffect(() => {
-    fetchUser()
+    fetchUser().catch(() => {})
+    // Another tab may have signed out or switched users on this device.
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'token' || event.key === null) window.location.reload()
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
   }, [fetchUser])
 
   const loginByPassword = async (

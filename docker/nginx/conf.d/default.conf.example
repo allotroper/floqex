@@ -2,6 +2,9 @@ server {
     listen 80;
     server_name _;
 
+    # 管理接口仅由独立的管理后台代理。
+    location ^~ /api/admin/ { return 404; }
+
     location /api/ {
         rewrite ^/api/?(.*)$ /$1 break;
         proxy_pass http://api:3000;

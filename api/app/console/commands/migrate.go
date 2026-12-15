@@ -1,9 +1,9 @@
 package commands
 
 import (
-	"github.com/spf13/cobra"
 	"github.com/allotroper/floqex/api/database/migrations"
 	"github.com/allotroper/floqex/api/library/migrate"
+	"github.com/spf13/cobra"
 )
 
 var Migrate = &cobra.Command{
@@ -14,7 +14,7 @@ var Migrate = &cobra.Command{
 var Up = &cobra.Command{
 	Use:   "up",
 	Short: "Run up all not migrated migrations",
-	Run:   runUp,
+	RunE:  runUp,
 }
 
 var Rollback = &cobra.Command{
@@ -33,13 +33,13 @@ var Reset = &cobra.Command{
 var Refresh = &cobra.Command{
 	Use:   "refresh",
 	Short: "Reset and re-run all migrations",
-	Run:   runRefresh,
+	RunE:  runRefresh,
 }
 
 var Fresh = &cobra.Command{
 	Use:   "fresh",
 	Short: "Drop all tables and re-run all migrations",
-	Run:   runFresh,
+	RunE:  runFresh,
 }
 
 func init() {
@@ -57,8 +57,11 @@ func migrator() *migrate.Migrator {
 	return migrate.New()
 }
 
-func runUp(cmd *cobra.Command, args []string) {
-	migrator().Up()
+func runUp(cmd *cobra.Command, args []string) error {
+	if err := migrator().Up(); err != nil {
+		return err
+	}
+	return bootstrapAdmin(cmd)
 }
 
 func runDown(cmd *cobra.Command, args []string) {
@@ -69,10 +72,12 @@ func runReset(cmd *cobra.Command, args []string) {
 	migrator().Reset()
 }
 
-func runRefresh(cmd *cobra.Command, args []string) {
+func runRefresh(cmd *cobra.Command, args []string) error {
 	migrator().Refresh()
+	return bootstrapAdmin(cmd)
 }
 
-func runFresh(cmd *cobra.Command, args []string) {
+func runFresh(cmd *cobra.Command, args []string) error {
 	migrator().Fresh()
+	return bootstrapAdmin(cmd)
 }

@@ -2,14 +2,17 @@ server {
     listen       ${NGINX_PORT};
     server_name  ${NGINX_HOST};
 
+    # 管理接口仅由独立的管理后台代理。
+    location ^~ /api/admin/ { return 404; }
+
     location /api/ {
-      proxy_pass http://api:3000;
+      proxy_pass http://api:3000/;
       include proxy.conf;
     }
 
     location / {
         root /usr/share/nginx/html/floqexai-index;
-        index index.html;
+        try_files $uri $uri/ /index.html;
     }
 }
 
@@ -34,7 +37,7 @@ server {
     server_name  ${NGINX_HOST};
 
     location / {
-      grpc_pass grpc://microservice:3001;
+      grpc_pass grpc://microservice:3002;
       grpc_set_header Host $host;
       grpc_read_timeout 600s;
       grpc_send_timeout 600s;

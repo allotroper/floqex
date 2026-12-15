@@ -16,7 +16,13 @@ type method func(gorm.Migrator, *sql.DB)
 
 var files []File
 
+// AddDB registers migrations that need to persist data on the migration connection.
+func AddDB(name string, up func(*gorm.DB) error, down method) {
+	files = append(files, File{FileName: name, UpDB: up, Down: down})
+}
+
 type File struct {
+	UpDB     func(*gorm.DB) error
 	Up       method
 	Down     method
 	FileName string

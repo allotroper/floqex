@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"github.com/allotroper/floqex/api/app/http/controllers/admin"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/app"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/dataset"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/meta"
@@ -16,7 +17,10 @@ import (
 
 func RegisterAPIRoutes(r *gin.Engine) {
 
+	registerAdminRoutes(r)
 	v1 := r.Group("/v1")
+	v1.GET("/meta/bootstrap", admin.Bootstrap)
+	v1.Use(admin.RequirePublicSite)
 	metaController := new(meta.MetaController)
 	v1.GET("/meta/about", metaController.About)
 
@@ -47,7 +51,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 	workspaceRoutes := v1.Group("/workspace")
 	{
 		workspaceController := new(workspace.WorkspaceController)
-		workspaceRoutes.POST("", workspaceController.Store)
+		workspaceRoutes.POST("", middlewares.AuthJWT(), workspaceController.Store)
 		workspaceRoutes.POST("/join", middlewares.AuthJWT(), workspaceController.JoinByCode)
 
 		workspaceWithIdRoutes := workspaceRoutes.Group("/:workspace_id")

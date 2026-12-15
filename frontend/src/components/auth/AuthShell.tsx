@@ -12,9 +12,13 @@ export default function AuthShell({ title, onBrandClick, children, footer }: Pro
   return (
     <div className="login-page">
       <div className="auth-shell">
-        <button type="button" className="auth-brand" onClick={onBrandClick} aria-label="回到登录">
-          <FloqexBrand className="auth-brand-inner" markClassName="auth-brand-mark" wordClassName="auth-brand-word" />
-        </button>
+        {onBrandClick ? (
+          <button type="button" className="auth-brand" onClick={onBrandClick} aria-label="回到登录">
+            <FloqexBrand className="auth-brand-inner" markClassName="auth-brand-mark" wordClassName="auth-brand-word" />
+          </button>
+        ) : (
+          <FloqexBrand className="auth-brand auth-brand-static" markClassName="auth-brand-mark" wordClassName="auth-brand-word" />
+        )}
 
         <div className="auth-head">
           <h1 className="auth-title">{title}</h1>

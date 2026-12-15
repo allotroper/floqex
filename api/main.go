@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 
 	kernel "github.com/allotroper/floqex/api/app/console"
 	"github.com/allotroper/floqex/api/app/console/commands"
@@ -37,6 +36,10 @@ func main() {
 
 			core.SetupDB()
 
+			if command.Parent() == commands.Admin || command.Parent() == commands.Migrate {
+				return
+			}
+
 			core.SetupRedis()
 
 			core.SetupCache()
@@ -61,6 +64,6 @@ func main() {
 	core.RegisterGlobalFlags(rootCommand)
 
 	if err := rootCommand.Execute(); err != nil {
-		console.Exit(fmt.Sprintf("Failed to run app with %v: %s", os.Args, err.Error()))
+		console.Exit(fmt.Sprintf("Failed to run app: %s", err.Error()))
 	}
 }

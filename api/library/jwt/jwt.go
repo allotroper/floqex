@@ -1,14 +1,15 @@
 package jwt
 
 import (
+	"crypto/rand"
 	"errors"
-	"github.com/gin-gonic/gin"
 	"strings"
 	"time"
+
 	"github.com/allotroper/floqex/api/library/app"
 	"github.com/allotroper/floqex/api/library/config"
 	"github.com/allotroper/floqex/api/library/logger"
-
+	"github.com/gin-gonic/gin"
 	jwtpkg "github.com/golang-jwt/jwt/v5"
 )
 
@@ -27,9 +28,10 @@ type JWT struct {
 }
 
 type JWTCustomClaims struct {
-	UserID       string `json:"user_id"`
-	UserName     string `json:"user_name"`
-	ExpireAtTime int64  `json:"expire_time"`
+	UserID         string `json:"user_id"`
+	UserName       string `json:"user_name"`
+	SessionVersion int64  `json:"session_version"`
+	ExpireAtTime   int64  `json:"expire_time"`
 
 	// JWT 规定了7个官方字段，提供使用:
 	// - iss (issuer)：发布者
@@ -58,7 +60,7 @@ func (jwt *JWT) ParserToken(c *gin.Context) (*JWTCustomClaims, error) {
 
 	token, err := jwt.parseTokenString(tokenString)
 
-	if !token.Valid {
+	if err != nil || token == nil || !token.Valid {
 		if errors.Is(err, jwtpkg.ErrTokenMalformed) {
 			return nil, ErrTokenMalformed
 		} else if errors.Is(err, jwtpkg.ErrTokenSignatureInvalid) {
@@ -70,7 +72,7 @@ func (jwt *JWT) ParserToken(c *gin.Context) (*JWTCustomClaims, error) {
 		}
 	}
 
-	if claims, ok := token.Claims.(*JWTCustomClaims); ok && token.Valid {
+	if claims, ok := token.Claims.(*JWTCustomClaims); ok && claims.UserID != "" && claims.IssuedAt != nil {
 		return claims, nil
 	}
 
@@ -79,35 +81,30 @@ func (jwt *JWT) ParserToken(c *gin.Context) (*JWTCustomClaims, error) {
 
 func (jwt *JWT) RefreshToken(c *gin.Context) (string, error) {
 
-	tokenString, parseErr := jwt.getTokenFromHeader(c)
-	if parseErr != nil {
-		return "", parseErr
+	claims, err := jwt.ParserToken(c)
+	if err != nil {
+		return "", err
 	}
-
-	token, err := jwt.parseTokenString(tokenString)
-
-	if !token.Valid || errors.Is(err, jwtpkg.ErrTokenExpired) {
-		return "", ErrTokenInvalid
-	}
-
-	claims := token.Claims.(*JWTCustomClaims)
 
 	x := app.TimeNow().Add(-jwt.MaxRefresh).Unix()
 	if claims.IssuedAt.Unix() > x {
 		claims.RegisteredClaims.ExpiresAt = jwt.expireAtTime()
+		claims.ExpireAtTime = claims.ExpiresAt.Unix()
 		return jwt.createToken(*claims)
 	}
 
 	return "", ErrTokenExpiredMaxRefresh
 }
 
-func (jwt *JWT) IssueToken(userID string, userName string) string {
+func (jwt *JWT) IssueToken(userID string, userName string, sessionVersion int64) string {
 	expireAtTime := jwt.expireAtTime()
 	claims := JWTCustomClaims{
-		UserID:       userID,
-		UserName:     userName,
-		ExpireAtTime: expireAtTime.Unix(),
+		UserID:         userID,
+		UserName:       userName,
+		SessionVersion: sessionVersion,
+		ExpireAtTime:   expireAtTime.Unix(),
 		RegisteredClaims: jwtpkg.RegisteredClaims{
+			ID:        rand.Text(),
 			NotBefore: jwtpkg.NewNumericDate(app.TimeNow()),
 			IssuedAt:  jwtpkg.NewNumericDate(app.TimeNow()),
 			ExpiresAt: expireAtTime,
@@ -147,7 +144,7 @@ func (jwt *JWT) expireAtTime() *jwtpkg.NumericDate {
 func (jwt *JWT) parseTokenString(tokenString string) (*jwtpkg.Token, error) {
 	return jwtpkg.ParseWithClaims(tokenString, &JWTCustomClaims{}, func(token *jwtpkg.Token) (interface{}, error) {
 		return jwt.SignKey, nil
-	})
+	}, jwtpkg.WithValidMethods([]string{jwtpkg.SigningMethodHS256.Alg()}), jwtpkg.WithExpirationRequired())
 }
 
 func (jwt *JWT) getTokenFromHeader(c *gin.Context) (string, error) {

@@ -5,6 +5,7 @@ x-env-file: &env_file
 
 services:
   db:
+    container_name: floqex-db
     image: postgres:15-alpine
     env_file: *env_file
     restart: always
@@ -21,6 +22,7 @@ services:
       - floqex-dev-net
 
   redis:
+    container_name: floqex-redis
     image: redis:6-alpine
     env_file: *env_file
     restart: always
@@ -33,6 +35,7 @@ services:
       - floqex-dev-net
 
   minio:
+    container_name: floqex-minio
     image: minio/minio
     env_file: *env_file
     restart: always
@@ -50,6 +53,7 @@ services:
       - floqex-dev-net
 
   mq:
+    container_name: floqex-mq
     image: rabbitmq:3.13-management
     env_file: *env_file
     hostname: ${RABBITMQ_HOSTNAME:-rabbitserver}
@@ -70,6 +74,7 @@ services:
       - floqex-dev-net
 
   api:
+    container_name: floqex-api
     build:
       context: ../api
       dockerfile: docker/Dockerfile.dev
@@ -98,6 +103,7 @@ services:
       - floqex-dev-net
 
   nginx:
+    container_name: floqex-nginx
     image: nginx:latest
     env_file: *env_file
     privileged: true
@@ -120,6 +126,7 @@ services:
       - floqex-dev-net
 
   microservice:
+    container_name: floqex-microservice
     build:
       context: ../microservice
       dockerfile: docker/Dockerfile.dev
@@ -133,6 +140,8 @@ services:
     environment:
       REBUILD: ${MICROSERVICE_REBUILD:-true}
       USE_AIR: "true"
+      MAX_BUFFER_GOROUTINE_POOL_NUM: ${MAX_BUFFER_GOROUTINE_POOL_NUM:-16}
+      MAX_CHAT_GOROUTINE_POOL_NUM: ${MAX_CHAT_GOROUTINE_POOL_NUM:-4}
       GRPC_LISTEN_PORT: ${MICROSERVICE_GRPC_PORT:-3002}
       GRPC_CLIENT_HOST: ${MICROSERVICE_GRPC_CLIENT_HOST:-api}
       GRPC_CLIENT_PORT: ${MICROSERVICE_GRPC_CLIENT_PORT:-3001}
@@ -147,6 +156,7 @@ services:
       - floqex-dev-net
 
   weaviate:
+    container_name: floqex-weaviate
     image: semitechnologies/weaviate:1.21.2
     env_file: *env_file
     restart: always
@@ -169,6 +179,7 @@ services:
       - floqex-dev-net
 
   frontend:
+    container_name: floqex-frontend
     build:
       context: ../frontend
       dockerfile: docker/Dockerfile.dev
@@ -179,6 +190,8 @@ services:
     tty: true
     environment:
       - TZ=${TZ:-Asia/Shanghai}
+      - VITE_PROXY_TARGET=http://api:3000
+      - VITE_API_BASE=/api
       - CHOKIDAR_USEPOLLING=${FRONTEND_CHOKIDAR_USEPOLLING:-true}
       - WATCHPACK_POLLING=${FRONTEND_WATCHPACK_POLLING:-true}
     ports:
@@ -187,6 +200,26 @@ services:
       - ../frontend:/floqex/frontend
       - /floqex/frontend/node_modules
     command: sh -c "npm run dev"
+    depends_on:
+      - api
+    networks:
+      - floqex-dev-net
+
+  admin:
+    container_name: floqex-admin
+    build:
+      context: ../admin
+      dockerfile: docker/Dockerfile.dev
+    image: floqex-admin:dev
+    restart: always
+    ports:
+      - "${ADMIN_PORT:-5174}:5174"
+    environment:
+      VITE_PROXY_TARGET: http://api:3000
+      CHOKIDAR_USEPOLLING: ${FRONTEND_CHOKIDAR_USEPOLLING:-true}
+    volumes:
+      - ../admin:/floqex/admin
+      - /floqex/admin/node_modules
     depends_on:
       - api
     networks:

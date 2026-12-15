@@ -2,8 +2,7 @@ package middlewares
 
 import (
 	"github.com/allotroper/floqex/api/app/http/response"
-	"github.com/allotroper/floqex/api/app/models/user"
-	"github.com/allotroper/floqex/api/library/jwt"
+	"github.com/allotroper/floqex/api/library/auth"
 
 	"github.com/gin-gonic/gin"
 )
@@ -11,16 +10,16 @@ import (
 func AuthJWT() gin.HandlerFunc {
 	return func(c *gin.Context) {
 
-		claims, err := jwt.NewJWT().ParserToken(c)
-
+		userModel, err := auth.UserForToken(c)
 		if err != nil {
-			response.Unauthorized(c, "Token Error")
+			response.Unauthorized(c, "登录已失效，请重新登录")
 			return
 		}
 
-		userModel := user.Get(claims.UserID)
-		if userModel.ID == "" {
-			response.Unauthorized(c, "用户不存在")
+		canChangePassword := c.Request.Method == "PUT" && c.FullPath() == "/v1/user/password"
+		canReadAccount := c.Request.Method == "GET" && c.FullPath() == "/v1/user"
+		if userModel.MustChangePassword && !canReadAccount && !canChangePassword {
+			response.Forbidden(c, "请先修改密码")
 			return
 		}
 

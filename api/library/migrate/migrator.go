@@ -2,10 +2,10 @@ package migrate
 
 import (
 	"fmt"
-	"os"
 	"github.com/allotroper/floqex/api/library/console"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/file"
+	"os"
 
 	"gorm.io/gorm"
 )
@@ -23,44 +23,81 @@ func New() *Migrator {
 		DB:       database.DB,
 		Migrator: database.DB.Migrator(),
 	}
-	migrator.createMigrationsTable()
-
 	return migrator
 }
 
-func (migrator *Migrator) createMigrationsTable() {
-
-	migration := Migration{}
-
-	if !migrator.Migrator.HasTable(&migration) {
-		err := migrator.Migrator.CreateTable(&migration)
-		if err != nil {
-			fmt.Println(err.Error())
-		}
-	}
+// Existing schema callbacks call AutoMigrate without returning its error.
+// Never mark a failed schema change as applied.
+type checkedMigrator struct {
+	gorm.Migrator
+	err error
 }
 
-func (migrator *Migrator) Up() {
+func (m *checkedMigrator) AutoMigrate(values ...any) error {
+	if m.err == nil {
+		m.err = m.Migrator.AutoMigrate(values...)
+	}
+	return m.err
+}
 
-	migrateFiles := migrator.readAllMigrationFiles()
-
-	batch := migrator.getBatch()
-
-	var migrations []Migration
-	migrator.DB.Find(&migrations)
-
-	ran := false
-
-	for _, mfile := range migrateFiles {
-		if mfile.isNotMigrated(migrations) {
-			migrator.runUpMigration(mfile, batch)
-			ran = true
+func (migrator *Migrator) Up() error {
+	run := func(db *gorm.DB) error {
+		if db.Dialector.Name() == "postgres" {
+			// Take the lock before creating or reading migration history.
+			if err := db.Exec("SELECT pg_advisory_xact_lock(76194213)").Error; err != nil {
+				return err
+			}
 		}
+		if !db.Migrator().HasTable(&Migration{}) {
+			if err := db.Migrator().CreateTable(&Migration{}); err != nil {
+				return err
+			}
+		}
+		var history []Migration
+		if err := db.Order("id ASC").Find(&history).Error; err != nil {
+			return err
+		}
+		batch := 1
+		if len(history) > 0 {
+			batch = history[len(history)-1].Batch + 1
+		}
+		for _, f := range migrator.readAllMigrationFiles() {
+			if !f.isNotMigrated(history) {
+				continue
+			}
+			console.Warning("migrating " + f.FileName)
+			if f.UpDB != nil {
+				if err := f.UpDB(db); err != nil {
+					return fmt.Errorf("%s: %w", f.FileName, err)
+				}
+			} else if f.Up != nil {
+				m := &checkedMigrator{Migrator: db.Migrator()}
+				f.Up(m, database.BasicSQL)
+				if m.err != nil {
+					return fmt.Errorf("%s: %w", f.FileName, m.err)
+				}
+			}
+			if err := db.Create(&Migration{Migration: f.FileName, Batch: batch}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
 	}
-
-	if !ran {
-		console.Success("database is up to date.")
+	if migrator.DB.Dialector.Name() == "mysql" {
+		// MySQL DDL commits implicitly. Keep its named lock on one connection.
+		return migrator.DB.Connection(func(db *gorm.DB) error {
+			var locked int
+			if err := db.Raw("SELECT GET_LOCK('floqex_migrate', 60)").Scan(&locked).Error; err != nil {
+				return err
+			}
+			if locked != 1 {
+				return fmt.Errorf("migration lock timed out")
+			}
+			defer db.Exec("SELECT RELEASE_LOCK('floqex_migrate')")
+			return run(db)
+		})
 	}
+	return migrator.DB.Transaction(run)
 }
 
 func (migrator *Migrator) Rollback() {
@@ -109,7 +146,7 @@ func (migrator *Migrator) Reset() {
 
 func (migrator *Migrator) Refresh() {
 	migrator.Reset()
-	migrator.Up()
+	console.ExitIf(migrator.Up())
 }
 
 // Fresh drop database and re-run all migrations
@@ -120,23 +157,7 @@ func (migrator *Migrator) Fresh() {
 	console.ExitIf(err)
 	console.Success("clear up database " + dbname)
 
-	migrator.createMigrationsTable()
-	console.Success("[migrations] table created.")
-
-	migrator.Up()
-}
-
-func (migrator *Migrator) getBatch() int {
-
-	batch := 1
-
-	lastMigration := Migration{}
-	migrator.DB.Order("id DESC").First(&lastMigration)
-
-	if lastMigration.ID > 0 {
-		batch = lastMigration.Batch + 1
-	}
-	return batch
+	console.ExitIf(migrator.Up())
 }
 
 func (migrator *Migrator) readAllMigrationFiles() []File {
@@ -157,16 +178,4 @@ func (migrator *Migrator) readAllMigrationFiles() []File {
 	}
 
 	return migrateFiles
-}
-
-func (migrator *Migrator) runUpMigration(mfile File, batch int) {
-
-	if mfile.Up != nil {
-		console.Warning("migrating " + mfile.FileName)
-		mfile.Up(database.DB.Migrator(), database.BasicSQL)
-		console.Success("migrated " + mfile.FileName)
-	}
-
-	err := migrator.DB.Create(&Migration{Migration: mfile.FileName, Batch: batch}).Error
-	console.ExitIf(err)
 }

@@ -3,6 +3,7 @@ package logger
 import (
 	"context"
 	"errors"
+	"github.com/allotroper/floqex/api/library/helpers"
 	"go.uber.org/zap"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -10,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-	"github.com/allotroper/floqex/api/library/helpers"
 )
 
 type GormLogger struct {
@@ -23,6 +23,11 @@ func NewGormLogger() GormLogger {
 		ZapLogger:     Logger,                 // 使用全局的 logger.Logger 对象
 		SlowThreshold: 200 * time.Millisecond, // 慢查询阈值，单位为千分之一秒
 	}
+}
+
+// Keep bound values (in particular credentials and session digests) out of SQL logs.
+func (l GormLogger) ParamsFilter(_ context.Context, query string, _ ...interface{}) (string, []interface{}) {
+	return query, nil
 }
 
 func (l GormLogger) LogMode(level gormlogger.LogLevel) gormlogger.Interface {

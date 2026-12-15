@@ -9,7 +9,9 @@ export interface LoginPayload {
 
 export interface SignupByEmailPayload {
   email: string
-  verify_code: string
+  verify_code?: string
+  captcha_id?: string
+  captcha_answer?: string
   name: string
   password: string
   password_confirm: string
@@ -31,15 +33,17 @@ export interface User {
   name: string
   email?: string
   workspaces?: Workspace[]
+  must_change_password: boolean
 }
 
 export const authApi = {
   getCaptcha: () =>
     api.post<ApiResponse<CaptchaData>>('/v1/auth/verify/captcha'),
 
-  sendEmailVerifyCode: (email: string, captchaId: string, captchaAnswer: string) =>
+  sendEmailVerifyCode: (email: string, captchaId: string, captchaAnswer: string, purpose: 'signup' | 'change_email') =>
     api.post<ApiResponse<unknown>>('/v1/auth/verify/email', {
       email,
+      purpose,
       captcha_id: captchaId,
       captcha_answer: captchaAnswer,
     }),

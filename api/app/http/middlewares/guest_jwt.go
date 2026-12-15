@@ -1,9 +1,9 @@
 package middlewares
 
 import (
-	"github.com/gin-gonic/gin"
 	"github.com/allotroper/floqex/api/app/http/response"
-	"github.com/allotroper/floqex/api/library/jwt"
+	"github.com/allotroper/floqex/api/library/auth"
+	"github.com/gin-gonic/gin"
 )
 
 func GuestJWT() gin.HandlerFunc {
@@ -11,7 +11,7 @@ func GuestJWT() gin.HandlerFunc {
 
 		if len(c.GetHeader("Authorization")) > 0 {
 
-			_, err := jwt.NewJWT().ParserToken(c)
+			_, err := auth.UserForToken(c)
 			if err == nil {
 				response.Unauthorized(c, "仅游客身份访问")
 				c.Abort()

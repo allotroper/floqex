@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { authApi } from '@/api/auth'
+import type { Bootstrap } from '@/api/meta'
 import { getApiErrorMessage } from '@/api/client'
 import AuthShell from '@/components/auth/AuthShell'
 import LoginForm from '@/components/auth/LoginForm'
@@ -12,7 +13,8 @@ import SiteFooter from '@/components/SiteFooter'
 type Tab = 'password' | 'signup'
 type SignupStep = 1 | 2
 
-export default function Login() {
+export default function Login({ settings, refresh }: { settings: Bootstrap; refresh: () => void }) {
+  const { registration_enabled: registrationEnabled, email_verification_required: verifyEmail } = settings
   const { loginByPassword, signupByEmail, isAuthenticated } = useAuth()
   const navigate = useNavigate()
   const [tab, setTab] = useState<Tab>('password')
@@ -39,6 +41,13 @@ export default function Login() {
     if (isAuthenticated) navigate('/', { replace: true })
   }, [isAuthenticated, navigate])
 
+  useEffect(() => {
+    if (!registrationEnabled) setTab('password')
+    setSignupStep(1)
+    setSignupCountdown(0)
+    setSignupVerifyCode('')
+  }, [registrationEnabled, verifyEmail])
+
   const fetchCaptcha = async () => {
     try {
       const { data } = await authApi.getCaptcha()
@@ -62,25 +71,33 @@ export default function Login() {
     return () => clearTimeout(timer)
   }, [signupCountdown])
 
-  const sendEmailCode = async (): Promise<boolean> => {
+  const sendEmailCode = async () => {
+    if (loading || !registrationEnabled || !verifyEmail || signupCountdown > 0) return
     if (!signupEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(signupEmail)) {
       setError('请输入正确的邮箱')
-      return false
+      return
+    }
+    if (signupPassword !== signupPasswordConfirm) {
+      setError('两次输入密码不一致')
+      return
     }
     if (!captchaId || !captchaAnswer) {
       setError('请完成图形验证码')
-      return false
+      return
     }
     setError('')
+    setLoading(true)
     try {
-      await authApi.sendEmailVerifyCode(signupEmail, captchaId, captchaAnswer)
+      await authApi.sendEmailVerifyCode(signupEmail, captchaId, captchaAnswer, 'signup')
       setSignupCountdown(60)
-      await fetchCaptcha()
-      return true
+      setSignupVerifyCode('')
+      setSignupStep(2)
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, '发送失败'))
-      fetchCaptcha()
-      return false
+      refresh()
+    } finally {
+      setLoading(false)
+      void fetchCaptcha()
     }
   }
 
@@ -91,7 +108,6 @@ export default function Login() {
     try {
       await loginByPassword(loginEmail, password, captchaId, captchaAnswer)
       navigate('/', { replace: true })
-      await fetchCaptcha()
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, '登录失败'))
       fetchCaptcha()
@@ -102,27 +118,38 @@ export default function Login() {
 
   const handleSignup = async (e: FormEvent) => {
     e.preventDefault()
+    if (loading || !registrationEnabled) return
+    if (verifyEmail && signupStep === 1) {
+      if (signupCountdown > 0) {
+        setSignupStep(2)
+        return
+      }
+      await sendEmailCode()
+      return
+    }
     setError('')
     setLoading(true)
     try {
       if (!signupName || signupPassword.length < 6 || signupPassword !== signupPasswordConfirm) {
         throw new Error('请填写完整信息，密码至少 6 位且两次输入一致')
       }
-      if (!/^\d{6}$/.test(signupVerifyCode)) {
+      if (verifyEmail && !/^\d{6}$/.test(signupVerifyCode)) {
         throw new Error('请输入 6 位数字邮箱验证码')
       }
       await signupByEmail({
         email: signupEmail,
-        verify_code: signupVerifyCode,
+        ...(verifyEmail
+          ? { verify_code: signupVerifyCode }
+          : { captcha_id: captchaId, captcha_answer: captchaAnswer }),
         name: signupName,
         password: signupPassword,
         password_confirm: signupPasswordConfirm,
       })
       navigate('/', { replace: true })
-      await fetchCaptcha()
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, '注册失败'))
-      fetchCaptcha()
+      refresh()
+      if (!verifyEmail) void fetchCaptcha()
     } finally {
       setLoading(false)
     }
@@ -136,7 +163,7 @@ export default function Login() {
       onBrandClick={() => setTab('password')}
       footer={<SiteFooter variant="auth" />}
     >
-      {tab === 'password' ? (
+      {tab === 'password' || !registrationEnabled ? (
         <LoginForm
           email={loginEmail}
           password={password}
@@ -150,15 +177,17 @@ export default function Login() {
           onCaptchaAnswerChange={setCaptchaAnswer}
           onRefreshCaptcha={fetchCaptcha}
           onSubmit={handlePasswordLogin}
-          onSwitchToSignup={() => {
+          onSwitchToSignup={registrationEnabled ? () => {
+            refresh()
             setTab('signup')
             setSignupStep(1)
             setSignupVerifyCode('')
             setError('')
-          }}
+          } : undefined}
         />
       ) : (
         <SignupForm
+          verifyEmail={verifyEmail}
           step={signupStep}
           email={signupEmail}
           name={signupName}
@@ -171,19 +200,16 @@ export default function Login() {
           countdown={signupCountdown}
           loading={loading}
           error={error}
-          onEmailChange={setSignupEmail}
+          onEmailChange={(email) => {
+            setSignupEmail(email)
+            setSignupCountdown(0)
+          }}
           onNameChange={setSignupName}
           onPasswordChange={setSignupPassword}
           onPasswordConfirmChange={setSignupPasswordConfirm}
           onVerifyCodeChange={setSignupVerifyCode}
           onCaptchaAnswerChange={setCaptchaAnswer}
           onRefreshCaptcha={fetchCaptcha}
-          onRequestEmailCode={async () => {
-            const ok = await sendEmailCode()
-            if (!ok) return
-            setSignupVerifyCode('')
-            setSignupStep(2)
-          }}
           onResendEmailCode={sendEmailCode}
           onBackToForm={() => {
             setSignupStep(1)

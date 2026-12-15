@@ -1,4 +1,4 @@
-import { api, type ApiResponse } from './client'
+import { api, postStream, type ApiResponse } from './client'
 
 export interface WorkflowNodePosition {
   x: number
@@ -144,21 +144,8 @@ export const workflowApi = {
   getNodeObjects: () =>
     api.get<ApiResponse<WorkflowNode[]>>(`/v1/workflows/node-objects`),
 
-  runWorkflow: (workspaceId: string, appId: string, inputs: Record<string, unknown>) => {
-    const token = localStorage.getItem('token')
-    const base = import.meta.env.VITE_API_BASE ?? '/api'
-    return fetch(
-      `${base}/v1/workspace/${workspaceId}/apps/${appId}/workflows/draws/run`,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ inputs }),
-      },
-    )
-  },
+  runWorkflow: (workspaceId: string, appId: string, inputs: Record<string, unknown>) =>
+    postStream(`/v1/workspace/${workspaceId}/apps/${appId}/workflows/draws/run`, { inputs }),
 
   stopWorkflowRun: (workspaceId: string, appId: string, runId: string) =>
     api.post<ApiResponse<{ run_id: string }>>(

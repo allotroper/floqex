@@ -2,6 +2,7 @@ package routes
 
 import (
 	"github.com/allotroper/floqex/api/app/http/controllers"
+	"github.com/allotroper/floqex/api/app/http/controllers/admin"
 	"github.com/allotroper/floqex/api/app/http/controllers/auth"
 	"github.com/allotroper/floqex/api/app/http/middlewares"
 	"github.com/gin-gonic/gin"
@@ -21,8 +22,8 @@ func RegisterAuthRoutes(group *gin.RouterGroup) {
 		authGroup.POST("/password-reset/email", middlewares.GuestJWT(), pwc.ResetByEmail)
 
 		suc := new(auth.SignupController)
-		authGroup.POST("/signup/email", middlewares.GuestJWT(), suc.SignupUsingEmail)
-		authGroup.POST("/signup/email/exist", middlewares.GuestJWT(), middlewares.LimitPerRoute("60-H"), suc.IsEmailExist)
+		authGroup.POST("/signup/email", admin.RequireRegistration, middlewares.GuestJWT(), suc.SignupUsingEmail)
+		authGroup.POST("/signup/email/exist", admin.RequireRegistration, middlewares.GuestJWT(), middlewares.LimitPerRoute("60-H"), suc.IsEmailExist)
 
 		vcc := new(auth.VerifyCodeController)
 		authGroup.POST("/verify/email", middlewares.LimitPerRoute("20-H"), vcc.SendUsingEmail)

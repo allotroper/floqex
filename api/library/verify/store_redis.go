@@ -2,9 +2,9 @@ package verify
 
 import (
 	"time"
-	"github.com/allotroper/floqex/api/library/app"
-	"github.com/allotroper/floqex/api/library/config"
+
 	"github.com/allotroper/floqex/api/library/redis"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 type RedisStore struct {
@@ -12,27 +12,26 @@ type RedisStore struct {
 	KeyPrefix   string
 }
 
-func (s *RedisStore) Set(key string, value string) bool {
-
-	ExpireTime := time.Second * time.Duration(config.GetInt64("verify.expire_time"))
-
-	if app.IsLocal() {
-		ExpireTime = time.Second * time.Duration(config.GetInt64("verify.debug_expire_time"))
-	}
-
-	return s.RedisClient.Set(s.KeyPrefix+key, value, ExpireTime)
+func (s *RedisStore) Set(key string, value string, ttl time.Duration) bool {
+	return s.RedisClient.Set(s.KeyPrefix+key, value, ttl)
 }
 
-func (s *RedisStore) Get(key string, clear bool) (value string) {
-	key = s.KeyPrefix + key
-	val := s.RedisClient.Get(key)
-	if clear {
-		s.RedisClient.Del(key)
-	}
-	return val
-}
+// Only a matching submission consumes a code. Checking and deleting in the
+// same operation prevents duplicate submissions and races with a resend.
+var consumeCode = goredis.NewScript(`
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+	return redis.call('DEL', KEYS[1])
+end
+return 0
+`)
 
 func (s *RedisStore) Verify(key, answer string, clear bool) bool {
-	v := s.Get(key, clear)
-	return v == answer
+	if answer == "" {
+		return false
+	}
+	if !clear {
+		return s.RedisClient.Get(s.KeyPrefix+key) == answer
+	}
+	result, err := consumeCode.Run(s.RedisClient.Context, s.RedisClient.Client, []string{s.KeyPrefix + key}, answer).Int()
+	return err == nil && result == 1
 }

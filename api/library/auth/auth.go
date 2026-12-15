@@ -4,6 +4,7 @@ import (
 	"errors"
 	"github.com/allotroper/floqex/api/app/models/user"
 	"github.com/allotroper/floqex/api/library/database"
+	"github.com/allotroper/floqex/api/library/jwt"
 	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"github.com/gin-gonic/gin"
@@ -11,7 +12,7 @@ import (
 
 func Attempt(email string, password string) (user.User, error) {
 	userModel := user.GetByMulti(email)
-	if userModel.ID == "" {
+	if userModel.ID == "" || userModel.DisabledAt != nil {
 		return user.User{}, errors.New("账号不存在")
 	}
 
@@ -20,6 +21,20 @@ func Attempt(email string, password string) (user.User, error) {
 	}
 
 	return userModel, nil
+}
+
+// UserForToken also applies account revocation to endpoints with optional authentication.
+func UserForToken(c *gin.Context) (user.User, error) {
+	claims, err := jwt.NewJWT().ParserToken(c)
+	if err != nil {
+		return user.User{}, err
+	}
+	u := user.Get(claims.UserID)
+	// Legacy tokens have no session_version. They remain valid only at version zero.
+	if u.ID == "" || u.DisabledAt != nil || u.SessionVersion != claims.SessionVersion {
+		return user.User{}, jwt.ErrTokenInvalid
+	}
+	return u, nil
 }
 
 func CurrentUser(c *gin.Context) user.User {

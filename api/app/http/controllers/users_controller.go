@@ -6,7 +6,6 @@ import (
 	"github.com/allotroper/floqex/api/app/models/user"
 	"github.com/allotroper/floqex/api/library/auth"
 	"github.com/allotroper/floqex/api/library/database"
-	"github.com/allotroper/floqex/api/library/hash"
 	"github.com/gin-gonic/gin"
 )
 
@@ -16,6 +15,10 @@ type UsersController struct {
 
 func (ctrl *UsersController) CurrentUser(c *gin.Context) {
 	userModel := auth.CurrentUser(c)
+	if userModel.MustChangePassword {
+		// Workspaces become available only after changing the temporary password.
+		userModel.Workspaces = nil
+	}
 	response.Data(c, userModel)
 }
 
@@ -41,7 +44,9 @@ func (ctrl *UsersController) UpdateProfile(c *gin.Context) {
 
 	currentUser := auth.CurrentUser(c)
 
-	result := database.DB.Model(&user.User{}).Where("id = ?", currentUser.ID).Update("name", request.Name)
+	result := database.DB.Model(&user.User{}).
+		Where("id = ? AND session_version = ? AND disabled_at IS NULL", currentUser.ID, currentUser.SessionVersion).
+		Update("name", request.Name)
 	if result.Error != nil {
 		response.Abort500(c, "更新失败，请稍后尝试")
 		return
@@ -62,7 +67,9 @@ func (ctrl *UsersController) UpdateEmail(c *gin.Context) {
 	}
 
 	currentUser := auth.CurrentUser(c)
-	result := database.DB.Model(&user.User{}).Where("id = ?", currentUser.ID).Update("email", request.Email)
+	result := database.DB.Model(&user.User{}).
+		Where("id = ? AND session_version = ? AND disabled_at IS NULL", currentUser.ID, currentUser.SessionVersion).
+		Update("email", request.Email)
 	if result.Error != nil {
 		response.Abort500(c, "更新失败，请稍后尝试")
 		return
@@ -87,17 +94,17 @@ func (ctrl *UsersController) UpdatePassword(c *gin.Context) {
 		return
 	}
 
-	_, err := auth.Attempt(*currentUser.Email, request.Password)
-	if err != nil {
-		response.Unauthorized(c, "原密码不正确")
-	} else {
-		hashed := hash.BcryptHash(request.NewPassword)
-		result := database.DB.Model(&user.User{}).Where("id = ?", currentUser.ID).Update("password", hashed)
-		if result.Error != nil || result.RowsAffected == 0 {
-			response.Abort500(c, "更新失败，请稍后尝试")
-			return
-		}
-
-		response.Success(c)
+	if !currentUser.ComparePassword(request.Password) {
+		response.ValidationError(c, map[string][]string{"password": {"原密码不正确"}})
+		return
 	}
+	if request.Password == request.NewPassword || len(request.NewPassword) > 72 {
+		response.ValidationError(c, map[string][]string{"new_password": {"新密码须与原密码不同，且不能超过 72 字节"}})
+		return
+	}
+	if err := currentUser.UpdatePassword(request.NewPassword, false); err != nil {
+		response.Abort500(c, "更新失败，请重新登录后重试")
+		return
+	}
+	response.Success(c)
 }

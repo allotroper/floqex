@@ -3,6 +3,7 @@ package requests
 import (
 	"github.com/allotroper/floqex/api/app/http/requests/validators"
 	"github.com/allotroper/floqex/api/library/auth"
+	"github.com/allotroper/floqex/api/library/verify"
 	"github.com/gin-gonic/gin"
 
 	"github.com/thedevsaddam/govalidator"
@@ -41,7 +42,6 @@ func UserUpdateEmail(data interface{}, c *gin.Context) map[string][]string {
 			"max:30",
 			"email",
 			"not_exists:users,email," + currentUser.GetStringID(),
-			"not_in:" + *currentUser.Email,
 		},
 		"verify_code": []string{"required", "digits:6"},
 	}
@@ -52,7 +52,6 @@ func UserUpdateEmail(data interface{}, c *gin.Context) map[string][]string {
 			"max:Email 长度需小于 30",
 			"email:Email 格式不正确，请提供有效的邮箱地址",
 			"not_exists:Email 已被占用",
-			"not_in:新的 Email 与老 Email 一致",
 		},
 		"verify_code": []string{
 			"required:验证码答案必填",
@@ -62,9 +61,14 @@ func UserUpdateEmail(data interface{}, c *gin.Context) map[string][]string {
 
 	errs := Validation(data, rules, messages)
 	_data := data.(*UserUpdateEmailRequest)
-	errs = validators.ValidateVerifyCode(_data.Email, _data.VerifyCode, errs)
-
-	return errs
+	if currentUser.Email != nil && *currentUser.Email == _data.Email {
+		errs["email"] = append(errs["email"], "新的 Email 与老 Email 一致")
+	}
+	challenge := verify.EmailChallenge{
+		Email: _data.Email, Purpose: verify.ChangeEmail,
+		UserID: currentUser.ID, SessionVersion: currentUser.SessionVersion,
+	}
+	return validators.ValidateEmailCode(challenge, _data.VerifyCode, errs)
 }
 
 type UserUpdatePasswordRequest struct {

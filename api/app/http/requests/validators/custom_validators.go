@@ -25,3 +25,10 @@ func ValidateVerifyCode(key, answer string, errs map[string][]string) map[string
 	}
 	return errs
 }
+
+func ValidateEmailCode(challenge verify.EmailChallenge, answer string, errs map[string][]string) map[string][]string {
+	if len(errs) == 0 && !verify.NewVerifyCode().VerifyEmail(challenge, answer) {
+		errs["verify_code"] = append(errs["verify_code"], "邮箱验证码错误或已过期")
+	}
+	return errs
+}

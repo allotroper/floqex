@@ -155,11 +155,11 @@ export default function Login({ settings, refresh }: { settings: Bootstrap; refr
     }
   }
 
-  const captchaImg = captchaImage.startsWith('data:') ? captchaImage : `data:image/png;base64,${captchaImage}`
+  const captchaImg = !captchaImage || captchaImage.startsWith('data:') ? captchaImage : `data:image/png;base64,${captchaImage}`
 
   return (
     <AuthShell
-      title={tab === 'password' ? '登录 Floqex' : '注册 Floqex'}
+      title={tab === 'password' ? '欢迎回来' : '创建账号'}
       onBrandClick={() => setTab('password')}
       footer={<SiteFooter variant="auth" />}
     >
@@ -168,7 +168,6 @@ export default function Login({ settings, refresh }: { settings: Bootstrap; refr
           email={loginEmail}
           password={password}
           captchaAnswer={captchaAnswer}
-          captchaImage={captchaImage}
           captchaImgSrc={captchaImg}
           loading={loading}
           error={error}
@@ -195,7 +194,6 @@ export default function Login({ settings, refresh }: { settings: Bootstrap; refr
           passwordConfirm={signupPasswordConfirm}
           verifyCode={signupVerifyCode}
           captchaAnswer={captchaAnswer}
-          captchaImage={captchaImage}
           captchaImgSrc={captchaImg}
           countdown={signupCountdown}
           loading={loading}

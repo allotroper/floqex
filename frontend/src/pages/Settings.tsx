@@ -1,28 +1,39 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { LockKeyhole, Palette, UserRound } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
-import { useTheme, type ThemeMode } from '@/contexts/ThemeContext'
+import { useTheme } from '@/contexts/ThemeContext'
 import { authApi } from '@/api/auth'
 import { showToast } from '@/utils/toast'
-import Select, { type SelectOption } from '@/components/Select'
+import CaptchaField from '@/components/auth/CaptchaField'
+import { themes } from '@/layouts/navigation'
+import './resources.css'
+import './settings.css'
 
-const THEME_OPTIONS: SelectOption[] = [
-  { value: 'system', label: '跟随系统' },
-  { value: 'light', label: '明亮' },
-  { value: 'dark', label: '黑暗' },
-]
+const tabs = [
+  { key: 'account', title: '账号', Icon: LockKeyhole },
+  { key: 'profile', title: '个人信息', Icon: UserRound },
+  { key: 'appearance', title: '主题', Icon: Palette },
+] as const
 
-type TabKey = 'profile' | 'account' | 'appearance'
+type TabKey = typeof tabs[number]['key']
 
 export default function Settings() {
   const { user, refreshUser, logout } = useAuth()
   const { theme, setTheme } = useTheme()
   const [tab, setTab] = useState<TabKey>('account')
 
-  const tabTitle = useMemo(() => {
-    if (tab === 'profile') return '个人信息'
-    if (tab === 'account') return '账号'
-    return '主题'
-  }, [tab])
+  function handleTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const next = {
+      ArrowLeft: (index + tabs.length - 1) % tabs.length,
+      ArrowRight: (index + 1) % tabs.length,
+      Home: 0,
+      End: tabs.length - 1,
+    }[event.key]
+    if (next === undefined) return
+    event.preventDefault()
+    setTab(tabs[next].key)
+    document.getElementById(`prefs-tab-${tabs[next].key}`)?.focus()
+  }
 
   const [name, setName] = useState(user?.name ?? '')
   const [email, setEmail] = useState(user?.email ?? '')
@@ -167,175 +178,182 @@ export default function Settings() {
   }
 
   return (
-    <div className="settings-layout">
-      <aside className="settings-sidebar">
-        <div className="settings-sidebar-header">
-          <div className="settings-user-name">{user?.name || '用户'}</div>
-          <div className="settings-user-email">{user?.email || ''}</div>
+    <div className="page resource-list preferences-page">
+      <header className="resource-header">
+        <h1>个人设置</h1>
+      </header>
+
+      <div className="preferences-card">
+        <div className="preferences-tabs" role="tablist" aria-label="个人设置">
+          {tabs.map(({ key, title, Icon }, index) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              id={`prefs-tab-${key}`}
+              aria-selected={tab === key}
+              aria-controls={`prefs-${key}`}
+              tabIndex={tab === key ? 0 : -1}
+              onClick={() => setTab(key)}
+              onKeyDown={(event) => handleTabKey(event, index)}
+            >
+              <Icon size={16} aria-hidden />{title}
+            </button>
+          ))}
         </div>
 
-        <nav className="settings-nav">
-          <button type="button" className={tab === 'profile' ? 'settings-nav-item active' : 'settings-nav-item'} onClick={() => setTab('profile')}>
-            个人信息
-          </button>
-          <button type="button" className={tab === 'account' ? 'settings-nav-item active' : 'settings-nav-item'} onClick={() => setTab('account')}>
-            账号
-          </button>
-          <button type="button" className={tab === 'appearance' ? 'settings-nav-item active' : 'settings-nav-item'} onClick={() => setTab('appearance')}>
-            主题
-          </button>
-        </nav>
-      </aside>
-
-      <section className="settings-content">
-        <div className="settings-title">
-          <h2>{tabTitle}</h2>
-        </div>
-
-        {tab === 'profile' && (
-          <div className="settings-card">
-            <div className="settings-section-head">
-              <div className="settings-section-title">个人信息</div>
-              <div className="settings-section-sub">修改用户名。</div>
-            </div>
-
-            <form onSubmit={onUpdateName}>
-              <div className="form-group">
-                <label htmlFor="settings-name">用户名</label>
-                <input id="settings-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="请输入用户名" />
-              </div>
-              <div className="settings-actions">
-                <button type="submit" className="btn btn-primary" disabled={saving === 'name'}>
-                  {saving === 'name' ? '保存中...' : '保存'}
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
-
-        {tab === 'account' && (
-          <div className="settings-card">
-            <div className="settings-section">
-              <div className="settings-section-head">
-                <div className="settings-section-title">账号</div>
-                <div className="settings-section-sub">修改邮箱、修改密码。</div>
-              </div>
-
-              <form onSubmit={onUpdateEmail}>
-                <div className="form-group">
-                  <label htmlFor="settings-email">邮箱</label>
-                  <input id="settings-email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" />
-                </div>
-
-                {isEditingEmail && (
-                  <>
-                    <div className="form-group">
-                      <label>图形验证码</label>
-                      <div className="settings-captcha-row">
-                        <input value={captchaAnswer} onChange={(e) => setCaptchaAnswer(e.target.value)} placeholder="请输入 6 位验证码" />
-                        <button type="button" className="send-code-btn" onClick={fetchCaptcha}>
-                          {captchaImg ? <img src={captchaImg} alt="captcha" className="settings-captcha-img" /> : '刷新'}
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="form-group verify-code-group">
-                      <label>邮箱验证码</label>
-                      <div className="verify-code-row">
-                        <input
-                          value={emailVerifyCode}
-                          onChange={(e) => setEmailVerifyCode(e.target.value)}
-                          placeholder="请输入 6 位邮箱验证码"
-                        />
-                        <button
-                          type="button"
-                          className="send-code-btn"
-                          disabled={emailCountdown > 0}
-                          onClick={sendEmailCode}
-                        >
-                          {emailCountdown > 0 ? `重新发送(${emailCountdown}s)` : '获取验证码'}
-                        </button>
-                      </div>
-                    </div>
-                  </>
-                )}
-
-                <div className="settings-actions">
-                  <button
-                    type="submit"
-                    className="btn btn-secondary"
-                    disabled={
-                      saving === 'email' ||
-                      !trimmedEmail ||
-                      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail) ||
-                      !isEditingEmail ||
-                      !/^\d{6}$/.test(emailVerifyCode)
-                    }
-                  >
-                    {saving === 'email' ? '提交中...' : '修改邮箱'}
-                  </button>
-                </div>
-              </form>
-            </div>
-
-            <div className="settings-divider" />
-
-            <div className="settings-section">
-              <form onSubmit={onUpdatePassword} className="settings-grid">
-                <div className="form-group">
-                  <label htmlFor="settings-current-password">当前密码</label>
-                  <input id="settings-current-password" type="password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="请输入当前密码" />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="settings-new-password">新密码</label>
-                  <input id="settings-new-password" type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="请输入新密码" />
-                </div>
-                <div className="form-group">
-                  <label htmlFor="settings-new-password-confirm">确认新密码</label>
-                  <input
-                    id="settings-new-password-confirm"
-                    type="password"
-                    value={newPasswordConfirm}
-                    onChange={(e) => setNewPasswordConfirm(e.target.value)}
-                    placeholder="请再次输入新密码"
-                  />
-                </div>
-                <div className="settings-actions">
-                  <button
-                    type="submit"
-                    className="btn btn-secondary"
-                    disabled={
-                      saving === 'password' ||
-                      !currentPassword ||
-                      currentPassword.length < 6 ||
-                      !newPassword ||
-                      newPassword.length < 6 ||
-                      newPasswordConfirm !== newPassword
-                    }
-                  >
-                    {saving === 'password' ? '提交中...' : '修改密码'}
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {tab === 'appearance' && (
-          <div className="settings-card">
-            <div className="settings-section-head">
-              <div className="settings-section-title">主题</div>
-              <div className="settings-section-sub">选择系统、明亮或黑暗主题。</div>
-            </div>
-
+        <section id="prefs-account" role="tabpanel" aria-labelledby="prefs-tab-account" hidden={tab !== 'account'}>
+          <form onSubmit={onUpdateEmail} className={isEditingEmail ? '' : 'preferences-email'}>
             <div className="form-group">
-              <label>主题模式</label>
-              <Select value={theme} options={THEME_OPTIONS} onChange={(v) => setTheme(v as ThemeMode)} />
+              <label htmlFor="settings-email">邮箱</label>
+              <input
+                id="settings-email"
+                inputMode="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="name@example.com"
+              />
             </div>
+
+            {isEditingEmail && (
+              <>
+                <CaptchaField
+                  src={captchaImg}
+                  value={captchaAnswer}
+                  onChange={setCaptchaAnswer}
+                  onRefresh={fetchCaptcha}
+                  required={false}
+                />
+                <div className="form-group verify-code-group">
+                  <label htmlFor="prefs-email-code">邮箱验证码</label>
+                  <div className="verify-code-row">
+                    <input
+                      id="prefs-email-code"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      value={emailVerifyCode}
+                      onChange={(e) => setEmailVerifyCode(e.target.value)}
+                      placeholder="6 位验证码"
+                    />
+                    <button
+                      type="button"
+                      className="send-code-btn"
+                      disabled={emailCountdown > 0}
+                      onClick={sendEmailCode}
+                    >
+                      {emailCountdown > 0 ? `${emailCountdown}s 后重发` : '获取验证码'}
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <button
+              type="submit"
+              className="btn btn-secondary"
+              disabled={
+                saving === 'email' ||
+                !trimmedEmail ||
+                !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail) ||
+                !isEditingEmail ||
+                !/^\d{6}$/.test(emailVerifyCode)
+              }
+            >
+              {saving === 'email' ? '提交中…' : '修改邮箱'}
+            </button>
+          </form>
+
+          <form onSubmit={onUpdatePassword}>
+            <div className="form-group">
+              <label htmlFor="settings-current-password">当前密码</label>
+              <input
+                id="settings-current-password"
+                type="password"
+                autoComplete="current-password"
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                placeholder="请输入当前密码"
+              />
+            </div>
+            <div className="form-group">
+              <label htmlFor="settings-new-password">新密码</label>
+              <input
+                id="settings-new-password"
+                type="password"
+                autoComplete="new-password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                placeholder="至少 6 位"
+              />
+            </div>
+            <div className="form-group">
+              <label htmlFor="settings-new-password-confirm">确认新密码</label>
+              <input
+                id="settings-new-password-confirm"
+                type="password"
+                autoComplete="new-password"
+                value={newPasswordConfirm}
+                onChange={(e) => setNewPasswordConfirm(e.target.value)}
+                placeholder="请再次输入新密码"
+              />
+            </div>
+            <div className="preferences-actions">
+              <span>修改后需重新登录</span>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={
+                  saving === 'password' ||
+                  !currentPassword ||
+                  currentPassword.length < 6 ||
+                  !newPassword ||
+                  newPassword.length < 6 ||
+                  newPasswordConfirm !== newPassword
+                }
+              >
+                {saving === 'password' ? '提交中…' : '修改密码'}
+              </button>
+            </div>
+          </form>
+        </section>
+
+        <section id="prefs-profile" role="tabpanel" aria-labelledby="prefs-tab-profile" hidden={tab !== 'profile'}>
+          <form onSubmit={onUpdateName}>
+            <div className="form-group">
+              <label htmlFor="settings-name">用户名</label>
+              <input
+                id="settings-name"
+                autoComplete="username"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="请输入用户名"
+              />
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={saving === 'name'}>
+              {saving === 'name' ? '保存中…' : '保存'}
+            </button>
+          </form>
+        </section>
+
+        <section id="prefs-appearance" role="tabpanel" aria-labelledby="prefs-tab-appearance" hidden={tab !== 'appearance'}>
+          <div className="preferences-themes" role="radiogroup" aria-label="主题模式">
+            {themes.map(({ value, label, Icon }) => (
+              <label key={value}>
+                <Icon size={20} aria-hidden />
+                {label}
+                <input
+                  type="radio"
+                  name="theme"
+                  value={value}
+                  checked={theme === value}
+                  onChange={() => setTheme(value)}
+                />
+              </label>
+            ))}
           </div>
-        )}
-      </section>
+        </section>
+      </div>
     </div>
   )
 }
-

@@ -1,0 +1,133 @@
+.management-page .btn { gap: 6px; }
+.management-page .modal-actions { flex-direction: row; justify-content: flex-end; }
+.management-page .workspace-join-input { min-width: 0; }
+.management-page .workspace-members-card,
+.management-page .workspace-section-card,
+.management-page .providers-table-wrap {
+  container-type: inline-size;
+  box-shadow: var(--shadow-sm);
+}
+
+.management-page .workspace-members-head { align-items: center; }
+.management-page .workspace-members-subtitle { margin-left: 10px; font-weight: 400; }
+.management-page .workspace-members-tools { margin-bottom: 0; gap: 8px; flex-wrap: nowrap; }
+.management-page .workspace-members-search { min-width: 0; width: 220px; font-size: 14px; }
+.management-page .workspace-members-table,
+.management-page .workspace-invite-records { gap: 0; }
+.management-page .workspace-members-row { grid-template-columns: minmax(0, 1fr) 90px 165px 64px; }
+.management-page .workspace-members-name { font-size: 14px; }
+.management-page .workspace-members-row,
+.management-page .workspace-invite-records-row {
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+}
+.management-page .workspace-members-row + .workspace-members-row,
+.management-page .workspace-invite-records-row + .workspace-invite-records-row {
+  border-top: 1px solid var(--color-border);
+}
+.management-page .workspace-members-row--head,
+.management-page .workspace-invite-records-row--head,
+.management-page .workspace-invite-banner {
+  background: var(--color-surface-hover);
+  border-radius: var(--radius-sm);
+}
+.management-page .workspace-invite-code { overflow-wrap: anywhere; }
+.management-page .workspace-section-head { align-items: center; }
+.management-page .workspace-danger-zone {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 24px;
+}
+
+@container (max-width: 570px) {
+  .management-page .workspace-members-head,
+  .management-page .workspace-invite-banner { flex-direction: column; align-items: stretch; gap: 10px; }
+  .management-page .workspace-members-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 5px;
+    padding: 14px 0;
+  }
+  .management-page .workspace-members-role { justify-self: end; font-size: 13px; }
+  .management-page .workspace-members-joined:not(:empty)::before { content: '加入于 '; }
+  .management-page .workspace-invite-records-row { grid-template-columns: 1fr auto; gap: 8px; }
+  .management-page .workspace-invite-records-row .mono { grid-column: 1 / -1; }
+  .management-page .workspace-members-row--head,
+  .management-page .workspace-invite-records-row--head { display: none; }
+  .management-page .workspace-invite-records-row .mono::before {
+    content: attr(data-label);
+    display: inline-block;
+    width: 60px;
+    color: var(--color-text-muted);
+  }
+}
+
+.management-page .providers-table th,
+.management-page .providers-table td { padding: 14px 12px; }
+.management-page .providers-table thead th:nth-child(1) { width: 15%; }
+.management-page .providers-table thead th:nth-child(2) { width: 17%; }
+.management-page .providers-table thead th:nth-child(5) { width: 100px; }
+.management-page .providers-table thead th:nth-child(6) { width: 130px; }
+.management-page .providers-table__model-card { max-width: 100%; }
+.management-page .providers-table__model-card-dot { box-shadow: none; }
+.management-page .providers-table__name { font-weight: 600; }
+.management-page .providers-table__actions .icon-btn { width: 32px; height: 32px; }
+.management-page .providers-table__provider-enable { justify-content: flex-start; }
+.management-page .providers-table__provider-enable .kb-step2-switch-thumb { top: 1px; left: 1px; }
+.providers-page .modal:has(.modal-body) { width: 560px; }
+.providers-page .modal h3 { font-size: 16px; }
+.providers-page .modal-subtitle { margin-bottom: 16px; }
+.providers-page .model-config-cards + .form-group { margin-top: 14px; }
+.providers-page .modal-body > .form-group { margin-bottom: 14px; }
+.providers-page .modal-body > .form-group:last-child { margin-bottom: 0; }
+
+@media (min-width: 600px) {
+  .providers-page .model-config-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .providers-page .model-config-card-head { grid-column: 1 / -1; margin-bottom: 0; }
+  .providers-page .model-config-card .form-group { margin-bottom: 0; }
+}
+
+@container (max-width: 840px) {
+  .management-page .providers-table,
+  .management-page .providers-table tbody { display: block; }
+  .management-page .providers-table thead { display: none; }
+  .management-page .providers-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 16px;
+    gap: 6px 10px;
+    align-items: center;
+  }
+  .management-page .providers-table tbody tr + tr { border-top: 1px solid var(--color-border); }
+  .management-page .providers-table tbody td {
+    width: auto;
+    min-width: 0;
+    border: 0;
+    padding: 0;
+    background: transparent;
+  }
+  .management-page .providers-table td:nth-child(2),
+  .management-page .providers-table td.providers-table__cell-models { grid-column: 1 / -1; }
+  .management-page .providers-table__col-status { grid-area: 1 / 2; justify-self: end; }
+  .management-page .providers-table__col-num { grid-area: 4 / 1; white-space: normal; }
+  .management-page .providers-table__col-num::before { content: attr(data-label) ' '; }
+  .management-page .providers-table__col-actions { grid-area: 4 / 2; }
+  .management-page .providers-table__remark,
+  .management-page .providers-table__col-num { color: var(--color-text-muted); font-size: 13px; }
+  .management-page .providers-table__name { font-size: 16px; }
+  .management-page .providers-table__model-cards { margin: 6px 0; }
+}
+
+@media (max-width: 600px) {
+  .management-page .resource-header h1 { font-size: 22px; }
+  .management-page .resource-header .btn { padding: 8px 10px; font-size: 13px; }
+  .management-page .workspace-members-card,
+  .management-page .workspace-section-card,
+  .management-page .modal { padding: 16px; }
+  .management-page .workspace-members-search,
+  .management-page .modal-body input { font-size: 16px; }
+  .management-page .model-config-card-head { flex-wrap: wrap; }
+}

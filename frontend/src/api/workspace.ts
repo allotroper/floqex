@@ -1,6 +1,7 @@
 import { api, postStream, type ApiResponse } from './client'
 
 export interface App {
+  created_at?: string
   id: string
   name: string
   mode: string
@@ -51,6 +52,7 @@ export interface PlazaConversationDetailData {
 }
 
 export interface Dataset {
+  created_at?: string
   id: string
   name: string
   workspace_id: string

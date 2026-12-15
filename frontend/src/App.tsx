@@ -1,3 +1,4 @@
+import { lazy } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { AuthProvider, useAuth } from '@/contexts/AuthContext'
 import { WorkspaceProvider } from '@/contexts/WorkspaceContext'
@@ -10,16 +11,17 @@ import Login from '@/pages/Login'
 import Dashboard from '@/pages/Dashboard'
 import Apps from '@/pages/Apps'
 import Plaza from '@/pages/Plaza'
-import PlazaChat from '@/pages/PlazaChat'
 import Datasets from '@/pages/Datasets'
 import Providers from '@/pages/Providers'
 import Workspace from '@/pages/Workspace'
 import AppDetail from '@/pages/AppDetail'
-import WorkflowDetail from '@/pages/WorkflowDetail'
 import DatasetDetail from '@/pages/DatasetDetail'
 import DatasetCreate from '@/pages/DatasetCreate'
 import DocumentDetail from './pages/DocumentDetail'
 import Settings from '@/pages/Settings'
+
+const PlazaChat = lazy(() => import('@/pages/PlazaChat'))
+const WorkflowDetail = lazy(() => import('@/pages/WorkflowDetail'))
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuth()

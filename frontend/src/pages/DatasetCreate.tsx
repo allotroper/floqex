@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { CloudUpload, FileText } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { api, getApiErrorMessage, type ApiResponse } from '@/api/client'
 import { workspaceApi, type Provider } from '@/api/workspace'
@@ -289,9 +290,10 @@ export default function DatasetCreate() {
   }
 
   const setSelectedFile = (f: File | null) => {
-    if (f && !/\.(txt|docx?|DOCX?)$/.test(f.name)) {
+    if (f && !/\.(txt|docx?)$/i.test(f.name)) {
       setError('仅支持上传 TXT 和 Word（.doc/.docx）文件')
       setFile(null)
+      setStorage(null)
       setSuccess('')
       setProgress(0)
       return
@@ -308,6 +310,7 @@ export default function DatasetCreate() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0] ?? null
+    e.target.value = ''
     setSelectedFile(f)
   }
 
@@ -315,6 +318,7 @@ export default function DatasetCreate() {
     e.preventDefault()
     e.stopPropagation()
     setIsDragOver(false)
+    if (uploading) return
     const f = e.dataTransfer.files?.[0]
     if (f) {
       setSelectedFile(f)
@@ -492,29 +496,22 @@ export default function DatasetCreate() {
         </Link>
         <h1>创建知识库</h1>
         <p className="text-muted">
-          {step === 1 && '上传文件并创建知识库，空知识库暂未开放。'}
+          {step === 1 && '先上传一份文档，再设置分段和检索方式。'}
           {step === 2 && '配置文本分段、索引与检索方式后保存并处理。'}
           {step === 3 && '知识库已创建，可前往文档查看或继续配置。'}
         </p>
       </div>
-      <div className="kb-create-steps">
-        <div className={`kb-step ${step === 1 ? 'kb-step--active' : ''}`}>
-          <span className="kb-step-index">STEP 1</span>
-          <span className="kb-step-title">选择数据源</span>
-        </div>
-        <div className={`kb-step ${step === 2 ? 'kb-step--active' : ''}`}>
-          <span className="kb-step-index">STEP 2</span>
-          <span className="kb-step-title">文本分段与检索</span>
-        </div>
-        <div className={`kb-step ${step === 3 ? 'kb-step--active' : ''}`}>
-          <span className="kb-step-index">STEP 3</span>
-          <span className="kb-step-title">处理并完成</span>
-        </div>
-      </div>
+      <ol className="kb-create-steps" aria-label="创建步骤">
+        {['上传文档', '分段与检索', '处理并完成'].map((label, index) => (
+          <li className="kb-step" key={label} aria-current={step === index + 1 ? 'step' : undefined}>
+            <span className="kb-step-index">{index + 1}</span>
+            {label}
+          </li>
+        ))}
+      </ol>
 
       {step === 1 && (
         <div className="kb-create-card">
-          <h2>上传文档文件</h2>
           <div className="kb-upload">
             <div
               className={`kb-upload-dropzone ${isDragOver ? 'drag-over' : ''}`}
@@ -527,15 +524,15 @@ export default function DatasetCreate() {
                 setIsDragOver(false)
               }}
               onDrop={handleDrop}
-              onClick={() => document.getElementById('kb-upload-input')?.click()}
             >
+              {file ? <FileText size={34} /> : <CloudUpload size={36} />}
               <input
                 id="kb-upload-input"
                 type="file"
                 accept=".txt,.doc,.docx"
                 onChange={handleFileChange}
                 disabled={uploading}
-                style={{ display: 'none' }}
+                aria-label="选择文档"
               />
               <div className="kb-upload-title-row">
                 <span className="kb-upload-title">
@@ -545,13 +542,8 @@ export default function DatasetCreate() {
                   <button
                     type="button"
                     className="kb-upload-remove"
-                    onClick={() => {
-                      setFile(null)
-                      setStorage(null)
-                      setProgress(0)
-                      setError('')
-                      setSuccess('')
-                    }}
+                    disabled={uploading}
+                    onClick={() => setSelectedFile(null)}
                     aria-label="删除文件"
                   >
                     ×

@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { ArrowRight, Copy, Search, UserPlus, Users, X } from 'lucide-react'
+import Pagination from '@/components/Pagination'
 import { useAuth } from '@/contexts/AuthContext'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
-import { workspaceApi, type WorkspaceInviteCode, type WorkspaceInviteRecord, type WorkspaceMember } from '@/api/workspace'
+import { workspaceApi, type Pager, type WorkspaceInviteCode, type WorkspaceInviteRecord, type WorkspaceMember } from '@/api/workspace'
+import './resources.css'
+import './management.css'
 
 function formatJoinedAtLabel(iso?: string) {
   if (!iso) return ''
@@ -20,7 +24,7 @@ export default function WorkspacePage() {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [members, setMembers] = useState<WorkspaceMember[]>([])
-  const [pager, setPager] = useState<{ CurrentPage: number; PerPage: number; TotalPage: number; TotalCount: number } | null>(null)
+  const [pager, setPager] = useState<Pager | null>(null)
   const [page, setPage] = useState(1)
   const [nameQuery, setNameQuery] = useState('')
   const [myRole, setMyRole] = useState<string>('')
@@ -45,9 +49,9 @@ export default function WorkspacePage() {
   const refreshMembers = async (wsId: string, nextPage = page, nextName = nameQuery) => {
     const { data } = await workspaceApi.getMembers(wsId, nextPage, 10, nextName)
     setMembers(data.data?.members ?? [])
-    setPager((data.data as any)?.pager ?? null)
-    if (typeof (data.data as any)?.my_role === 'string') {
-      setMyRole((data.data as any).my_role)
+    setPager(data.data?.pager ?? null)
+    if (typeof data.data?.my_role === 'string') {
+      setMyRole(data.data.my_role)
     }
   }
 
@@ -168,109 +172,108 @@ export default function WorkspacePage() {
     }
   }
 
+  const joinModal = joinModalOpen && (
+    <div className="modal-backdrop" onClick={() => !joining && setJoinModalOpen(false)}>
+      <form
+        className="modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="join-space-title"
+        onClick={(event) => event.stopPropagation()}
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!joining) void handleJoin()
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && !joining) setJoinModalOpen(false)
+        }}
+      >
+        <button type="button" className="modal-close" onClick={() => setJoinModalOpen(false)} disabled={joining} aria-label="关闭">
+          <X size={18} aria-hidden />
+        </button>
+        <h2 id="join-space-title">加入工作空间</h2>
+        <div className="modal-body">
+          <div className="form-group">
+            <label htmlFor="workspace-code">邀请码</label>
+            <input
+              id="workspace-code"
+              className="workspace-join-input"
+              placeholder="输入邀请码"
+              value={joinCode}
+              onChange={(e) => setJoinCode(e.target.value)}
+              autoFocus
+            />
+          </div>
+          {error && <div role="alert" className="error-msg">{error}</div>}
+        </div>
+        <div className="modal-actions">
+          <button className="btn btn-secondary" type="button" onClick={() => setJoinModalOpen(false)} disabled={joining}>
+            取消
+          </button>
+          <button className="btn btn-primary" type="submit" disabled={joining || !joinCode.trim()}>
+            {joining ? '加入中…' : '加入'}
+          </button>
+        </div>
+      </form>
+    </div>
+  )
+
   if (!currentId) {
     return (
-      <div className="page">
-        <div className="page-header">
+      <div className="page resource-list management-page">
+        <header className="resource-header">
           <h1>工作空间</h1>
-          <p className="text-muted">你还没有选择当前工作空间。可先通过邀请码加入团队，加入成功后会自动切换到该空间。</p>
+          <p>加入团队，共享智能体和知识库。</p>
+        </header>
+        <div className="resource-empty">
+          <span className="resource-icon"><Users size={30} strokeWidth={1.7} aria-hidden /></span>
+          <h2>{workspaces.length ? '请选择工作空间' : '还没有加入工作空间'}</h2>
+          <p>向团队管理员获取邀请码，加入后会自动切换到该工作空间。</p>
+          <button className="btn btn-primary" type="button" onClick={() => setJoinModalOpen(true)}>
+            <UserPlus size={17} aria-hidden />通过邀请码加入
+          </button>
+          {workspaces.length > 0 && <Link to="/dashboard">选择已有工作空间 <ArrowRight size={15} aria-hidden /></Link>}
         </div>
-        <div className="welcome-card">
-          <div className="welcome-card-inner">
-            <div className="welcome-icon">WS</div>
-            <div>
-              <h3>加入工作空间</h3>
-              <p>如果你有邀请码，可以先加入一个工作空间，然后再在左侧选择它。</p>
-            </div>
-          </div>
-          <div className="workspace-actions" style={{ justifyContent: 'flex-start', marginTop: '1rem' }}>
-            <button className="btn btn-primary" onClick={() => setJoinModalOpen(true)}>
-              通过邀请码加入
-            </button>
-          </div>
-          {error ? <div className="error-msg">{error}</div> : null}
-        </div>
-        {joinModalOpen ? (
-          <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setJoinModalOpen(false)}>
-            <div className="modal" onClick={(e) => e.stopPropagation()}>
-              <button type="button" className="modal-close" onClick={() => setJoinModalOpen(false)} aria-label="关闭">
-                ×
-              </button>
-              <h2>加入工作空间</h2>
-              <div className="modal-body">
-                <div className="form-group">
-                  <label>邀请码</label>
-                  <input
-                    className="workspace-join-input"
-                    placeholder="输入邀请码"
-                    value={joinCode}
-                    onChange={(e) => setJoinCode(e.target.value)}
-                  />
-                </div>
-                {error ? <div className="error-msg">{error}</div> : null}
-              </div>
-              <div className="modal-actions">
-                <button className="btn btn-secondary" type="button" onClick={() => setJoinModalOpen(false)} disabled={joining}>
-                  取消
-                </button>
-                <button
-                  className="btn btn-primary"
-                  type="button"
-                  onClick={handleJoin}
-                  disabled={joining || !joinCode.trim()}
-                >
-                  {joining ? '加入中…' : '加入'}
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
+        {joinModal}
       </div>
     )
   }
 
   return (
-    <div className="page">
-      <div className="page-header">
-        <div className="page-header-row">
-          <div>
-            <div className="page-header-title-row">
-              <h1>工作空间</h1>
-              <span className="page-header-id">{currentWorkspace?.name ?? `ID: ${currentId}`}</span>
-            </div>
-            <p className="text-muted">默认展示当前工作空间，并列出成员列表。</p>
-          </div>
-          <div className="workspace-actions">
-            <button className="btn btn-primary" type="button" onClick={() => setJoinModalOpen(true)}>
-              加入工作空间
-            </button>
-          </div>
-        </div>
+    <div className="page resource-list management-page">
+      <header className="resource-header">
+        <h1>工作空间</h1>
+        <button className="btn btn-primary" type="button" onClick={() => setJoinModalOpen(true)}>
+          <UserPlus size={17} aria-hidden />加入工作空间
+        </button>
+        <p>{currentWorkspace?.name ?? currentId}</p>
+      </header>
 
-        {error ? <div className="error-msg">{error}</div> : null}
-      </div>
-
+      {error && !joinModalOpen && <div role="alert" className="error-msg">{error}</div>}
       <div className="workspace-members-card">
         <div className="workspace-members-head">
-          <div className="workspace-members-title">团队成员</div>
-          <div className="workspace-members-subtitle">
-            {loading ? '加载中…' : `共 ${members.length} 人`}
+          <div className="workspace-members-title">
+            团队成员
+            <span className="workspace-members-subtitle" role="status">
+              {loading ? '加载中…' : typeof pager?.TotalCount === 'number' ? `共 ${pager.TotalCount} 人` : ''}
+            </span>
           </div>
-        </div>
-
-        <div className="workspace-members-tools">
-          <input
-            className="workspace-members-search"
-            placeholder="按名称搜索成员"
-            value={nameQuery}
-            onChange={(e) => setNameQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') handleSearch()
-            }}
-          />
-          <button className="btn btn-secondary" onClick={handleSearch} disabled={loading}>
-            搜索
-          </button>
+          <div className="workspace-members-tools">
+            <input
+              type="search"
+              className="workspace-members-search"
+              placeholder="按名称搜索成员"
+              aria-label="按名称搜索成员"
+              value={nameQuery}
+              onChange={(e) => setNameQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) handleSearch()
+              }}
+            />
+            <button className="btn btn-secondary" onClick={handleSearch} disabled={loading}>
+              <Search size={15} aria-hidden />搜索
+            </button>
+          </div>
         </div>
 
         <div className="workspace-members-table">
@@ -309,20 +312,12 @@ export default function WorkspacePage() {
           })}
         </div>
 
-        {pager && pager.TotalPage > 1 ? (
-          <div className="pagination">
-            <button type="button" onClick={() => setPage(Math.max(1, page - 1))} disabled={page <= 1}>
-              上一页
-            </button>
-            <div className="pagination-info">
-              第 {pager.CurrentPage} / {pager.TotalPage} 页（共 {pager.TotalCount} 人）
-            </div>
-            <button type="button" onClick={() => setPage(Math.min(pager.TotalPage, page + 1))} disabled={page >= pager.TotalPage}>
-              下一页
-            </button>
-          </div>
-        ) : null}
-
+        {!loading && !members.length && !error && (
+          <div className="workspace-section-empty" role="status">没有找到匹配的成员</div>
+        )}
+        {pager && pager.TotalPage > 1 && (
+          <Pagination variant="inline" currentPage={pager.CurrentPage} totalPages={pager.TotalPage} onPageChange={setPage} />
+        )}
       </div>
 
       {isManagerOrOwner ? (
@@ -330,28 +325,26 @@ export default function WorkspacePage() {
           <div className="workspace-section-card">
             <div className="workspace-section-head">
               <div className="workspace-section-title">邀请</div>
-              <div className="workspace-section-subtitle">
-                仅创建者 / 管理员可用
-                <button
-                  className="btn btn-secondary btn-sm"
-                  style={{ marginLeft: '0.75rem' }}
-                  type="button"
-                  onClick={handleCopyInviteCode}
-                  disabled={!inviteCode?.code}
-                >
-                  复制
-                </button>
-              </div>
+              <button
+                className="btn btn-secondary btn-sm"
+                type="button"
+                onClick={handleCopyInviteCode}
+                disabled={!inviteCode?.code}
+              >
+                <Copy size={14} aria-hidden />复制邀请码
+              </button>
             </div>
             <div className="workspace-invite-banner">
               <div>
                 <div className="workspace-invite-title">邀请码</div>
                 <div className="workspace-invite-code">{inviteCode?.code ?? '—'}</div>
               </div>
-              <div className="workspace-invite-meta">
-                <span>已使用：{inviteCode?.used_count ?? 0}</span>
-                {inviteCode?.max_uses ? <span>上限：{inviteCode.max_uses}</span> : <span>上限：不限</span>}
-              </div>
+              {inviteCode && (
+                <div className="workspace-invite-meta">
+                  <span>已使用 {inviteCode.used_count ?? 0} 次</span>
+                  <span>{inviteCode.max_uses ? `最多 ${inviteCode.max_uses} 次` : '不限次数'}</span>
+                </div>
+              )}
             </div>
             <div className="workspace-invite-records-divider" />
             <div className="workspace-section-head" style={{ marginBottom: '0.5rem' }}>
@@ -370,8 +363,8 @@ export default function WorkspacePage() {
                 </div>
                 {inviteRecords.map((r) => (
                   <div key={r.id} className="workspace-invite-records-row">
-                    <div className="mono">{r.inviter_email || r.inviter_id}</div>
-                    <div className="mono">{r.invitee_email || r.invitee_id}</div>
+                    <div className="mono" data-label="邀请人">{r.inviter_email || r.inviter_id}</div>
+                    <div className="mono" data-label="被邀请人">{r.invitee_email || r.invitee_id}</div>
                     <div>{r.status}</div>
                     <div className="muted">{formatJoinedAtLabel(r.created_at)}</div>
                   </div>
@@ -382,49 +375,14 @@ export default function WorkspacePage() {
         </div>
       ) : null}
 
-      {joinModalOpen ? (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={() => setJoinModalOpen(false)}>
-          <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <button type="button" className="modal-close" onClick={() => setJoinModalOpen(false)} aria-label="关闭">
-              ×
-            </button>
-            <h2>加入工作空间</h2>
-            <div className="modal-body">
-              <div className="form-group">
-                <label>邀请码</label>
-                <input
-                  className="workspace-join-input"
-                  placeholder="输入邀请码"
-                  value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value)}
-                />
-              </div>
-              {error ? <div className="error-msg">{error}</div> : null}
-            </div>
-            <div className="modal-actions">
-              <button className="btn btn-secondary" type="button" onClick={() => setJoinModalOpen(false)} disabled={joining}>
-                取消
-              </button>
-              <button className="btn btn-primary" type="button" onClick={handleJoin} disabled={joining || !joinCode.trim()}>
-                {joining ? '加入中…' : '加入'}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
+      {joinModal}
 
       <div className="workspace-danger-zone">
-          <div className="workspace-section-head">
-            <div className="workspace-section-title"></div>
-            <div className="workspace-section-subtitle">退出工作空间后，将无法访问该工作空间资源</div>
-          </div>
-          <div className="workspace-danger-actions">
-            <button className="btn btn-danger" onClick={handleLeave} disabled={leaving}>
-              {leaving ? '退出中…' : '退出工作空间'}
-            </button>
-          </div>
-        </div>
+        <div className="workspace-section-subtitle">退出后，你将无法访问这个工作空间的资源。</div>
+        <button className="btn btn-danger" type="button" onClick={handleLeave} disabled={leaving}>
+          {leaving ? '退出中…' : '退出工作空间'}
+        </button>
+      </div>
     </div>
   )
 }
-

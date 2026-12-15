@@ -1,0 +1,120 @@
+.preferences-card {
+  max-width: 720px;
+  padding-inline: 28px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+
+.preferences-tabs {
+  display: flex;
+  gap: 28px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.preferences-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 16px 2px;
+  margin-bottom: -1px;
+  color: var(--color-text-secondary);
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  font-size: 14px;
+  font-weight: 550;
+  cursor: pointer;
+}
+
+.preferences-tabs button:hover,
+.preferences-tabs button[aria-selected=true] { color: var(--color-accent-light); }
+.preferences-tabs button[aria-selected=true] { border-color: var(--color-accent); }
+
+.preferences-card section { padding-block: 24px; }
+.preferences-card form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+}
+
+.preferences-card form + form {
+  margin-top: 24px;
+  padding-top: 24px;
+  border-top: 1px solid var(--color-border);
+}
+
+.preferences-card .form-group { margin: 0; }
+.preferences-card .form-group label { color: var(--color-text); margin-bottom: 6px; }
+.preferences-card .form-group input {
+  min-width: 0;
+  height: 42px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+}
+
+.preferences-card .send-code-btn { padding: 0 12px; }
+.preferences-card .btn { justify-self: end; min-width: 92px; }
+.preferences-card .preferences-email {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 10px;
+}
+
+.preferences-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: space-between;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.preferences-themes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.preferences-themes label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 16px;
+  color: var(--color-text-secondary);
+  font-size: 14px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border);
+  cursor: pointer;
+}
+
+.preferences-themes label:has(:checked) {
+  border-color: var(--color-accent);
+  color: var(--color-accent-light);
+  background: var(--accent-soft);
+}
+
+.preferences-themes input { margin: 0 0 0 auto; accent-color: var(--color-accent); }
+
+@media (max-width: 600px) {
+  /* The mobile toolbar already displays the page title. */
+  .preferences-page .resource-header {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .preferences-card { padding-inline: 16px; }
+  .preferences-tabs { gap: 0; justify-content: space-around; }
+  .preferences-tabs button { padding-block: 13px; gap: 5px; }
+  .preferences-card section { padding-block: 18px; }
+  .preferences-card form { gap: 12px; }
+  .preferences-card form + form { padding-top: 18px; margin-top: 18px; }
+  .preferences-card .form-group input { font-size: 16px; }
+  .preferences-card .btn { min-width: 0; padding-inline: 12px; }
+  .preferences-themes { grid-template-columns: 1fr; }
+}

@@ -1,3 +1,4 @@
+import CaptchaField from './CaptchaField'
 import { useMemo, useRef } from 'react'
 import type { FormEvent } from 'react'
 
@@ -10,7 +11,6 @@ type Props = {
   passwordConfirm: string
   verifyCode: string
   captchaAnswer: string
-  captchaImage: string
   captchaImgSrc: string
   countdown: number
   loading: boolean
@@ -37,7 +37,6 @@ export default function SignupForm({
   passwordConfirm,
   verifyCode,
   captchaAnswer,
-  captchaImage,
   captchaImgSrc,
   countdown,
   loading,
@@ -78,25 +77,13 @@ export default function SignupForm({
   }
 
   const captcha = (
-    <div className="form-group captcha-group">
-      <label>图形验证码</label>
-      <div className="captcha-row">
-        {captchaImage && (
-          <img src={captchaImgSrc} alt="验证码" className="captcha-img" onClick={onRefreshCaptcha} />
-        )}
-        <input
-          type="text"
-          value={captchaAnswer}
-          onChange={(e) => onCaptchaAnswerChange(e.target.value)}
-          placeholder="请输入图形验证码"
-          required={step === 1}
-          maxLength={6}
-        />
-        <button type="button" onClick={onRefreshCaptcha} className="refresh-captcha">
-          刷新
-        </button>
-      </div>
-    </div>
+    <CaptchaField
+      src={captchaImgSrc}
+      value={captchaAnswer}
+      onChange={onCaptchaAnswerChange}
+      onRefresh={onRefreshCaptcha}
+      required={step === 1}
+    />
   )
 
   return (
@@ -108,6 +95,7 @@ export default function SignupForm({
               <label htmlFor="signupEmail">邮箱</label>
               <input
                 id="signupEmail"
+                autoComplete="email"
                 maxLength={30}
                 type="email"
                 value={email}
@@ -120,6 +108,7 @@ export default function SignupForm({
               <label htmlFor="signupName">用户名</label>
               <input
                 id="signupName"
+                autoComplete="username"
                 pattern="[a-zA-Z0-9]{3,20}"
                 title="3–20 位英文或数字"
                 type="text"
@@ -134,6 +123,7 @@ export default function SignupForm({
               <input
                 id="signupPassword"
                 type="password"
+                autoComplete="new-password"
                 value={password}
                 onChange={(e) => onPasswordChange(e.target.value)}
                 placeholder="至少 6 位"
@@ -146,6 +136,7 @@ export default function SignupForm({
               <input
                 id="signupPasswordConfirm"
                 type="password"
+                autoComplete="new-password"
                 value={passwordConfirm}
                 onChange={(e) => onPasswordConfirmChange(e.target.value)}
                 placeholder="再次输入密码"
@@ -154,7 +145,7 @@ export default function SignupForm({
               />
             </div>
             {(!verifyEmail || countdown === 0) && captcha}
-            {error && <div className="error-msg">{error}</div>}
+            {error && <div className="error-msg" role="alert">{error}</div>}
             <button type="submit" disabled={loading} className="submit-btn">
               {loading ? '处理中...' : !verifyEmail ? '注册' : countdown > 0 ? '继续验证邮箱' : '发送验证码'}
             </button>
@@ -201,7 +192,7 @@ export default function SignupForm({
                 </button>
               </div>
             </div>
-            {error && <div className="error-msg">{error}</div>}
+            {error && <div className="error-msg" role="alert">{error}</div>}
             <button type="submit" disabled={loading} className="submit-btn">
               {loading ? '注册中...' : '注册'}
             </button>

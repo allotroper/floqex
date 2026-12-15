@@ -1,5 +1,6 @@
-import FloqexBrand from '@/components/FloqexBrand'
 import type { ReactNode } from 'react'
+import FloqexBrand from '@/components/FloqexBrand'
+import './auth.css'
 
 type Props = {
   title: string
@@ -10,25 +11,19 @@ type Props = {
 
 export default function AuthShell({ title, onBrandClick, children, footer }: Props) {
   return (
-    <div className="login-page">
-      <div className="auth-shell">
+    <main className="login-page">
+      <header className="auth-brand">
         {onBrandClick ? (
-          <button type="button" className="auth-brand" onClick={onBrandClick} aria-label="回到登录">
-            <FloqexBrand className="auth-brand-inner" markClassName="auth-brand-mark" wordClassName="auth-brand-word" />
+          <button type="button" onClick={onBrandClick} aria-label="回到登录">
+            <FloqexBrand className="floqex-brand" />
           </button>
-        ) : (
-          <FloqexBrand className="auth-brand auth-brand-static" markClassName="auth-brand-mark" wordClassName="auth-brand-word" />
-        )}
-
-        <div className="auth-head">
-          <h1 className="auth-title">{title}</h1>
-        </div>
-
-        <div className="auth-card">{children}</div>
-
-        {footer ? <div className="auth-foot">{footer}</div> : null}
-      </div>
-    </div>
+        ) : <FloqexBrand className="floqex-brand" />}
+      </header>
+      <section className="auth-card">
+        <h1>{title}</h1>
+        {children}
+      </section>
+      <div className="auth-foot">{footer}</div>
+    </main>
   )
 }
-

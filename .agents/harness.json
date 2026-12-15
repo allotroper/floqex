@@ -1,0 +1,20 @@
+{
+  "noteClasses": ["feature", "bug-fix", "simplification", "architecture", "process", "testing"],
+  "api": {
+    "requiredTests": [
+      "tests/routes/TestAdminAndSetupLifecycle",
+      "tests/database/migrations/TestInstallOriginAndRepeatMigration",
+      "tests/database/migrations/TestInstallOriginAndRepeatMigration/fresh",
+      "tests/database/migrations/TestInstallOriginAndRepeatMigration/empty-legacy",
+      "tests/database/migrations/TestInstallOriginAndRepeatMigration/legacy",
+      "tests/app/http/controllers/adminusers/TestUserLifecycle",
+      "tests/app/http/controllers/adminusers/TestWorkspaceFailureRollsBackUser",
+      "tests/app/http/controllers/auth/TestRegistrationPolicy",
+      "tests/app/http/controllers/auth/TestSMTPSourceSelection",
+      "tests/app/services/mailsettings/TestSourceSwitches",
+      "tests/app/services/mailsettings/TestKeyPersistenceAndConcurrentFirstSave",
+      "tests/library/verify/TestEmailDelivery"
+    ],
+    "redisTest": "tests/app/http/controllers/auth/TestMailRegistrationRedis"
+  }
+}

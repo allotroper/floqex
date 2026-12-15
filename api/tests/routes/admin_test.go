@@ -1,4 +1,4 @@
-package routes
+package routes_test
 
 import (
 	"bytes"
@@ -11,6 +11,7 @@ import (
 	"github.com/allotroper/floqex/api/app/http/controllers/admin"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/site"
+	"github.com/allotroper/floqex/api/routes"
 	"github.com/gin-gonic/gin"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -47,7 +48,7 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	RegisterAPIRoutes(r)
+	routes.RegisterAPIRoutes(r)
 	// Exercise the same handlers without the two Redis-backed rate limits.
 	r.POST("/login", admin.Login)
 	r.PUT("/password", admin.RequireAdmin, admin.ChangePassword)

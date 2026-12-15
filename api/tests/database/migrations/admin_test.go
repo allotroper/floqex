@@ -1,8 +1,9 @@
-package migrations
+package migrations_test
 
 import (
 	"testing"
 
+	"github.com/allotroper/floqex/api/database/migrations"
 	"github.com/allotroper/floqex/api/library/migrate"
 	"github.com/allotroper/floqex/api/library/site"
 	"gorm.io/driver/sqlite"
@@ -11,6 +12,7 @@ import (
 )
 
 func TestInstallOriginAndRepeatMigration(t *testing.T) {
+	migrations.Initialize()
 	for _, scenario := range []string{"fresh", "empty-legacy", "legacy"} {
 		t.Run(scenario, func(t *testing.T) {
 			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
@@ -35,7 +37,7 @@ func TestInstallOriginAndRepeatMigration(t *testing.T) {
 					}
 				}
 			}
-			m := migrate.Migrator{Folder: ".", DB: db, Migrator: db.Migrator()}
+			m := migrate.Migrator{Folder: "../../../database/migrations", DB: db, Migrator: db.Migrator()}
 			for range 2 {
 				if err := m.Up(); err != nil {
 					t.Fatal(err)

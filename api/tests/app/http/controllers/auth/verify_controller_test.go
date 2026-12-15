@@ -5,12 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
-	"io"
-	"mime/quotedprintable"
-	"net"
 	"net/http/httptest"
-	stdmail "net/mail"
-	"net/textproto"
 	"os"
 	"regexp"
 	"strconv"
@@ -34,6 +29,7 @@ import (
 	"github.com/allotroper/floqex/api/library/site"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"github.com/allotroper/floqex/api/library/verify"
+	"github.com/allotroper/floqex/api/tests/internal/smtptest"
 	"github.com/gin-gonic/gin"
 	"github.com/mojocn/base64Captcha"
 	goredis "github.com/redis/go-redis/v9"
@@ -143,50 +139,6 @@ func TestRegistrationPolicy(t *testing.T) {
 	post(t, r, "/verify", token, data, 401, "")
 }
 
-// Accept test messages on loopback only. No external mailbox is contacted.
-func smtpCapture(t *testing.T) (int, <-chan []byte) {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { ln.Close() })
-	messages := make(chan []byte, 4)
-	go func() {
-		defer close(messages)
-		for {
-			conn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-			server := textproto.NewConn(conn)
-			_ = server.PrintfLine("220 test")
-			for {
-				line, err := server.ReadLine()
-				if err != nil {
-					break
-				}
-				if line == "QUIT" {
-					_ = server.PrintfLine("221 bye")
-					break
-				}
-				if line == "DATA" {
-					_ = server.PrintfLine("354 continue")
-					msg, err := server.ReadDotBytes()
-					if err != nil {
-						break
-					}
-					messages <- msg
-				}
-				_ = server.PrintfLine("250 ok")
-			}
-			server.Close()
-		}
-	}()
-	return ln.Addr().(*net.TCPAddr).Port, messages
-}
-
 // Run against an isolated local Redis by setting FLOQEX_TEST_REDIS_ADDR.
 func TestMailRegistrationRedis(t *testing.T) {
 	addr := os.Getenv("FLOQEX_TEST_REDIS_ADDR")
@@ -202,9 +154,9 @@ func TestMailRegistrationRedis(t *testing.T) {
 	old := vc.Store
 	vc.Store = &verify.RedisStore{RedisClient: &redis.RedisClient{Client: client, Context: ctx}, KeyPrefix: prefix}
 	defer func() { vc.Store = old }()
-	port, messages := smtpCapture(t)
+	smtp := smtptest.Capture(t)
 	s.RegistrationEnabled, s.EmailVerificationRequired = true, true
-	if err := mailsettings.Apply(s, mailsettings.Input{Source: mailsettings.Database, Host: "127.0.0.1", Port: port, FromAddress: "from@example.org"}); err != nil {
+	if err := mailsettings.Apply(s, mailsettings.Input{Source: mailsettings.Database, Host: "127.0.0.1", Port: smtp.Port, FromAddress: "from@example.org"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := database.DB.Save(s).Error; err != nil {
@@ -214,18 +166,8 @@ func TestMailRegistrationRedis(t *testing.T) {
 	send := func(token string) string {
 		t.Helper()
 		post(t, r, "/verify", token, data, 200, "")
-		var raw []byte
-		select {
-		case raw = <-messages:
-		case <-time.After(time.Second):
-			t.Fatal("no verification message received")
-		}
-		msg, err := stdmail.ReadMessage(bytes.NewReader(raw))
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := io.ReadAll(quotedprintable.NewReader(msg.Body))
-		if err != nil || !strings.Contains(msg.Header.Get("From"), s.FromAddress) || !strings.Contains(string(body), "3 分钟") {
+		msg, body := smtp.Receive(t)
+		if !strings.Contains(msg.Header.Get("From"), s.FromAddress) || !strings.Contains(string(body), "3 分钟") {
 			t.Fatal("incorrect sender or lifetime")
 		}
 		match := regexp.MustCompile(`>\s*([0-9]{6})\s*</div>`).FindSubmatch(body)
@@ -284,39 +226,34 @@ func TestMailRegistrationRedis(t *testing.T) {
 
 func TestSMTPSourceSelection(t *testing.T) {
 	t.Chdir(t.TempDir())
-	envPort, envMessages := smtpCapture(t)
-	dbPort, dbMessages := smtpCapture(t)
+	envSMTP := smtptest.Capture(t)
+	dbSMTP := smtptest.Capture(t)
 	for _, name := range []string{"MAIL_HOST", "MAIL_PORT", "MAIL_USERNAME", "MAIL_PASSWORD", "MAIL_FROM_ADDRESS", "MAIL_FROM_NAME"} {
 		t.Setenv("APPENV_"+name, "")
 	}
 	t.Setenv("MAIL_HOST", "127.0.0.1")
-	t.Setenv("MAIL_PORT", strconv.Itoa(envPort))
+	t.Setenv("MAIL_PORT", strconv.Itoa(envSMTP.Port))
 	t.Setenv("MAIL_USERNAME", "")
 	t.Setenv("MAIL_PASSWORD", "")
 	t.Setenv("MAIL_FROM_ADDRESS", "env@example.org")
 	t.Setenv("MAIL_FROM_NAME", "environment")
 	config.InitConfig("")
 	s := site.Settings{MailSource: mailsettings.Environment}
-	check := func(ch <-chan []byte, from string) {
+	check := func(smtp *smtptest.Server, from string) {
 		t.Helper()
 		if err := mailsettings.Test(s, "test@example.org"); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case raw := <-ch:
-			msg, err := stdmail.ReadMessage(bytes.NewReader(raw))
-			if err != nil || !strings.Contains(msg.Header.Get("From"), from) {
-				t.Fatal("wrong test mail sender")
-			}
-		case <-time.After(time.Second):
-			t.Fatal("test mail did not reach selected SMTP endpoint")
+		msg, _ := smtp.Receive(t)
+		if !strings.Contains(msg.Header.Get("From"), from) {
+			t.Fatal("wrong test mail sender")
 		}
 	}
-	check(envMessages, "env@example.org")
-	if err := mailsettings.Apply(&s, mailsettings.Input{Source: mailsettings.Database, Host: "127.0.0.1", Port: dbPort, FromAddress: "db@example.org"}); err != nil {
+	check(envSMTP, "env@example.org")
+	if err := mailsettings.Apply(&s, mailsettings.Input{Source: mailsettings.Database, Host: "127.0.0.1", Port: dbSMTP.Port, FromAddress: "db@example.org"}); err != nil {
 		t.Fatal(err)
 	}
-	check(dbMessages, "db@example.org")
+	check(dbSMTP, "db@example.org")
 	if err := mailsettings.Apply(&s, mailsettings.Input{Source: mailsettings.Disabled}); err != nil {
 		t.Fatal(err)
 	}
@@ -326,5 +263,5 @@ func TestSMTPSourceSelection(t *testing.T) {
 	if err := mailsettings.Apply(&s, mailsettings.Input{Source: mailsettings.Environment}); err != nil {
 		t.Fatal(err)
 	}
-	check(envMessages, "env@example.org")
+	check(envSMTP, "env@example.org")
 }

@@ -119,24 +119,6 @@
   .preferences-themes { grid-template-columns: 1fr; }
 }
 
-.file-settings .preferences-actions { flex-wrap: wrap; }
-.file-settings strong { font-size: 16px; color: var(--color-text); overflow-wrap: anywhere; }
-.file-settings .preferences-actions .btn { margin-left: auto; }
-.file-settings [role="alert"] { color: var(--color-error); }
-.file-settings-source {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  background: var(--color-bg);
-  border-radius: var(--radius-sm);
-  padding: 14px;
-  font-size: 14px;
-}
-.file-settings-source input { margin: 4px 0 0; accent-color: var(--color-accent); }
-.file-settings small { display: block; margin-top: 4px; color: var(--color-text-muted); font-size: 12px; }
-.file-settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 16px; }
-.file-settings .form-group input:disabled { color: var(--color-text-secondary); opacity: 1; }
-
 @media (max-width: 440px) {
   .preferences-tabs button { font-size: 13px; }
   .preferences-tabs button svg { display: none; }

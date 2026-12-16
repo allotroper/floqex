@@ -20,7 +20,7 @@ export default function Layout() {
   const { user, logout } = useAuth()
   const { workspaces, currentId, setCurrent } = useWorkspace()
   const { theme, setTheme } = useTheme()
-  const { pathname, search } = useLocation()
+  const { pathname } = useLocation()
   const navigate = useNavigate()
   const [menu, setMenu] = useState<MenuName | null>(null)
   const [overlay, setOverlay] = useState<Overlay | null>(null)
@@ -29,7 +29,6 @@ export default function Layout() {
   const mainRef = useRef<HTMLElement>(null)
   const workspace = workspaces.find(w => w.id === currentId)
   const active = getCurrentPage(pathname)
-  const isFileManagement = active === '/files' || (active === '/settings' && new URLSearchParams(search).get('tab') === 'files')
   const isCanvas = /\/workflow\/?$/.test(pathname)
   const isChat = active === '/plaza' && /\/chat\/?$/.test(pathname)
   const fullWidth = isCanvas || isChat
@@ -110,7 +109,7 @@ export default function Layout() {
         {menu === 'workspace' && (
           <div className="shell-popup shell-spaces">
             {workspaces.map(w => (
-              <button key={w.id} onClick={() => { close(); setCurrent(w.id, isFileManagement ? { redirectTo: false } : undefined) }} title={w.name}>
+              <button key={w.id} onClick={() => { close(); setCurrent(w.id) }} title={w.name}>
                 <span className="shell-ellipsis">{w.name}</span>
                 {w.id === currentId && <Check size={16} />}
               </button>

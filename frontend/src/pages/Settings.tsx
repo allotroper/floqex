@@ -1,11 +1,10 @@
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { FolderOpen, LockKeyhole, Palette, UserRound } from 'lucide-react'
+import { LockKeyhole, Palette, UserRound } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { useTheme } from '@/contexts/ThemeContext'
 import { authApi } from '@/api/auth'
 import { showToast } from '@/utils/toast'
-import FileSettingsPanel from '@/components/FileSettings'
 import CaptchaField from '@/components/auth/CaptchaField'
 import { themes } from '@/layouts/navigation'
 import './resources.css'
@@ -15,7 +14,6 @@ const tabs = [
   { key: 'account', title: '账号', Icon: LockKeyhole },
   { key: 'profile', title: '个人信息', Icon: UserRound },
   { key: 'appearance', title: '主题', Icon: Palette },
-  { key: 'files', title: '文件管理', Icon: FolderOpen },
 ] as const
 
 type TabKey = typeof tabs[number]['key']
@@ -359,10 +357,6 @@ export default function Settings() {
               </label>
             ))}
           </div>
-        </section>
-
-        <section id="prefs-files" role="tabpanel" aria-labelledby="prefs-tab-files" hidden={tab !== 'files'}>
-          {tab === 'files' && <FileSettingsPanel />}
         </section>
       </div>
     </div>

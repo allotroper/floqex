@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
 import { isAxiosError } from 'axios'
 import { CloudUpload, FileText } from 'lucide-react'
 import { getApiErrorMessage } from '@/api/client'
-import { getFileSettings, type FileSettings } from '@/api/files'
 import { formatFileSize } from '@/utils/fileSize'
-import { datasetFileAccept, uploadDatasetFile, type UploadStorage } from '@/api/datasetUpload'
+import { datasetFileAccept, getUploadLimits, uploadDatasetFile, type UploadLimits, type UploadStorage } from '@/api/datasetUpload'
 
 interface Props {
   workspaceId: string
@@ -20,8 +18,7 @@ export default function DatasetFileUpload({ workspaceId, storage, onChange, disa
   const [uploadingName, setUploadingName] = useState('')
   const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState('')
-  const [archived, setArchived] = useState(false)
-  const [settings, setSettings] = useState<FileSettings | null>()
+  const [settings, setSettings] = useState<UploadLimits | null>()
   const initialSettings = useRef<AbortController | null>(null)
   const upload = useRef<AbortController | null>(null)
   const busy = disabled || !!uploadingName
@@ -32,7 +29,7 @@ export default function DatasetFileUpload({ workspaceId, storage, onChange, disa
     setUploadingName('')
     setError('')
     setSettings(undefined)
-    getFileSettings(workspaceId, controller.signal).then(
+    getUploadLimits(workspaceId, controller.signal).then(
       result => { if (!controller.signal.aborted) setSettings(result) },
       () => { if (!controller.signal.aborted) setSettings(null) },
     )
@@ -48,7 +45,6 @@ export default function DatasetFileUpload({ workspaceId, storage, onChange, disa
     onChange(null)
     setProgress(null)
     setError('')
-    setArchived(false)
     if (!file) return
 
     const controller = new AbortController()
@@ -62,8 +58,9 @@ export default function DatasetFileUpload({ workspaceId, storage, onChange, disa
     } catch (err) {
       if (!controller.signal.aborted) {
         setSettings(latest => latest ?? null)
-        setArchived(isAxiosError(err) && err.response?.data?.code === 'UPLOAD_ARCHIVED')
-        setError(getApiErrorMessage(err, '上传失败，请重新上传。'))
+        setError(isAxiosError(err) && err.response?.data?.code === 'UPLOAD_ARCHIVED'
+          ? '相同内容的文件已归档，请联系平台管理员恢复后再上传。'
+          : getApiErrorMessage(err, '上传失败，请重新上传。'))
       }
     } finally {
       if (upload.current === controller) {
@@ -166,12 +163,7 @@ export default function DatasetFileUpload({ workspaceId, storage, onChange, disa
       <p className="kb-upload-hint" id="kb-upload-hint">
         文档和表格将转为可检索文本。扫描版 PDF 和图片使用 OCR 识别文字，无可识别文字时无法导入。
       </p>
-      {error && (
-        <div className="error-msg" role="alert">
-          {error}
-          {archived && <> <Link to="/files" state={{ showArchived: true }}>查看已归档文件</Link></>}
-        </div>
-      )}
+      {error && <div className="error-msg" role="alert">{error}</div>}
     </>
   )
 }

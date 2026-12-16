@@ -162,7 +162,21 @@ function edgePath(
   const endX = portInCenterX(to.x)
   const endY = portCenterY(to.y, toHeight)
   const cx = (startX + endX) / 2
-  return `M${startX},${startY} C${cx},${startY} ${cx},${endY} ${endX},${endY}`
+  // 向左换行时从两排节点之间绕行，避免连线穿过卡片。
+  const gap = to.y - (from.y + fromHeight)
+  if (to.x < from.x && gap >= 80) {
+    const y = to.y - gap * Math.min(0.7, (startX - endX) / 1100)
+    const right = startX + 16
+    const left = endX - 14
+    return {
+      d: `M${startX},${startY} Q${right},${startY} ${right},${startY + 16}
+          V${y - 12} Q${right},${y} ${right - 12},${y}
+          H${left + 12} Q${left},${y} ${left},${y + 12}
+          V${endY - 14} Q${left},${endY} ${endX},${endY}`,
+      label: { x: cx, y: y - 7 },
+    }
+  }
+  return { d: `M${startX},${startY} C${cx},${startY} ${cx},${endY} ${endX},${endY}` }
 }
 
 function connectPreviewPath(from: { x: number; y: number }, to: { x: number; y: number }) {
@@ -947,10 +961,7 @@ function NodeEditorPanel({
     enable_thinking?: boolean
   }
 
-  const intentMatching = ((node as Record<string, unknown>).intent_matching ?? []) as {
-    intent: string
-    node_id: string
-  }[]
+  const intentMatching = node.intent_matching ?? []
 
   return (
     <aside className="wf-editor-panel">
@@ -2149,8 +2160,14 @@ export default function WorkflowDetail() {
   const edges = graph?.edges ?? []
 
   const nodePositionMap: Record<string, { x: number; y: number }> = {}
+  const intentLabels = new Map<string, string>()
   nodes.forEach((n) => {
     nodePositionMap[n.id] = n.position ?? { x: 0, y: 0 }
+    if (n.slug === 'intent_recognition' && Array.isArray(n.intent_matching)) {
+      for (const item of n.intent_matching) {
+        if (item?.node_id && item.intent) intentLabels.set(`${n.id}:${item.node_id}`, item.intent)
+      }
+    }
   })
 
   const startNode = nodes.find((n) => n.slug === 'start')
@@ -2381,10 +2398,16 @@ export default function WorkflowDetail() {
                 if (!from || !to) return null
                 const fromH = nodeHeightsRef.current[edge.from_node_id] ?? NODE_H
                 const toH = nodeHeightsRef.current[edge.to_node_id] ?? NODE_H
-                const d = edgePath(from, to, fromH, toH)
+                const { d, label } = edgePath(from, to, fromH, toH)
+                const intent = intentLabels.get(`${edge.from_node_id}:${edge.to_node_id}`)
                 return (
                   <g key={`${edge.from_node_id}-${edge.to_node_id}`}>
                     <path d={d} className="wf-edge-path" />
+                    {label && intent && (
+                      <text x={label.x} y={label.y} textAnchor="middle" fontSize={12} fill="var(--color-text-secondary)">
+                        {intent.length > 16 ? `${intent.slice(0, 15)}…` : intent}
+                      </text>
+                    )}
                     <path
                       d={d}
                       className="wf-edge-hit"

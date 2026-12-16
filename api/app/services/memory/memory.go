@@ -24,6 +24,7 @@ type SegmentMeta struct {
 }
 
 type ShortTermWriteOption struct {
+	Scope                  string
 	CompressRoundThreshold int
 	CompressTokenThreshold int
 	CompressHourThreshold  int
@@ -75,7 +76,7 @@ func WriteShortTermMemory(
 	lib, seg, err := AddSegmentWithLibrary(
 		ctx,
 		workspaceId, appId, "",
-		deepmemory.ScopeMemory,
+		opt.Scope,
 		deepmemory.SourceTypeConversation, conversationID,
 		0,
 		deepmemory.SegmentTypeShortLean,
@@ -124,7 +125,7 @@ func WriteShortTermMemory(
 		_, summarySeg, err := AddSegmentWithLibrary(
 			ctx,
 			workspaceId, appId, "",
-			deepmemory.ScopeMemory,
+			opt.Scope,
 			deepmemory.SourceTypeConversation, conversationID,
 			0,
 			deepmemory.SegmentTypeShortStructured,

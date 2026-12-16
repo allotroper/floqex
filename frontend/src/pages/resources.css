@@ -182,6 +182,53 @@ dialog.resource-dialog {
 .resource-dialog .agent-type-card__title { display: block; }
 .resource-dialog .agent-type-card__icon { width: 40px; height: 40px; }
 
+.agent-templates {
+  margin: 1.25rem 0 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.agent-templates legend { padding: 0; }
+.agent-templates__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.agent-template {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 3px 9px;
+  padding: 12px 14px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  cursor: pointer;
+}
+
+.agent-template svg { color: var(--color-text-secondary); }
+.agent-template input { margin: 0; accent-color: var(--color-accent); }
+.agent-template__title { color: var(--color-text); font-size: 14px; font-weight: 600; }
+.agent-template__description,
+.agent-templates__hint { color: var(--color-text-muted); font-size: 13px; }
+.agent-template__description { grid-column: 2 / -1; }
+.agent-template:hover { background: var(--color-surface-hover); }
+.agent-template:has(:checked) {
+  background: var(--accent-soft);
+  border-color: var(--color-accent-light);
+}
+.agent-template:has(:checked) svg { color: var(--color-accent-light); }
+.agent-templates:disabled .agent-template { cursor: wait; }
+.agent-templates__hint {
+  display: flex;
+  gap: 6px;
+  margin-top: 10px;
+  min-height: 2lh;
+}
+.agent-templates__hint svg { flex: none; margin-top: 3px; }
+
 @media (max-width: 600px) {
   .resource-header { gap: 8px; margin-bottom: 20px; }
   .resource-header .btn { grid-row: 1; padding: 9px 12px; }
@@ -196,4 +243,16 @@ dialog.resource-dialog {
   .resource-dialog .agent-type-card__icon { flex: none; }
   .resource-dialog .agent-type-card__title { font-size: 14px; margin-bottom: 0; }
   .resource-dialog .agent-create-form__input { font-size: 16px; }
+}
+
+@media (max-width: 460px) {
+  .agent-template { padding: 10px; gap: 4px 6px; }
+  .agent-template__description { grid-column: 1 / -1; font-size: 12px; }
+  .agent-templates__hint { min-height: 3lh; }
+}
+
+@media (max-width: 360px) {
+  .agent-templates__grid { grid-template-columns: 1fr; gap: 6px; }
+  .agent-template { padding: 6px 10px; gap: 0 8px; }
+  .agent-template__description { grid-column: 2 / -1; }
 }

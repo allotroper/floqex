@@ -8,8 +8,8 @@ import (
 )
 
 type ListAppMemoryLibrariesRequest struct {
-	WorkspaceId string `valid:"workspace_id" uri:"workspace_id"`
-	AppId       string `valid:"app_id" uri:"app_id"`
+	WorkspaceId string `valid:"workspace_id" uri:"workspace_id" form:"-"`
+	AppId       string `valid:"app_id" uri:"app_id" form:"-"`
 	SourceId    string `form:"source_id"`
 }
 

@@ -16,6 +16,7 @@ import (
 type Node struct {
 	base.Node
 
+	UserScoped      bool                       `json:"user_scoped,omitempty"`
 	RetrievalMethod *knowledge.RetrievalMethod `json:"retrieval_method,omitempty"`
 }
 
@@ -118,11 +119,16 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 			return
 		}
 
+		scope, err := deepmemory.ConversationScope(node.UserScoped, node.UserID)
+		if err != nil {
+			finalCh <- fail(node.Inputs, out, err.Error())
+			return
+		}
 		docs, err := memory.SearchContent(
 			ctx,
 			workspaceID,
 			appID,
-			deepmemory.ScopeMemory,
+			scope,
 			deepmemory.SourceTypeConversation,
 			sourceID,
 			content,

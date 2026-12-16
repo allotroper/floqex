@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/allotroper/floqex/api/app/services/memory"
+	deepmemory "github.com/allotroper/floqex/api/library/deepcore/memory"
 	modelbase "github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
@@ -15,6 +16,7 @@ import (
 type Node struct {
 	base.Node
 
+	UserScoped         bool               `json:"user_scoped,omitempty"`
 	SummaryModel       SummaryModelConfig `json:"summary_model"`
 	SummaryModelParams SummaryModelParams `json:"summary_model_params"`
 	EnableShortTerm    bool               `json:"enable_short_term"`
@@ -106,10 +108,16 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 			Params:     node.SummaryModelParams,
 		}
 		if node.EnableShortTerm {
+			scope, err := deepmemory.ConversationScope(node.UserScoped, userID)
+			if err != nil {
+				finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
+				return
+			}
 			result, err := memory.WriteShortTermMemory(
 				ctx,
 				workspaceID, appID, sourceID, content,
 				memory.ShortTermWriteOption{
+					Scope:                  scope,
 					CompressRoundThreshold: 20,
 					CompressTokenThreshold: 3000,
 					CompressHourThreshold:  24,

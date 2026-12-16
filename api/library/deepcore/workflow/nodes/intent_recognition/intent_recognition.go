@@ -29,6 +29,7 @@ type Node struct {
 	ModelParams    ModelParams          `json:"model_params"`
 	SystemPrompt   string               `json:"system_prompt"`
 	IntentMatching []IntentMatchingItem `json:"intent_matching"`
+	RequireMatch   bool                 `json:"require_match,omitempty"`
 
 	Retry     bool `json:"retry"`
 	Exception struct {
@@ -126,6 +127,9 @@ func (node *Node) normalizeMatchedNodeID(raw string) string {
 		}
 	}
 
+	if node.RequireMatch {
+		return ""
+	}
 	for i := len(lines) - 1; i >= 0; i-- {
 		t := strings.TrimSpace(strings.Trim(lines[i], "`"))
 		if t != "" {
@@ -151,10 +155,15 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
 			return
 		}
+		matched := node.normalizeMatchedNodeID(answer)
+		if node.RequireMatch && matched == "" {
+			finalCh <- nodeutils.FailResult(node.Inputs, out, "意图识别未返回有效的目标节点")
+			return
+		}
 		if strings.TrimSpace(answer) != "" {
 			events <- base.Event{OutputName: "matched_node_id", Append: answer}
 		}
-		nodeutils.SetStringOutput(out, "matched_node_id", node.normalizeMatchedNodeID(answer))
+		nodeutils.SetStringOutput(out, "matched_node_id", matched)
 		finalCh <- base.FinalResult{Status: base.RunStatusSuccess, Inputs: node.Inputs, Outputs: out}
 	}()
 	return base.NodeRunResult{Events: events, Final: func() base.FinalResult { return <-finalCh }, Cancel: cancel}

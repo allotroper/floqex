@@ -8,10 +8,11 @@ import (
 )
 
 type CreateAppRequest struct {
-	WorkspaceId string `valid:"workspace_id" uri:"workspace_id"`
-	Name        string `json:"name" valid:"name"`
-	Mode        string `json:"mode" valid:"mode"`
-	Description string `json:"description" valid:"description"`
+	WorkspaceId      string `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	Name             string `json:"name" valid:"name"`
+	Mode             string `json:"mode" valid:"mode"`
+	Description      string `json:"description" valid:"description"`
+	WorkflowTemplate string `json:"workflow_template"`
 }
 
 func CreateApp(data interface{}, c *gin.Context) map[string][]string {

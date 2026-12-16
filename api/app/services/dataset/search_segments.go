@@ -51,7 +51,9 @@ func SearchSegments(ctx context.Context, ds core_dataset.CoreDataset, query stri
 	}
 
 	var docs []document.Document
-	_ = json.Unmarshal([]byte(resp.Results), &docs)
+	if err := json.Unmarshal([]byte(resp.Results), &docs); err != nil {
+		return nil, fmt.Errorf("知识库检索结果格式错误")
+	}
 
 	sort.Slice(docs, func(i, j int) bool {
 		return docs[i].MetaData.Score > docs[j].MetaData.Score

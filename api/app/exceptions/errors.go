@@ -10,7 +10,8 @@ var (
 	ErrUserEmailExists = errors.New("邮箱已存在")
 	ErrUserNotFound    = errors.New("用户不存在")
 
-	ErrAppNotFound = errors.New("应用不存在")
+	ErrAppNotFound             = errors.New("应用不存在")
+	ErrInvalidWorkflowTemplate = errors.New("请选择有效的工作流模板")
 
 	ErrMemoryLibraryNotFound = errors.New("记忆库不存在")
 

@@ -8,9 +8,9 @@ import (
 )
 
 type CreateAppMemoryLibrarySegmentRequest struct {
-	WorkspaceId string   `valid:"workspace_id" uri:"workspace_id"`
-	AppId       string   `valid:"app_id" uri:"app_id"`
-	LibraryId   string   `valid:"library_id" uri:"library_id"`
+	WorkspaceId string   `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	AppId       string   `valid:"app_id" uri:"app_id" json:"-"`
+	LibraryId   string   `valid:"library_id" uri:"library_id" json:"-"`
 	Content     string   `json:"content" valid:"content"`
 	Keywords    []string `json:"keywords" valid:"-"`
 	SegmentType string   `json:"segment_type" valid:"-"`

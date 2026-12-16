@@ -1,10 +1,33 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { Bot, Workflow, X } from 'lucide-react'
+import { BookOpen, Bot, FilePlus2, FileText, Info, MessagesSquare, Workflow, X } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import ResourceList from '@/components/ResourceList'
 import { workspaceApi } from '@/api/workspace'
 import { getApiErrorMessage } from '@/api/client'
+
+const workflowTemplates = [
+  {
+    id: '', title: '空白工作流', Icon: FilePlus2,
+    description: '从开始节点自由搭建',
+    hint: '创建后可在画布中添加节点和连线。',
+  },
+  {
+    id: 'knowledge_qa', title: '知识库问答', Icon: BookOpen,
+    description: '根据检索结果生成回答',
+    hint: '运行前，请选择知识库和语言模型。',
+  },
+  {
+    id: 'full_conversation', title: '完整对话', Icon: MessagesSquare,
+    description: '记住上文，按意图查库',
+    hint: '为「意图识别」「生成回复」「记忆添加」选择语言模型，绑定知识库，并在「记忆管理」配置向量模型。',
+  },
+  {
+    id: 'summary', title: '文本摘要', Icon: FileText,
+    description: '概括原文并提取要点',
+    hint: '运行前，请在 LLM 节点选择语言模型。',
+  },
+] as const
 
 async function loadApps(workspaceId: string, page: number) {
   const { data } = await workspaceApi.getApps(workspaceId, page, 15)
@@ -39,7 +62,7 @@ export default function Apps() {
     <>
       <ResourceList kind="apps" loadPage={loadApps} onCreate={() => setShowCreateModal(true)} />
       {showCreateModal && currentId && (
-        <CreateAgentDialog workspaceId={currentId} onClose={() => setShowCreateModal(false)} />
+        <CreateAgentDialog key={currentId} workspaceId={currentId} onClose={() => setShowCreateModal(false)} />
       )}
     </>
   )
@@ -49,7 +72,10 @@ function CreateAgentDialog({ workspaceId, onClose }: { workspaceId: string; onCl
   const navigate = useNavigate()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
+  const submitting = useRef(false)
   const [name, setName] = useState('')
+  const [template, setTemplate] = useState<(typeof workflowTemplates)[number]>(workflowTemplates[0])
+  const defaultName = template.id ? template.title : '未命名工作流智能体'
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
 
@@ -62,17 +88,21 @@ function CreateAgentDialog({ workspaceId, onClose }: { workspaceId: string; onCl
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
-    if (creating) return
+    if (submitting.current) return
+    submitting.current = true
     setCreating(true)
     setError('')
     try {
       const { data } = await workspaceApi.createApp(workspaceId, {
-        name: name.trim() || '未命名工作流智能体',
+        name: name.trim() || defaultName,
         mode: 'workflow',
+        workflow_template: template.id || undefined,
       })
+      if (!dialogRef.current?.open) return
       if (!data.data?.id) throw new Error('创建智能体失败')
       navigate(`/workspaces/${workspaceId}/apps/${data.data.id}/workflow`)
     } catch (err) {
+      submitting.current = false
       setError(getApiErrorMessage(err, '创建智能体失败'))
       setCreating(false)
     }
@@ -117,13 +147,35 @@ function CreateAgentDialog({ workspaceId, onClose }: { workspaceId: string; onCl
             id="agent-create-name"
             type="text"
             className="agent-create-form__input"
-            placeholder="未命名工作流智能体"
+            placeholder={defaultName}
             value={name}
             onChange={(event) => setName(event.target.value)}
             ref={nameRef}
             disabled={creating}
           />
         </div>
+        <fieldset className="agent-templates" disabled={creating}>
+          <legend className="agent-create-form__label">工作流模板</legend>
+          <div className="agent-templates__grid">
+            {workflowTemplates.map((item) => (
+              <label key={item.id} className="agent-template">
+                <item.Icon size={18} aria-hidden />
+                <span className="agent-template__title">{item.title}</span>
+                <input
+                  type="radio"
+                  name="workflow-template"
+                  value={item.id}
+                  checked={template.id === item.id}
+                  onChange={() => setTemplate(item)}
+                />
+                <span className="agent-template__description">{item.description}</span>
+              </label>
+            ))}
+          </div>
+          <div className="agent-templates__hint" aria-live="polite">
+            <Info size={14} aria-hidden />{template.hint}
+          </div>
+        </fieldset>
         {error && <div className="error-msg agent-create-error" role="alert">{error}</div>}
         <div className="modal-actions agent-create-actions">
           <button type="submit" className="btn btn-primary" disabled={creating}>

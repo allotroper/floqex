@@ -3,7 +3,6 @@ package workflow
 import (
 	"encoding/json"
 	"fmt"
-	"sync"
 
 	ns "github.com/allotroper/floqex/api/library/deepcore/workflow/nodes"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
@@ -65,27 +64,15 @@ func (g *Graph) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-var (
-	defaultWorkflowNodes []base.WorkflowNode
-	initOnce             sync.Once
-)
+func newStartNode() *start.Node {
+	n := start.Create()
+	n.ID = uuid.NewString()
+	return n
+}
 
 func GetDefaultWorkflowGraph() Graph {
-	initOnce.Do(func() {
-		startNode := start.Create()
-		startNode.ID = uuid.NewString()
-		startNode.Position = base.Position{
-			X: 0,
-			Y: 0,
-		}
-
-		defaultWorkflowNodes = []base.WorkflowNode{
-			startNode.Convert(),
-		}
-	})
-
 	return Graph{
-		Nodes: defaultWorkflowNodes,
+		Nodes: []base.WorkflowNode{newStartNode().Convert()},
 		Edges: []Edge{},
 	}
 }

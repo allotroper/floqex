@@ -37,6 +37,7 @@ export interface WorkflowNode {
   icon_svg?: string
   inputs?: { data: WorkflowNodeInput[] }
   outputs?: { data: WorkflowNodeOutput[] }
+  intent_matching?: { intent: string; node_id: string }[]
   position?: WorkflowNodePosition
   [key: string]: unknown
 }

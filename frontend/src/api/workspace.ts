@@ -149,6 +149,7 @@ export interface CreateAppBody {
   name: string
   mode: 'normal' | 'workflow'
   description?: string
+  workflow_template?: 'knowledge_qa' | 'full_conversation' | 'summary'
 }
 
 export interface UpdateAppBody {
@@ -166,7 +167,7 @@ export const workspaceApi = {
     api.get<ApiResponse<App>>(`/v1/workspace/${workspaceId}/apps/${appId}`),
 
   createApp: (workspaceId: string, body: CreateAppBody) =>
-    api.post<ApiResponse<App>>(`/v1/workspace/${workspaceId}/apps`, body),
+    api.post<ApiResponse<App>>(`/v1/workspace/${workspaceId}/apps`, body, { skipErrorToast: true }),
 
   updateApp: (workspaceId: string, appId: string, body: UpdateAppBody) =>
     api.put<ApiResponse<App>>(`/v1/workspace/${workspaceId}/apps/${appId}`, body),

@@ -8,10 +8,10 @@ import (
 )
 
 type UpdateAppMemoryLibrarySegmentRequest struct {
-	WorkspaceId string    `valid:"workspace_id" uri:"workspace_id"`
-	AppId       string    `valid:"app_id" uri:"app_id"`
-	LibraryId   string    `valid:"library_id" uri:"library_id"`
-	SegmentId   string    `valid:"segment_id" uri:"segment_id"`
+	WorkspaceId string    `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	AppId       string    `valid:"app_id" uri:"app_id" json:"-"`
+	LibraryId   string    `valid:"library_id" uri:"library_id" json:"-"`
+	SegmentId   string    `valid:"segment_id" uri:"segment_id" json:"-"`
 	Content     *string   `json:"content"`
 	Keywords    *[]string `json:"keywords"`
 }

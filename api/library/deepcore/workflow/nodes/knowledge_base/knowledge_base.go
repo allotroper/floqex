@@ -31,6 +31,7 @@ func Create() (node *Node) {
 	}}
 	node.Outputs = &base.Outputs{Data: []base.Output{
 		{Name: "segment_results", Type: constant.ParameterTypeArray},
+		{Name: "segment_text", Type: constant.ParameterTypeString},
 	}}
 	return
 }
@@ -121,7 +122,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 				Status:  base.RunStatusFailed,
 				Inputs:  node.Inputs,
 				Outputs: out,
-				Error:   "知识库节点缺少 database_id 参数",
+				Error:   "请在知识库节点选择知识库",
 			}
 			return
 		}
@@ -136,7 +137,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 			}
 			return
 		}
-		if ds.ID == "" {
+		if ds.ID == "" || node.WorkspaceID == "" || ds.WorkspaceId != node.WorkspaceID {
 			finalCh <- base.FinalResult{
 				Status:  base.RunStatusFailed,
 				Inputs:  node.Inputs,
@@ -204,6 +205,14 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 				Type:  constant.ParameterTypeArray,
 				Value: &outVal,
 			})
+		}
+		// 保留旧图的数组输出，仅为声明了文本输出的节点拼接可直接展示的片段。
+		if o := nodeutils.FindOutput(out, "segment_text"); o != nil {
+			text := strings.Join(texts, "\n\n---\n\n")
+			if len(texts) == 0 {
+				text = "未检索到相关内容，请尝试更换关键词。"
+			}
+			nodeutils.SetOutputValue(o, text)
 		}
 
 		finalCh <- base.FinalResult{

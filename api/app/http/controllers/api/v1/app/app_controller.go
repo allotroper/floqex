@@ -1,7 +1,8 @@
 package app
 
 import (
-	"github.com/gin-gonic/gin"
+	"errors"
+
 	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/http/controllers"
 	"github.com/allotroper/floqex/api/app/http/requests"
@@ -12,6 +13,7 @@ import (
 	"github.com/allotroper/floqex/api/app/services/app"
 	workflowSvc "github.com/allotroper/floqex/api/app/services/workflow"
 	"github.com/allotroper/floqex/api/library/auth"
+	"github.com/gin-gonic/gin"
 )
 
 type AppController struct {
@@ -52,7 +54,16 @@ func (con *AppController) Store(c *gin.Context) {
 		return
 	}
 
-	appModel := app.CreateApp(request.WorkspaceId, auth.CurrentUser(c), request.Name, request.Mode, request.Description)
+	appModel, err := app.CreateApp(request.WorkspaceId, auth.CurrentUser(c),
+		request.Name, request.Mode, request.Description, request.WorkflowTemplate)
+	if errors.Is(err, exceptions.ErrInvalidWorkflowTemplate) {
+		response.Error(c, err)
+		return
+	}
+	if err != nil {
+		response.Abort500(c, "创建智能体失败，请稍后重试")
+		return
+	}
 
 	response.Created(c, appModel)
 }
@@ -130,4 +141,3 @@ func (con *AppController) Release(c *gin.Context) {
 		response.Error(c, exceptions.ErrInvalidArgument)
 	}
 }
-

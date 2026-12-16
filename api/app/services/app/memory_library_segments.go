@@ -15,8 +15,8 @@ import (
 const maxMemorySegmentsPerPage = 50
 
 // ListAppMemoryLibrarySegments returns one page of core_memory_segments for the library.
-func ListAppMemoryLibrarySegments(c *gin.Context, workspaceId, appId, libraryId string) ([]core_memory_segment.CoreMemorySegment, paginator.Paging, error) {
-	if _, err := GetAppMemoryLibrary(workspaceId, appId, libraryId); err != nil {
+func ListAppMemoryLibrarySegments(c *gin.Context, workspaceId, appId, libraryId, userId string) ([]core_memory_segment.CoreMemorySegment, paginator.Paging, error) {
+	if _, err := GetAppMemoryLibrary(workspaceId, appId, libraryId, userId); err != nil {
 		return nil, paginator.Paging{}, err
 	}
 

@@ -19,6 +19,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/user"
 	memsvc "github.com/allotroper/floqex/api/app/services/memory"
 	"github.com/allotroper/floqex/api/library/database"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow"
 	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/allotroper/floqex/api/library/paginator"
 	"github.com/allotroper/floqex/api/library/snowflake"
@@ -54,7 +55,7 @@ func GetApp(workspaceId string, appId string) (core_app.CoreApp, error) {
 	return core_app.GetMulti(map[string]interface{}{"id": appId, "workspace_id": workspaceId}), nil
 }
 
-func CreateApp(workspaceId string, user user.User, appName string, appMode string, appDescription string) core_app.CoreApp {
+func CreateApp(workspaceId string, user user.User, appName, appMode, appDescription, workflowTemplate string) (core_app.CoreApp, error) {
 	app := core_app.CoreApp{
 		BaseModel: models.BaseModel{
 			ID: snowflake.GetStringID(),
@@ -66,8 +67,35 @@ func CreateApp(workspaceId string, user user.User, appName string, appMode strin
 		Mode:        appMode,
 	}
 
-	app.Create()
-	return app
+	if workflowTemplate == "" {
+		err := database.DB.Create(&app).Error
+		return app, err
+	}
+
+	if appMode != core_app.AppModeWorkflow {
+		return core_app.CoreApp{}, exceptions.ErrInvalidWorkflowTemplate
+	}
+	graph, ok := workflow.NewTemplateGraph(workflowTemplate)
+	if !ok {
+		return core_app.CoreApp{}, exceptions.ErrInvalidWorkflowTemplate
+	}
+	draft := core_app_workflow.CoreAppWorkflow{
+		BaseModel:   models.BaseModel{ID: snowflake.GetStringID()},
+		WorkspaceId: workspaceId,
+		AppId:       app.ID,
+		GraphData:   graph,
+	}
+	app.WorkflowId = &draft.ID
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&app).Error; err != nil {
+			return err
+		}
+		return tx.Create(&draft).Error
+	})
+	if err != nil {
+		return core_app.CoreApp{}, err
+	}
+	return app, nil
 }
 
 func UpdateApp(workspaceId string, appId string, appName string, appDescription string) (core_app.CoreApp, error) {

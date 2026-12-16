@@ -8,6 +8,7 @@ import (
 	appRequest "github.com/allotroper/floqex/api/app/http/requests/api/v1/app"
 	"github.com/allotroper/floqex/api/app/http/response"
 	appService "github.com/allotroper/floqex/api/app/services/app"
+	"github.com/allotroper/floqex/api/library/auth"
 
 	"github.com/gin-gonic/gin"
 )
@@ -64,6 +65,7 @@ func (con *MemoryController) ListLibraries(c *gin.Context) {
 		req.WorkspaceId,
 		req.AppId,
 		strings.TrimSpace(req.SourceId),
+		auth.CurrentUID(c),
 	)
 	if err != nil {
 		response.Error(c, err)
@@ -83,7 +85,7 @@ func (con *MemoryController) ShowLibrary(c *gin.Context) {
 		return
 	}
 
-	lib, err := appService.GetAppMemoryLibrary(req.WorkspaceId, req.AppId, req.LibraryId)
+	lib, err := appService.GetAppMemoryLibrary(req.WorkspaceId, req.AppId, req.LibraryId, auth.CurrentUID(c))
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -99,7 +101,7 @@ func (con *MemoryController) ListLibrarySegments(c *gin.Context) {
 		return
 	}
 
-	rows, paging, err := appService.ListAppMemoryLibrarySegments(c, req.WorkspaceId, req.AppId, req.LibraryId)
+	rows, paging, err := appService.ListAppMemoryLibrarySegments(c, req.WorkspaceId, req.AppId, req.LibraryId, auth.CurrentUID(c))
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -122,6 +124,7 @@ func (con *MemoryController) StoreLibrarySegment(c *gin.Context) {
 		req.WorkspaceId,
 		req.AppId,
 		req.LibraryId,
+		auth.CurrentUID(c),
 		req.SegmentType,
 		req.MemoryType,
 		req.Content,
@@ -146,6 +149,7 @@ func (con *MemoryController) UpdateLibrarySegment(c *gin.Context) {
 		req.WorkspaceId,
 		req.AppId,
 		req.LibraryId,
+		auth.CurrentUID(c),
 		req.SegmentId,
 		req.Content,
 		req.Keywords,
@@ -169,6 +173,7 @@ func (con *MemoryController) DestroyLibrarySegment(c *gin.Context) {
 		req.WorkspaceId,
 		req.AppId,
 		req.LibraryId,
+		auth.CurrentUID(c),
 		req.SegmentId,
 	)
 	if err != nil {

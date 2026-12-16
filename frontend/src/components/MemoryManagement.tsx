@@ -36,6 +36,7 @@ const SOURCE_TYPE_LABEL: Record<string, string> = {
 
 function formatScope(s: string | undefined) {
   if (!s) return '—'
+  if (s.startsWith('user:')) return '个人记忆'
   return SCOPE_LABEL[s] ?? s
 }
 

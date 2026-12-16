@@ -7,6 +7,7 @@ import (
 	"github.com/thedevsaddam/govalidator"
 
 	"github.com/allotroper/floqex/api/app/http/requests"
+	"github.com/allotroper/floqex/api/library/deepcore/store"
 )
 
 type IndexPreviewRequest struct {
@@ -23,7 +24,7 @@ func IndexPreview(data interface{}, c *gin.Context) map[string][]string {
 		"workspace_id":    []string{"required", "snowflake"},
 		"storage_type":    []string{"required"},
 		"storage_id":      []string{"required"},
-		"indexing_method": []string{"required"},
+		"indexing_method": []string{"required", "in:" + store.IndexingMethodExpensive},
 		"process_rule":    []string{"required"},
 	}
 
@@ -40,6 +41,7 @@ func IndexPreview(data interface{}, c *gin.Context) map[string][]string {
 		},
 		"indexing_method": []string{
 			"required:indexing_method为必填项",
+			"in:indexing_method只能是expensive",
 		},
 		"process_rule": []string{
 			"required:process_rule为必填项",

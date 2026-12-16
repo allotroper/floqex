@@ -1,13 +1,13 @@
 package splitter
 
 import (
-	"fmt"
-	"github.com/spf13/cast"
+	"iter"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
+
 	"github.com/allotroper/floqex/api/library/deepcore/document"
-	"github.com/allotroper/floqex/api/library/logger"
 )
 
 type BaseTextSplitter struct {
@@ -20,6 +20,7 @@ type BaseTextSplitter struct {
 
 type TextSplitter interface {
 	SplitText(text string) []string
+	SplitTextSeq(text string) iter.Seq[string]
 }
 
 func NewTextSplitter(chunkSize int, chunkOverlap int, lengthFunc func([]string) []uint, keepSeparator bool, addStartIndicator bool) TextSplitter {
@@ -33,67 +34,60 @@ func NewTextSplitter(chunkSize int, chunkOverlap int, lengthFunc func([]string) 
 }
 
 func (ts *BaseTextSplitter) SplitText(text string) []string {
-	return SplitTextWithRegex(text, "", ts.KeepSeparator)
+	return slices.Collect(ts.SplitTextSeq(text))
 }
 
-func (ts *BaseTextSplitter) joinDocs(docs []string, separator string) *string {
-	text := strings.Join(docs, separator)
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
+func (ts *BaseTextSplitter) SplitTextSeq(text string) iter.Seq[string] {
+	return splitSeq(text, "", ts.KeepSeparator)
+}
+
+func splitSeq(text, separator string, keep bool) iter.Seq[string] {
+	if keep && separator != "" {
+		return slices.Values(SplitTextWithRegex(text, regexp.QuoteMeta(separator), true))
 	}
-	return &text
-}
-
-func (ts *BaseTextSplitter) mergeSplits(splits []string, separator string, lengths []int) []string {
-	separatorLen := ts.LengthFunc([]string{separator})[0]
-
-	docs := []string{}
-	currentDoc := []string{}
-	total := 0
-	for index, d := range splits {
-		_len := lengths[index]
-		if total+_len+(func() int {
-			if len(currentDoc) > 0 {
-				return cast.ToInt(separatorLen)
-			}
-			return 0
-		}()) > ts.ChunkSize {
-			if total > ts.ChunkSize {
-				logger.ErrorString("TextSplitter", "Error", fmt.Sprintf("Created a chunk of size %d, which is longer than the specified %d", total, ts.ChunkSize))
-			}
-			if len(currentDoc) > 0 {
-				if doc := ts.joinDocs(currentDoc, separator); doc != nil {
-					docs = append(docs, *doc)
-				}
-				for total > ts.ChunkOverlap || (total+_len+(func() int {
-					if len(currentDoc) > 0 {
-						return cast.ToInt(separatorLen)
-					}
-					return 0
-				}()) > ts.ChunkSize && total > 0) {
-					total -= cast.ToInt(ts.LengthFunc([]string{currentDoc[0]})[0]) + func() int {
-						if len(currentDoc) > 1 {
-							return cast.ToInt(separatorLen)
-						}
-						return 0
-					}()
-					currentDoc = currentDoc[1:]
-				}
+	return func(yield func(string) bool) {
+		for part := range strings.SplitSeq(text, separator) {
+			if part != "" && part != "\n" && !yield(part) {
+				return
 			}
 		}
-		currentDoc = append(currentDoc, d)
-		total += _len + func() int {
-			if len(currentDoc) > 1 {
-				return cast.ToInt(separatorLen)
+	}
+}
+
+// Keep only the current chunk and the token counts needed for overlap.
+type chunkWindow struct {
+	parts        []string
+	lengths      []int
+	total        int
+	separator    string
+	separatorLen int
+}
+
+func (w *chunkWindow) emit(yield func(string) bool) bool {
+	text := strings.TrimSpace(strings.Join(w.parts, w.separator))
+	return text == "" || yield(text)
+}
+
+func (w *chunkWindow) add(ts *BaseTextSplitter, part string, size int, yield func(string) bool) bool {
+	if len(w.parts) > 0 && w.total+size+w.separatorLen > ts.ChunkSize {
+		if !w.emit(yield) {
+			return false
+		}
+		for len(w.parts) > 0 && (w.total > ts.ChunkOverlap || w.total > 0 && w.total+size+w.separatorLen > ts.ChunkSize) {
+			w.total -= w.lengths[0]
+			if len(w.parts) > 1 {
+				w.total -= w.separatorLen
 			}
-			return 0
-		}()
+			w.parts, w.lengths = w.parts[1:], w.lengths[1:]
+		}
 	}
-	if doc := ts.joinDocs(currentDoc, separator); doc != nil {
-		docs = append(docs, *doc)
+	if len(w.parts) > 0 {
+		w.total += w.separatorLen
 	}
-	return docs
+	w.parts = append(w.parts, part)
+	w.lengths = append(w.lengths, size)
+	w.total += size
+	return true
 }
 
 func SplitTextWithRegex(text string, separator string, keepSeparator bool) []string {

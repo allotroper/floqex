@@ -1,6 +1,7 @@
 package convertor
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -34,12 +35,40 @@ func ConvertForIndex(ctx context.Context, ext string, data []byte) ([]byte, erro
 	case "doc":
 		content, err = legacyWord(ctx, data)
 	case "pdf", "xlsx", "pptx":
-		content, err = docling(ctx, ext, ext, data)
+		content, err = docling(ctx, ext, ext, bytes.NewReader(data), int64(len(data)), false)
 	case "png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp":
-		content, err = docling(ctx, ext, "image", data)
+		content, err = docling(ctx, ext, "image", bytes.NewReader(data), int64(len(data)), false)
 	default:
 		return nil, errConversion
 	}
+	return conversionText(content, err)
+}
+
+// PreviewPages requests only the first few pages, slides or sheets. Docling's
+// multipart API needs the original binary, so stream it without buffering it
+// in the API. The upload has already passed full validation at completion.
+func PreviewPages(ctx context.Context, ext string, src io.Reader, size int64) ([]byte, error) {
+	r := bufio.NewReader(src)
+	header, err := r.Peek(5)
+	if err != nil {
+		return nil, errConversion
+	}
+	switch ext {
+	case "pdf":
+		if string(header) != "%PDF-" {
+			return nil, errConversion
+		}
+	case "pptx", "xlsx":
+		if string(header[:4]) != "PK\x03\x04" {
+			return nil, errConversion
+		}
+	default:
+		return nil, errConversion
+	}
+	return conversionText(docling(ctx, ext, ext, r, size, true))
+}
+
+func conversionText(content string, err error) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
@@ -53,7 +82,7 @@ func ConvertForIndex(ctx context.Context, ext string, data []byte) ([]byte, erro
 	return []byte(content), nil
 }
 
-func docling(ctx context.Context, ext, format string, data []byte) (string, error) {
+func docling(ctx context.Context, ext, format string, data io.Reader, size int64, preview bool) (string, error) {
 	base := strings.TrimRight(config.GetString("deepcore.docling_url"), "/")
 	if base == "" {
 		return "", errUnavailable
@@ -69,19 +98,27 @@ func docling(ctx context.Context, ext, format string, data []byte) (string, erro
 			return "", errConversion
 		}
 	}
-	part, err := form.CreateFormFile("files", "document."+ext)
-	if err != nil {
+	if preview {
+		// Docling Serve expects two multipart fields with the same name.
+		if form.WriteField("page_range", "1") != nil || form.WriteField("page_range", "5") != nil {
+			return "", errConversion
+		}
+	}
+	if _, err := form.CreateFormFile("files", "document."+ext); err != nil {
 		return "", errConversion
 	}
-	if _, err := part.Write(data); err != nil || form.Close() != nil {
+	start := body.Len()
+	if form.Close() != nil {
 		return "", errConversion
 	}
 	ctx, cancel := context.WithTimeout(ctx, 125*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/convert/file", &body)
+	parts := io.MultiReader(bytes.NewReader(body.Bytes()[:start]), io.LimitReader(data, size), bytes.NewReader(body.Bytes()[start:]))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/convert/file", parts)
 	if err != nil {
 		return "", errUnavailable
 	}
+	req.ContentLength = int64(body.Len()) + size
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	req.Header.Set("Accept", "application/json")
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}

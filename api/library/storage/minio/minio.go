@@ -98,8 +98,12 @@ func InitMinio() {
 	}
 }
 
+func Open(ctx context.Context, path string) (*minio.Object, error) {
+	return basics.Client.GetObject(ctx, basics.Bucket, filepath.ToSlash(path), minio.GetObjectOptions{})
+}
+
 func (d Disk) Get(fileToGet string) ([]byte, error) {
-	object, err := basics.Client.GetObject(context.Background(), basics.Bucket, filepath.ToSlash(fileToGet), minio.GetObjectOptions{})
+	object, err := Open(context.Background(), fileToGet)
 	if err != nil {
 		return nil, err
 	}

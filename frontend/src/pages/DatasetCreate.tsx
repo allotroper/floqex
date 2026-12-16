@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
+import { useAuth } from '@/contexts/AuthContext'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
 import type { UploadStorage } from '@/api/datasetUpload'
@@ -13,10 +14,18 @@ import {
   retrievalSearchMethodLabel,
   type ProcessRulePayload,
   type RetrievalMethodPayload,
-  type IndexPreviewDoc,
+  type IndexPreviewData,
 } from '@/api/dataset'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
 import { ProviderUpsertModal } from '@/plugins/provider-form'
+
+const PREVIEW_CACHE_SIZE = 5
+
+function previewCount(data: IndexPreviewData) {
+  if (data.truncated) return `预览前 ${data.preview.length} 段`
+  if (data.total > data.preview.length) return `前 ${data.preview.length} 段，共 ${data.total} 段`
+  return `共 ${data.total} 段`
+}
 
 const DEFAULT_PROCESS_RULE: ProcessRulePayload = {
   rules: {
@@ -49,6 +58,7 @@ const DEFAULT_RETRIEVAL_METHOD: RetrievalMethodPayload = {
 }
 
 export default function DatasetCreate() {
+  const { user } = useAuth()
   const { currentId } = useWorkspace()
   if (!currentId) {
     return (
@@ -58,7 +68,7 @@ export default function DatasetCreate() {
       </div>
     )
   }
-  return <DatasetCreateForm key={currentId} currentId={currentId} />
+  return <DatasetCreateForm key={`${user?.id}:${currentId}`} currentId={currentId} />
 }
 
 function DatasetCreateForm({ currentId }: { currentId: string }) {
@@ -76,8 +86,8 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
   const [embeddingGroups, setEmbeddingGroups] = useState<GroupedSelectGroup[]>([])
   const [rerankerModelMeta, setRerankerModelMeta] = useState<Record<string, { providerId: string; modelName: string }>>({})
   const [rerankerGroups, setRerankerGroups] = useState<GroupedSelectGroup[]>([])
-  const [previewChunks, setPreviewChunks] = useState<IndexPreviewDoc[]>([])
-  const [previewTotal, setPreviewTotal] = useState(0)
+  const [previewData, setPreviewData] = useState<IndexPreviewData | null>(null)
+  const previewCache = useRef(new Map<string, IndexPreviewData>())
   const previewPanel = useRef<HTMLDivElement>(null)
   const saveRequest = useRef<AbortController | null>(null)
   const previewRequest = useRef<AbortController | null>(null)
@@ -257,49 +267,76 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
     }))
   }, [embeddingModel, embeddingModelMeta])
 
-  // 返回上传页、调整规则或离开页面时取消旧预览，避免迟到的 OCR 结果覆盖新文件。
+  // 只在当前用户、工作空间和上传文件的表单内保留最近几组规则的预览。
   useEffect(() => {
-    setPreviewChunks([])
-    setPreviewTotal(0)
+    previewCache.current.clear()
+  }, [storage?.id])
+
+  useEffect(() => {
+    setPreviewData(null)
     setPreviewError('')
     setPreviewLoading(false)
     return () => previewRequest.current?.abort()
-  }, [step, processRule])
+  }, [step, storage?.id, processRule])
 
   useEffect(() => () => saveRequest.current?.abort(), [])
 
-  useEffect(() => {
-    if (previewChunks.length && window.matchMedia('(max-width: 900px)').matches) {
+  const scrollToPreview = () => {
+    if (window.matchMedia('(max-width: 900px)').matches) {
       previewPanel.current?.scrollIntoView({ block: 'nearest' })
     }
-  }, [previewChunks])
+  }
+
+  useEffect(() => {
+    if (previewData) scrollToPreview()
+  }, [previewData])
 
   const { max_tokens: maxTokens, chunk_overlap: chunkOverlap } = processRule.rules.segmentation
   const ruleError = segmentationError(processRule.rules.segmentation)
 
   const handlePreviewChunks = async () => {
     if (!storage || ruleError || previewLoading || saveLoading) return
-    const controller = new AbortController()
-    previewRequest.current = controller
     setError('')
     setPreviewError('')
-    setPreviewChunks([])
-    setPreviewTotal(0)
+    const body = {
+      storage_type: 'upload_storage',
+      storage_id: storage.id,
+      indexing_method: 'expensive',
+      process_rule: processRule,
+    }
+    const key = JSON.stringify(body)
+    const cache = previewCache.current
+    const cached = cache.get(key)
+    if (cached) {
+      cache.delete(key)
+      cache.set(key, cached)
+      if (cached === previewData) scrollToPreview()
+      else setPreviewData(cached)
+      return
+    }
+
+    const controller = new AbortController()
+    previewRequest.current = controller
     setPreviewLoading(true)
     try {
-      const { data } = await datasetApi.indexPreview(currentId, {
-        storage_type: 'upload_storage',
-        storage_id: storage.id,
-        indexing_method: 'expensive',
-        process_rule: processRule,
-      }, controller.signal)
+      const { data } = await datasetApi.indexPreview(currentId, body, controller.signal)
       if (controller.signal.aborted) return
-      if (data.status !== 0 || !data.data?.preview?.length || !data.data.total) {
+      if (
+        data.status !== 0 ||
+        !Array.isArray(data.data?.preview) ||
+        !data.data.preview.length ||
+        !Number.isSafeInteger(data.data.total) ||
+        data.data.total < data.data.preview.length
+      ) {
         setPreviewError('没有解析出可检索的文字，请检查文件内容或更换文件。')
         return
       }
-      setPreviewChunks(data.data.preview)
-      setPreviewTotal(data.data.total)
+      if (cache.size >= PREVIEW_CACHE_SIZE) {
+        const oldest = cache.keys().next().value
+        if (oldest !== undefined) cache.delete(oldest)
+      }
+      cache.set(key, data.data)
+      setPreviewData(data.data)
     } catch (err) {
       if (!controller.signal.aborted) setPreviewError(getApiErrorMessage(err, '预览失败，请重试。'))
     } finally {
@@ -546,30 +583,27 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
           >
             <div className="kb-step2-preview-header">
               <span className="kb-step2-preview-title">{storage.name}</span>
-              <span className="kb-step2-preview-count">
-                {previewTotal > 0 ? `${previewTotal} 词块` : '0 词块'}
+              <span className="kb-step2-preview-count" role="status">
+                {previewData && previewCount(previewData)}
               </span>
             </div>
             <div className="kb-step2-preview-body">
-              {previewChunks.length === 0 ? (
+              {!previewData ? (
                 <div className="kb-step2-preview-empty">
                   <span className="kb-step2-preview-empty-icon">🔍</span>
                   <p role="status">
-                    {previewLoading ? '正在解析文档，文字识别可能需要几分钟。' : '点击「预览分段」查看提取的文本。'}
+                    {previewLoading ? '正在解析文档，文字识别可能需要几分钟。' : '最多预览前 10 段，保存后处理全文。'}
                   </p>
                 </div>
               ) : (
                 <ul className="kb-step2-chunk-list">
-                  {previewChunks.map((doc, i) => {
-                    const text =
-                      (doc as IndexPreviewDoc).page_content ??
-                      (doc as { content?: string }).content ??
-                      ''
+                  {previewData.preview.map((doc, i) => {
+                    const text = doc.page_content ?? (doc as { content?: string }).content ?? ''
                     const charCount = text.length
                     return (
                       <li key={i} className="kb-step2-chunk-item">
                         <div className="kb-step2-chunk-head">
-                          <span className="kb-step2-chunk-title">第 {i + 1} 块</span>
+                          <span className="kb-step2-chunk-title">第 {i + 1} 段</span>
                           <span className="kb-step2-chunk-meta">共 {charCount} 字符</span>
                         </div>
                         <pre className="kb-step2-chunk-content">{text}</pre>

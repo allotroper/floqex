@@ -11,7 +11,6 @@ import (
 	svc "github.com/allotroper/floqex/api/app/services/dataset"
 	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/library/auth"
-	"github.com/allotroper/floqex/api/library/deepcore/extractor"
 	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
 	"github.com/allotroper/floqex/api/library/deepcore/model_provider/constant"
 	"github.com/gin-gonic/gin"
@@ -245,22 +244,13 @@ func (con *DatasetController) IndexPreview(c *gin.Context) {
 		return
 	}
 
-	file, err := svc.PrepareUpload(c.Request.Context(), request.WorkspaceId, auth.CurrentUID(c), request.StorageType, request.StorageId)
+	result, err := svc.IndexingPreview(c.Request.Context(), request.WorkspaceId, auth.CurrentUID(c),
+		request.StorageType, request.StorageId, processRule, request.IndexingMethod)
 	if err != nil {
 		response.Error(c, err)
 		return
 	}
-	extract := extractor.ExtractContainer{StorageType: request.StorageType, UploadFile: &file}
-	docs, total, err := svc.IndexingPreview(request.WorkspaceId, nil, extract, processRule, request.IndexingMethod)
-	if err != nil {
-		response.Error(c, err)
-		return
-	}
-
-	response.Data(c, gin.H{
-		"preview": docs,
-		"total":   total,
-	})
+	response.Data(c, result)
 }
 
 func (con *DatasetController) HitTesting(c *gin.Context) {

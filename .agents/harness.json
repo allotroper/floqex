@@ -18,6 +18,12 @@
       "tests/app/http/controllers/api/v1/dataset/TestUploadPreviewScope",
       "tests/app/services/attach/TestDatasetUploadFormats",
       "tests/library/convertor/TestDoclingContract",
+      "tests/library/convertor/TestPreviewDocx",
+      "tests/library/deepcore/index_processor/TestPreviewSegments",
+      "tests/library/deepcore/splitter/TestPreviewStopsEarly",
+      "tests/app/services/dataset/TestPreviewRangesAndCache",
+      "tests/app/services/dataset/TestPreviewPageIsolation",
+      "tests/app/services/dataset/TestPreviewCancellation",
       "tests/app/services/dataset/TestDatasetImport",
       "tests/app/rpc/services/callback/TestDocumentIndexingCallbacks",
       "tests/library/deepcore/splitter/TestConvertedTableSplit"

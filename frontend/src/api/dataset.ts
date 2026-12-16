@@ -81,7 +81,9 @@ export interface IndexPreviewDoc {
 
 export interface IndexPreviewData {
   preview: IndexPreviewDoc[]
+  /** 截断时仅统计本次预览的段数，旧版接口始终返回全文段数。 */
   total: number
+  truncated?: boolean
 }
 
 export interface DatasetDocument {

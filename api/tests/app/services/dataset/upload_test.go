@@ -139,9 +139,9 @@ func TestDatasetImport(t *testing.T) {
 	if err != nil || file.Extension != "md" || file.Path == "sample.pdf" {
 		t.Fatalf("prepare failed: %+v %v", file, err)
 	}
-	docs, total, err := dataset.IndexingPreview("1", nil, extractor.ExtractContainer{StorageType: source, UploadFile: &file}, rule, method)
-	if err != nil || total != 1 || docs[0].PageContent != "订单编号 672890 服务期限 三十天" {
-		t.Fatalf("preview mismatch: %+v %v", docs, err)
+	result, err := dataset.IndexingPreview(ctx, "1", user, source, pdfID, rule, method)
+	if err != nil || result.Total != 1 || result.Truncated || result.Preview[0].PageContent != "订单编号 672890 服务期限 三十天" {
+		t.Fatalf("preview mismatch: %+v %v", result, err)
 	}
 	if err := db.Exec("CREATE TRIGGER fail_doc BEFORE INSERT ON core_dataset_documents BEGIN SELECT RAISE(ABORT,'test'); END").Error; err != nil {
 		t.Fatal(err)

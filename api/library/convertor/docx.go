@@ -32,6 +32,17 @@ type contentTypeDefinition struct {
 	Overrides []typeOverride `xml:"Override"`
 }
 
+const (
+	docxHeader = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+	docxBody   = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+	docxFooter = "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"
+)
+
+var (
+	docxBreaks = []string{"br", "p", "tab"}
+	docxSkip   = []string{"instrText", "script"}
+)
+
 // ConvertDocx converts an MS Word docx file to text.
 func ConvertDocx(r io.Reader, disk storage.DiskInterface) (string, map[string]string, error) {
 	var size int64
@@ -107,19 +118,19 @@ func ConvertDocx(r io.Reader, disk storage.DiskInterface) (string, map[string]st
 					meta["CreatedDate"] = fmt.Sprintf("%d", t.Unix())
 				}
 			}
-		case override.ContentType == "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml":
+		case override.ContentType == docxBody:
 			body, err := parseDocxText(f, fileSave)
 			if err != nil {
 				return "", nil, err
 			}
 			textBody += body + "\n"
-		case override.ContentType == "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml":
+		case override.ContentType == docxFooter:
 			footer, err := parseDocxText(f, false)
 			if err != nil {
 				return "", nil, err
 			}
 			textFooter += footer + "\n"
-		case override.ContentType == "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml":
+		case override.ContentType == docxHeader:
 			header, err := parseDocxText(f, false)
 			if err != nil {
 				return "", nil, err
@@ -208,7 +219,7 @@ func parseDocxText(f *zip.File, fileSave bool) (string, error) {
 
 // DocxXMLToText converts Docx XML into plain text.
 func DocxXMLToText(r io.Reader, fileSave bool) (string, error) {
-	return XMLToText(r, []string{"br", "p", "tab"}, []string{"instrText", "script"}, true, fileSave)
+	return XMLToText(r, docxBreaks, docxSkip, true, fileSave)
 }
 
 func saveDocxFileToDisk(f *zip.File, disk storage.DiskInterface, p string) (fpath string, fname string, err error) {

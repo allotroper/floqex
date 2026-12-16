@@ -16,33 +16,56 @@ import (
 	"gorm.io/gorm"
 )
 
-// PrepareUpload scopes the original to its uploader. Preview and indexing use
-// the same derived object, while source_info continues to point at the original.
-func PrepareUpload(ctx context.Context, workspaceID, userID, sourceType, sourceID string) (extractor.UploadFile, error) {
+// Check the completed upload and its ownership before looking up any cached content.
+func readyUpload(ctx context.Context, workspaceID, userID, sourceType, sourceID string) (upload_storage.UploadStorage, error) {
 	var f upload_storage.UploadStorage
 	if sourceType != extractor.StorageUploadStorage || workspaceID == "" || userID == "" || sourceID == "" {
-		return extractor.UploadFile{}, exceptions.ErrInvalidArgument
+		return upload_storage.UploadStorage{}, exceptions.ErrInvalidArgument
 	}
 	err := database.DB.WithContext(ctx).Where("id = ? AND workspace_id = ? AND user_id = ? AND type = ?",
 		sourceID, workspaceID, userID, "datasets").First(&f).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return extractor.UploadFile{}, exceptions.ErrUnexcepted
+		return upload_storage.UploadStorage{}, exceptions.ErrUnexcepted
 	}
 	if err != nil || f.Hash == nil || *f.Hash == "" || f.Path == "" || f.FileSize <= 0 || f.FileSize > attach.MaxDatasetFileSize {
-		return extractor.UploadFile{}, exceptions.ErrCoreUploadStorageNotReady
+		return upload_storage.UploadStorage{}, exceptions.ErrCoreUploadStorageNotReady
 	}
+	f.Extension = strings.ToLower(f.Extension)
+	return f, nil
+}
+
+// PrepareUpload is for full indexing. A preview sample can never be dispatched.
+func PrepareUpload(ctx context.Context, workspaceID, userID, sourceType, sourceID string) (extractor.UploadFile, error) {
+	f, err := readyUpload(ctx, workspaceID, userID, sourceType, sourceID)
+	if err != nil {
+		return extractor.UploadFile{}, err
+	}
+	return prepareFullUpload(ctx, f)
+}
+
+func convertedPath(f upload_storage.UploadStorage) string {
+	return f.Path + "." + f.ID + ".v1.md"
+}
+
+func prepareFullUpload(ctx context.Context, f upload_storage.UploadStorage) (extractor.UploadFile, error) {
 	file := f.UploadFile
-	file.Extension = strings.ToLower(file.Extension)
 	switch file.Extension {
 	case "txt", "md", "markdown", "csv", "docx":
 		return file, nil
 	}
 
+	return shareConversion(ctx, "full:"+uploadKey(f), func() (extractor.UploadFile, error) {
+		return convertFullUpload(ctx, f)
+	})
+}
+
+func convertFullUpload(ctx context.Context, f upload_storage.UploadStorage) (extractor.UploadFile, error) {
+	file := f.UploadFile
 	disk := storage.Disk(config.GetString("deepcore.disk_driver"))
 	if disk == nil {
 		return extractor.UploadFile{}, exceptions.ErrCoreUploadStorageNotReady
 	}
-	derived := file.Path + "." + f.ID + ".v1.md"
+	derived := convertedPath(f)
 	size := disk.Size(derived)
 	if size <= 0 {
 		data, err := disk.Get(file.Path)

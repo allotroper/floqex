@@ -2,15 +2,15 @@ package index_processor
 
 import (
 	"errors"
+	"strings"
+
 	"github.com/allotroper/floqex/api/library/deepcore/cleaner"
 	"github.com/allotroper/floqex/api/library/deepcore/document"
 	"github.com/allotroper/floqex/api/library/deepcore/extractor"
 	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
 	"github.com/allotroper/floqex/api/library/deepcore/model"
-	_splitter "github.com/allotroper/floqex/api/library/deepcore/splitter"
 	"github.com/allotroper/floqex/api/library/hash"
 	"github.com/google/uuid"
-	"strings"
 )
 
 const IndexTypeParagraph = "text"
@@ -52,6 +52,23 @@ func (pi *ParagraphIndex) Transform(documents []document.Document, args ...inter
 		return nil, errors.New("args is not knowledge.ProcessRule")
 	}
 
+	var entity *model.Entity
+	if len(args) > 1 {
+		entity, _ = args[1].(*model.Entity)
+	}
+	return transform(documents, processingRule, entity, 0)
+}
+
+// Preview stops after limit usable chunks, including when removal of leading
+// markup or whitespace leaves some raw chunks empty.
+func Preview(doc document.Document, rule knowledge.ProcessRule, entity *model.Entity, limit int) ([]document.Document, error) {
+	if limit <= 0 {
+		return nil, errors.New("preview limit must be positive")
+	}
+	return transform([]document.Document{doc}, rule, entity, limit)
+}
+
+func transform(documents []document.Document, processingRule knowledge.ProcessRule, entity *model.Entity, limit int) ([]document.Document, error) {
 	var rules knowledge.Rules
 	if processingRule.Mode == knowledge.ModeAutomatic {
 		rules = knowledge.AutomaticRules()
@@ -68,7 +85,7 @@ func (pi *ParagraphIndex) Transform(documents []document.Document, args ...inter
 		rules.Segmentation.Separator,
 		rules.Segmentation.MaxTokens,
 		rules.Segmentation.ChunkOverlap,
-		args[1].(*model.Entity),
+		entity,
 	)
 
 	if err != nil {
@@ -77,23 +94,26 @@ func (pi *ParagraphIndex) Transform(documents []document.Document, args ...inter
 
 	allDocs := []document.Document{}
 	for _, doc := range documents {
-		doc.PageContent = cleaner.Clean(doc.PageContent, processingRule)
-		docNodes := _splitter.SplitDocuments(splitter, []document.Document{doc})
-
-		for _, docNode := range docNodes {
-			if strings.TrimSpace(docNode.PageContent) == "" {
+		text := cleaner.Clean(doc.PageContent, processingRule)
+		if strings.TrimSpace(text) == "" {
+			continue
+		}
+		for chunk := range splitter.SplitTextSeq(text) {
+			if strings.TrimSpace(chunk) == "" {
 				continue
 			}
-
-			docNode.MetaData.DocumentId = uuid.New().String()
-			docNode.MetaData.DocumentHash = hash.TextHash(docNode.PageContent)
-			docNode.PageContent = cleaner.RemoveLeadingSymbols(docNode.PageContent)
-			if docNode.PageContent == "" {
+			content := cleaner.RemoveLeadingSymbols(chunk)
+			if content == "" {
 				continue
 			}
-			allDocs = append(allDocs, docNode)
+			meta := doc.MetaData
+			meta.DocumentId = uuid.New().String()
+			meta.DocumentHash = hash.TextHash(chunk)
+			allDocs = append(allDocs, document.Document{PageContent: content, MetaData: meta})
+			if limit > 0 && len(allDocs) == limit {
+				return allDocs, nil
+			}
 		}
 	}
-
 	return allDocs, nil
 }

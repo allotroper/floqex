@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"math"
 	"path"
 	"strings"
 )
@@ -36,7 +37,12 @@ type Relationship struct {
 
 // XMLToText converts XML to plain text given how to treat elements.
 func XMLToText(r io.Reader, breaks []string, skip []string, strict bool, fileSave bool) (string, error) {
-	var result string
+	return xmlToText(r, breaks, skip, strict, fileSave, math.MaxInt)
+}
+
+// A DOCX preview requests one extra byte to detect truncation across parts.
+func xmlToText(r io.Reader, breaks []string, skip []string, strict bool, fileSave bool, limit int) (string, error) {
+	var result []byte
 
 	replaces := map[string]string{}
 	replacesCount := map[string]int{}
@@ -47,7 +53,7 @@ func XMLToText(r io.Reader, breaks []string, skip []string, strict bool, fileSav
 
 	dec := xml.NewDecoder(io.LimitReader(r, maxBytes))
 	dec.Strict = strict
-	for {
+	for len(result) < limit {
 		t, err := dec.Token()
 		if err != nil {
 			if err == io.EOF {
@@ -58,8 +64,8 @@ func XMLToText(r io.Reader, breaks []string, skip []string, strict bool, fileSav
 
 		switch v := t.(type) {
 		case xml.CharData:
-			if string(v) != "false" && fileFlag == false {
-				result += string(v)
+			if string(v) != "false" && !fileFlag {
+				result = append(result, v[:min(len(v), limit-len(result))]...)
 			}
 
 			if fileFlag {
@@ -68,7 +74,7 @@ func XMLToText(r io.Reader, breaks []string, skip []string, strict bool, fileSav
 		case xml.StartElement:
 			for _, breakElement := range breaks {
 				if v.Name.Local == breakElement {
-					result += "\n"
+					result = append(result, '\n')
 				}
 			}
 			for _, skipElement := range skip {
@@ -100,28 +106,28 @@ func XMLToText(r io.Reader, breaks []string, skip []string, strict bool, fileSav
 					if _, exist := replacesCount[e]; !exist {
 						replacesCount[e] = 0
 					}
-					result += fmt.Sprintf("[[%s:%d]]", n, replacesCount[e])
+					result = fmt.Appendf(result, "[[%s:%d]]", n, replacesCount[e])
 					replacesCount[e]++
 				}
 			}
 			if v.Name.Local == "imagedata" {
 				fileFlag = true
-			} else if v.Name.Local == "blip" {
+			} else if fileSave && v.Name.Local == "blip" {
 				for _, attr := range v.Attr {
 					if strings.HasPrefix(attr.Value, "rId") {
-						result = strings.Replace(result, fmt.Sprintf("[[media:%d]]", replacesCount["drawing"]-1), fmt.Sprintf("[[media:%s]]", attr.Value), -1)
+						result = bytes.ReplaceAll(result, fmt.Appendf(nil, "[[media:%d]]", replacesCount["drawing"]-1), fmt.Appendf(nil, "[[media:%s]]", attr.Value))
 					}
 				}
-			} else if v.Name.Local == "oleObject" || v.Name.Local == "OLEObject" {
+			} else if fileSave && (v.Name.Local == "oleObject" || v.Name.Local == "OLEObject") {
 				for _, attr := range v.Attr {
 					if strings.HasPrefix(attr.Value, "rId") {
-						result = strings.Replace(result, fmt.Sprintf("[[embeddings:%d]]", replacesCount["imagedata"]-1), fmt.Sprintf("[[embeddings:%s]]", attr.Value), -1)
+						result = bytes.ReplaceAll(result, fmt.Appendf(nil, "[[embeddings:%d]]", replacesCount["imagedata"]-1), fmt.Appendf(nil, "[[embeddings:%s]]", attr.Value))
 					}
 				}
 			}
 		}
 	}
-	return result, nil
+	return string(result), nil
 }
 
 // XMLToMap converts XML to a nested string map.

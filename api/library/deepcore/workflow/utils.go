@@ -215,16 +215,17 @@ func (s eventStream) sendNodeFinishedEvent(nodeID, nodeType, title string, res b
 	if res.Status != base.RunStatusSuccess {
 		status = "failed"
 	}
-	s.emit(map[string]any{
-		"event": "node_finished",
-		"data": map[string]any{
-			"node_id": nodeID, "node_type": nodeType, "title": title,
-			"outputs":      outputsToMap(res.Outputs),
-			"status":       status,
-			"elapsed_time": elapsed,
-			"error":        res.Error,
-		},
-	})
+	data := map[string]any{
+		"node_id": nodeID, "node_type": nodeType, "title": title,
+		"outputs":      outputsToMap(res.Outputs),
+		"status":       status,
+		"elapsed_time": elapsed,
+		"error":        res.Error,
+	}
+	if res.Status == base.RunStatusFailed && res.ErrorField != "" {
+		data["error_field"] = res.ErrorField
+	}
+	s.emit(map[string]any{"event": "node_finished", "data": data})
 }
 
 func (s eventStream) sendWorkflowStartedEvent(runID, wfID string, inputs any) {

@@ -93,35 +93,35 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		appID := strings.TrimSpace(node.AppID)
 
 		if workspaceID == "" {
-			finalCh <- fail(node.Inputs, out, "workspace_id is required")
+			finalCh <- nodeutils.FailResult(node.Inputs, out, "workspace_id is required")
 			return
 		}
 		if appID == "" {
-			finalCh <- fail(node.Inputs, out, "app_id is required (inject from run context or input)")
+			finalCh <- nodeutils.FailResult(node.Inputs, out, "app_id is required (inject from run context or input)")
 			return
 		}
 
 		content := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "content"))
 		if content == "" {
-			finalCh <- fail(node.Inputs, out, "content is required")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.content", "content is required")
 			return
 		}
 
 		sourceID := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "source_id"))
 		if sourceID == "" {
-			finalCh <- fail(node.Inputs, out, "source_id is required")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.source_id", "source_id is required")
 			return
 		}
 
 		retrievalMethod := node.buildRetrievalMethod()
 		if strings.TrimSpace(retrievalMethod.SearchMethod) == "" {
-			finalCh <- fail(node.Inputs, out, "retrieval_method.search_method is required")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "retrieval_method", "retrieval_method.search_method is required")
 			return
 		}
 
 		scope, err := deepmemory.ConversationScope(node.UserScoped, node.UserID)
 		if err != nil {
-			finalCh <- fail(node.Inputs, out, err.Error())
+			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
 			return
 		}
 		docs, err := memory.SearchContent(
@@ -136,7 +136,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 			"",
 		)
 		if err != nil {
-			finalCh <- fail(node.Inputs, out, err.Error())
+			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
 			return
 		}
 
@@ -171,14 +171,5 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		Events: events,
 		Final:  func() base.FinalResult { return <-finalCh },
 		Cancel: func() {},
-	}
-}
-
-func fail(ins *base.Inputs, out *base.Outputs, msg string) base.FinalResult {
-	return base.FinalResult{
-		Status:  base.RunStatusFailed,
-		Inputs:  ins,
-		Outputs: out,
-		Error:   msg,
 	}
 }

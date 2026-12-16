@@ -60,24 +60,14 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 
 		conversationID := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "conversation_id"))
 		if conversationID == "" {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "conversation_id is required",
-			}
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.conversation_id", "conversation_id is required")
 			return
 		}
 
 		roundsValue, _ := nodeutils.GetInputValue(node.Inputs, "rounds")
 		rounds, ok := parsePositiveInt(roundsValue)
 		if !ok {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "rounds is required and must be greater than 0",
-			}
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.rounds", "rounds is required and must be greater than 0")
 			return
 		}
 		appID := strings.TrimSpace(node.AppID)
@@ -87,23 +77,13 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		userID := strings.TrimSpace(node.UserID)
 
 		if err := ensureConversation(ctx, conversationID, appID, userID); err != nil {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   err.Error(),
-			}
+			finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 			return
 		}
 
 		messages, err := loadLatestMessages(ctx, conversationID, rounds)
 		if err != nil {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   err.Error(),
-			}
+			finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 			return
 		}
 

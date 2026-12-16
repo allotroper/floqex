@@ -2,6 +2,7 @@ package utils
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -96,12 +97,42 @@ func SetStringOutput(out *base.Outputs, name, val string) {
 }
 
 func FailResult(ins *base.Inputs, out *base.Outputs, msg string) base.FinalResult {
+	return FailField(ins, out, "", msg)
+}
+
+func FailField(ins *base.Inputs, out *base.Outputs, field, msg string) base.FinalResult {
 	return base.FinalResult{
-		Status:  base.RunStatusFailed,
-		Inputs:  ins,
-		Outputs: out,
-		Error:   msg,
+		Status:     base.RunStatusFailed,
+		Inputs:     ins,
+		Outputs:    out,
+		Error:      msg,
+		ErrorField: field,
 	}
+}
+
+// 节点内部的校验错误携带字段路径。外部服务返回的错误文本不参与字段推断。
+type fieldError struct {
+	field, message string
+}
+
+func (e *fieldError) Error() string { return e.message }
+
+func FieldError(field, message string) error {
+	return &fieldError{field, message}
+}
+
+func FailFromError(ins *base.Inputs, out *base.Outputs, err error) base.FinalResult {
+	if e, ok := errors.AsType[*fieldError](err); ok {
+		return FailField(ins, out, e.field, err.Error())
+	}
+	return FailResult(ins, out, err.Error())
+}
+
+func ModelError(err error, field, providerID, modelID string) error {
+	if strings.TrimSpace(providerID) == "" || strings.TrimSpace(modelID) == "" {
+		return FieldError(field, err.Error())
+	}
+	return err
 }
 
 func GetInputValue(ins *base.Inputs, name string) (any, bool) {

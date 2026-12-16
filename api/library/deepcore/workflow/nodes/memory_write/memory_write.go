@@ -84,11 +84,11 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 
 		content := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "content"))
 		if content == "" {
-			finalCh <- nodeutils.FailResult(node.Inputs, out, "content is required")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.content", "content is required")
 			return
 		}
 		if !node.EnableShortTerm && !node.EnableLongTerm {
-			finalCh <- nodeutils.FailResult(node.Inputs, out, "at least one of enable_short_term/enable_long_term must be true")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "memory_layers", "at least one of enable_short_term/enable_long_term must be true")
 			return
 		}
 		if node.EnableLongTerm && userID == "" {
@@ -98,7 +98,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 
 		sourceID := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "source_id"))
 		if sourceID == "" {
-			finalCh <- nodeutils.FailResult(node.Inputs, out, "source_id is required")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.source_id", "source_id is required")
 			return
 		}
 
@@ -125,7 +125,8 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 				},
 			)
 			if err != nil {
-				finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
+				err = nodeutils.ModelError(err, "summary_model", summaryModel.ProviderID, summaryModel.ModelID)
+				finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 				return
 			}
 			nodeutils.SetStringOutput(out, "library_id", result.LibraryID)
@@ -143,7 +144,8 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 				},
 			)
 			if err != nil {
-				finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
+				err = nodeutils.ModelError(err, "summary_model", summaryModel.ProviderID, summaryModel.ModelID)
+				finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 				return
 			}
 			if lt.Wrote {

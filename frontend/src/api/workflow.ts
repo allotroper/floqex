@@ -136,10 +136,11 @@ export const workflowApi = {
       `/v1/workspace/${workspaceId}/apps/${appId}/workflows/draws`,
     ),
 
-  saveDraws: (workspaceId: string, appId: string, graph: WorkflowGraph) =>
+  saveDraws: (workspaceId: string, appId: string, graph: WorkflowGraph, skipSuccessToast = false) =>
     api.post<ApiResponse<WorkflowDraws>>(
       `/v1/workspace/${workspaceId}/apps/${appId}/workflows/draws`,
       { graph },
+      { skipSuccessToast },
     ),
 
   getNodeObjects: () =>
@@ -174,6 +175,9 @@ export interface WorkflowRunNode {
   status: 'running' | 'succeeded' | 'failed' | 'canceled'
   elapsed_time?: number
   error?: string
+  error_field?: string
+  /** 流结束时仍未收到该节点的 node_finished。 */
+  incomplete?: boolean
   outputs?: Record<string, unknown>
 }
 
@@ -278,6 +282,7 @@ export async function consumeWorkflowStream(response: Response, handlers: Stream
           status: starting ? 'running' : status,
           elapsed_time: typeof data.elapsed_time === 'number' ? data.elapsed_time : undefined,
           error: typeof data.error === 'string' ? data.error : undefined,
+          error_field: typeof data.error_field === 'string' ? data.error_field : undefined,
           outputs: data.outputs,
         }
         nodes = previous ? nodes.map((n) => n === previous ? node : n) : [...nodes, node]
@@ -292,7 +297,7 @@ export async function consumeWorkflowStream(response: Response, handlers: Stream
     // 断流和损坏的事件都不能把已收到的部分回复当成成功。
   }
   if (nodes.some((n) => n.status === 'running')) {
-    handlers.onNodes(nodes.map((n) => n.status === 'running' ? { ...n, status: result.status } : n))
+    handlers.onNodes(nodes.map((n) => n.status === 'running' ? { ...n, status: result.status, incomplete: true } : n))
   }
   return result
 }

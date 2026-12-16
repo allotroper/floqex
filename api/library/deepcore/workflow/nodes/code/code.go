@@ -102,12 +102,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 			setOrAppendOutput(out, "stderr", stderr)
 		}
 		if err != nil {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   err.Error(),
-			}
+			finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 			return
 		}
 
@@ -183,12 +178,12 @@ func (node *Node) inputsToMap() map[string]any {
 
 func executeCode(ctx context.Context, language, userCode string, args map[string]any, timeoutSeconds int) (any, string, string, error) {
 	if strings.TrimSpace(userCode) == "" {
-		return nil, "", "", errors.New("code is empty")
+		return nil, "", "", nodeutils.FieldError("code", "code is empty")
 	}
 
 	normalized := normalizeLanguage(language)
 	if normalized == "" {
-		return nil, "", "", fmt.Errorf("unsupported language: %s", language)
+		return nil, "", "", nodeutils.FieldError("language", "unsupported language: "+language)
 	}
 
 	payload, err := json.Marshal(args)
@@ -208,7 +203,7 @@ func executeCode(ctx context.Context, language, userCode string, args map[string
 	})
 	if err != nil {
 		if execCtx.Err() == context.DeadlineExceeded {
-			return nil, "", "", fmt.Errorf("code execution timeout after %ds", timeoutSeconds)
+			return nil, "", "", nodeutils.FieldError("timeout_seconds", fmt.Sprintf("code execution timeout after %ds", timeoutSeconds))
 		}
 		return nil, "", "", err
 	}

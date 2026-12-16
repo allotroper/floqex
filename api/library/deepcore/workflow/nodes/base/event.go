@@ -43,5 +43,6 @@ type FinalResult struct {
 	Inputs  *Inputs   `json:"inputs"`
 	Outputs *Outputs  `json:"outputs"`
 
-	Error string `json:"error"`
+	Error      string `json:"error"`
+	ErrorField string `json:"error_field,omitempty"`
 }

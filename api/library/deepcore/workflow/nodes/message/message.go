@@ -65,30 +65,30 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		content := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "content"))
 
 		if conversationID == "" {
-			finalCh <- failed(node.Inputs, out, "conversation_id is required")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.conversation_id", "conversation_id is required")
 			return
 		}
 		if role == "" {
-			finalCh <- failed(node.Inputs, out, "role is required")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.role", "role is required")
 			return
 		}
 		if content == "" {
-			finalCh <- failed(node.Inputs, out, "content is required")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.content", "content is required")
 			return
 		}
 		if !isAllowedRole(role) {
-			finalCh <- failed(node.Inputs, out, "role must be one of user/assistant/system/tool")
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.role", "role must be one of user/assistant/system/tool")
 			return
 		}
 
 		resolvedAppID, err := ensureConversation(ctx, conversationID, appID, userID)
 		if err != nil {
-			finalCh <- failed(node.Inputs, out, err.Error())
+			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
 			return
 		}
 		row, err := createMessage(ctx, conversationID, resolvedAppID, userID, role, content)
 		if err != nil {
-			finalCh <- failed(node.Inputs, out, err.Error())
+			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
 			return
 		}
 
@@ -207,13 +207,4 @@ func setMessageOutput(out *base.Outputs, data map[string]any) {
 		Type:  constant.ParameterTypeObject,
 		Value: &v,
 	})
-}
-
-func failed(inputs *base.Inputs, outputs *base.Outputs, msg string) base.FinalResult {
-	return base.FinalResult{
-		Status:  base.RunStatusFailed,
-		Inputs:  inputs,
-		Outputs: outputs,
-		Error:   msg,
-	}
 }

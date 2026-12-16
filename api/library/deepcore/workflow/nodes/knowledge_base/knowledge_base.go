@@ -118,75 +118,40 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 			databaseID = nodeutils.GetInputString(node.Inputs, "database_id")
 		}
 		if databaseID == "" {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "请在知识库节点选择知识库",
-			}
+			finalCh <- nodeutils.FailField(node.Inputs, out, "database_id", "请在知识库节点选择知识库")
 			return
 		}
 
 		ds, err := dataset.GetDataset(databaseID)
 		if err != nil {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   err.Error(),
-			}
+			finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 			return
 		}
 		if ds.ID == "" || node.WorkspaceID == "" || ds.WorkspaceId != node.WorkspaceID {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "知识库不存在",
-			}
+			finalCh <- nodeutils.FailField(node.Inputs, out, "database_id", "知识库不存在")
 			return
 		}
 
 		query := nodeutils.GetInputString(node.Inputs, "query")
 		if query == "" {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "知识库节点缺少 query 输入",
-			}
+			finalCh <- nodeutils.FailField(node.Inputs, out, "inputs.query", "知识库节点缺少 query 输入")
 			return
 		}
 
 		if ds.RetrievalMethodStruct == nil {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "知识库未配置检索/索引信息",
-			}
+			finalCh <- nodeutils.FailField(node.Inputs, out, "database_id", "知识库未配置检索/索引信息")
 			return
 		}
 
 		retrievalMethod := node.buildRetrievalMethod(ds.RetrievalMethodStruct)
 		if strings.TrimSpace(retrievalMethod.SearchMethod) == "" {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "知识库节点未在工作流中配置检索方式（retrieval_method）",
-			}
+			finalCh <- nodeutils.FailField(node.Inputs, out, "retrieval_method", "知识库节点未在工作流中配置检索方式（retrieval_method）")
 			return
 		}
 
 		docs, err := dataset.SearchSegments(ctx, ds, query, retrievalMethod)
 		if err != nil {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   err.Error(),
-			}
+			finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 			return
 		}
 

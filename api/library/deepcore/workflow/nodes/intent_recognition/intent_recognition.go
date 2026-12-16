@@ -2,7 +2,6 @@ package intent_recognition
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -152,7 +151,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		}
 		answer, err := node.recognize(ctx)
 		if err != nil {
-			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
+			finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 			return
 		}
 		matched := node.normalizeMatchedNodeID(answer)
@@ -172,19 +171,19 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 func (node *Node) recognize(ctx context.Context) (string, error) {
 	query := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "query"))
 	if query == "" {
-		return "", errors.New("missing required parameter: query")
+		return "", nodeutils.FieldError("inputs.query", "missing required parameter: query")
 	}
 	if len(node.IntentMatching) == 0 {
-		return "", errors.New("intent_matching is required and must not be empty")
+		return "", nodeutils.FieldError("intent_matching", "intent_matching is required and must not be empty")
 	}
 	for i, item := range node.IntentMatching {
 		if strings.TrimSpace(item.Intent) == "" || strings.TrimSpace(item.NodeID) == "" {
-			return "", fmt.Errorf("intent_matching[%d] must have both intent and node_id", i)
+			return "", nodeutils.FieldError(fmt.Sprintf("intent_matching.%d", i), fmt.Sprintf("intent_matching[%d] must have both intent and node_id", i))
 		}
 	}
 	req, err := providerSvc.NewChatRequest(ctx, node.WorkspaceID, node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID, node.ModelParams)
 	if err != nil {
-		return "", err
+		return "", nodeutils.ModelError(err, "provider_config", node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID)
 	}
 	req.SystemPrompt = node.buildIntentPrompt()
 	req.UserPrompt = query

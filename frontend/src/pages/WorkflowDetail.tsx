@@ -1,4 +1,6 @@
-import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react'
+import { CircleAlert, LocateFixed, ChevronRight } from 'lucide-react'
+import { getNodeFailures, isFailureCurrent, type NodeFailure } from './workflowFailures'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import {
@@ -686,6 +688,8 @@ function ModelParamsPopoverTrigger({
 
 function NodeEditorPanel({
   node,
+  failure,
+  locating,
   nodeObjects,
   providers,
   workspaceId,
@@ -695,6 +699,8 @@ function NodeEditorPanel({
   onClose,
 }: {
   node: WorkflowNode
+  failure?: NodeFailure
+  locating: boolean
   nodeObjects: WorkflowNode[]
   providers: Provider[]
   workspaceId: string
@@ -704,6 +710,18 @@ function NodeEditorPanel({
   onClose: () => void
 }) {
   const slug = node.slug
+  const invalidFieldRef = useRef<HTMLDivElement>(null)
+  const fieldProps = (field: string) => failure?.field === field
+    ? { ref: invalidFieldRef, 'data-wf-invalid': true }
+    : {}
+
+  useLayoutEffect(() => {
+    const target = invalidFieldRef.current
+    if (target) {
+      const height = target.closest('.wf-editor-scroll')?.clientHeight ?? 0
+      target.scrollIntoView({ block: target.offsetHeight > height ? 'start' : 'center' })
+    }
+  }, [failure, locating])
 
   const template = nodeObjects.find((t) => t.slug === slug)
   const nodeTypeLabel = workflowNodeTypeLabel(slug, template?.name)
@@ -966,15 +984,24 @@ function NodeEditorPanel({
   return (
     <aside className="wf-editor-panel">
       <div className="wf-editor-header">
-        <span className="wf-editor-title">编辑节点</span>
+        <span className="wf-editor-title">{failure ? `编辑节点 · ${node.name || nodeTypeLabel}` : '编辑节点'}</span>
         <button type="button" className="wf-editor-close" onClick={onClose}>
           ×
         </button>
       </div>
       <div className="wf-editor-pinned">
         <div className="wf-editor-section wf-editor-node-type">
-          <div className="wf-editor-section-title">节点类型</div>
-          <div className="wf-editor-node-type-value">{nodeTypeLabel}</div>
+          {failure ? (
+            <div className="wf-editor-error" role="status">
+              <CircleAlert size={15} aria-hidden />
+              <span>{failure.message}</span>
+            </div>
+          ) : (
+            <>
+              <div className="wf-editor-section-title">节点类型</div>
+              <div className="wf-editor-node-type-value">{nodeTypeLabel}</div>
+            </>
+          )}
         </div>
       </div>
       <div className="wf-editor-scroll">
@@ -995,7 +1022,7 @@ function NodeEditorPanel({
         </div>
 
         {(slug === 'llm' || slug === 'intent_recognition') && (
-          <div className="wf-editor-section">
+          <div className="wf-editor-section" {...fieldProps('provider_config')}>
             <div className="wf-editor-section-title">模型配置</div>
             <WorkspaceGroupedModelSelect
               workspaceId={workspaceId}
@@ -1036,7 +1063,7 @@ function NodeEditorPanel({
                 onChange={(val) => setField('system_prompt', val)}
               />
             </div>
-            <div className="form-group">
+            <div className="form-group" {...fieldProps('user_prompt')}>
               <label>用户提示词</label>
               <VarRefInput
                 multiline
@@ -1068,7 +1095,7 @@ function NodeEditorPanel({
         {slug === 'code' && (
           <div className="wf-editor-section">
             <div className="wf-editor-section-title">代码配置</div>
-            <div className="form-group">
+            <div className="form-group" {...fieldProps('language')}>
               <label>编程语言</label>
               <select
                 value={currentLang}
@@ -1081,7 +1108,7 @@ function NodeEditorPanel({
                 ))}
               </select>
             </div>
-            <div className="form-group">
+            <div className="form-group" {...fieldProps('code')}>
               <div className="wf-code-label-row">
                 <label>代码</label>
                 <button
@@ -1103,7 +1130,7 @@ function NodeEditorPanel({
                 onChange={(val) => setField('code', val)}
               />
             </div>
-            <div className="form-group">
+            <div className="form-group" {...fieldProps('timeout_seconds')}>
               <label>超时 (秒)</label>
               <input
                 type="number"
@@ -1123,7 +1150,7 @@ function NodeEditorPanel({
             <div className="form-group">
               <label>知识库</label>
               <div className="wf-model-select-with-trailing">
-                <div className="wf-model-select-with-trailing__select">
+                <div className="wf-model-select-with-trailing__select" {...fieldProps('database_id')}>
                   <Select
                     value={((node as Record<string, unknown>).database_id as string) ?? ''}
                     placeholder="请选择知识库"
@@ -1163,7 +1190,7 @@ function NodeEditorPanel({
                     }}
                   />
                 </div>
-                <div className="wf-model-select-with-trailing__trailing">
+                <div className="wf-model-select-with-trailing__trailing" {...fieldProps('retrieval_method')}>
                   <KnowledgeBaseRetrievalSettings
                     workspaceId={workspaceId}
                     databaseId={((node as Record<string, unknown>).database_id as string) ?? ''}
@@ -1186,7 +1213,7 @@ function NodeEditorPanel({
         {slug === 'memory_write' && (
           <div className="wf-editor-section">
             <div className="wf-editor-section-title">记忆写入配置</div>
-            <div className="form-group">
+            <div className="form-group" {...fieldProps('summary_model')}>
               <WorkspaceGroupedModelSelect
                 workspaceId={workspaceId}
                 providers={providers}
@@ -1210,7 +1237,7 @@ function NodeEditorPanel({
                 }
               />
             </div>
-            <div className="form-group">
+            <div className="form-group" {...fieldProps('memory_layers')}>
               <label>系统开关</label>
               <div className="wf-memory-layer-grid" role="group" aria-label="记忆层级开关">
                 {(
@@ -1263,7 +1290,7 @@ function NodeEditorPanel({
         )}
 
         {isMemoryReadNode && (
-          <div className="wf-editor-section">
+          <div className="wf-editor-section" {...fieldProps('retrieval_method')}>
             <div className="wf-editor-section-title">检索设置</div>
             <div className="form-group">
               <KnowledgeBaseRetrievalSettings
@@ -1300,7 +1327,7 @@ function NodeEditorPanel({
             const isBuiltIn = builtInInputNames.has(inp.name)
             const isStart = slug === 'start'
             return (
-              <div key={i} className="wf-editor-param-card">
+              <div key={i} className="wf-editor-param-card" {...fieldProps(`inputs.${inp.name}`)}>
                 <div className="wf-editor-param-row">
                   <input
                     type="text"
@@ -1367,7 +1394,7 @@ function NodeEditorPanel({
 
         {/* 意图识别：意图匹配列表（占据原「输出参数」区域） */}
         {isIntentRecognitionNode && (
-          <div className="wf-editor-section">
+          <div className="wf-editor-section" {...fieldProps('intent_matching')}>
             <div className="wf-editor-list-header">
               <div className="wf-editor-section-title">意图匹配列表</div>
               <button
@@ -1384,7 +1411,7 @@ function NodeEditorPanel({
               <p className="text-muted wf-editor-empty">暂无匹配项，点击 + 添加</p>
             )}
             {intentMatching.map((item, i) => (
-              <div key={i} className="wf-editor-param-row">
+              <div key={i} className="wf-editor-param-row" {...fieldProps(`intent_matching.${i}`)}>
                 <input
                   type="text"
                   placeholder="意图"
@@ -1508,10 +1535,14 @@ function parseStreamContent(text: string): { thinking: string | null; content: s
 }
 
 export default function WorkflowDetail() {
+  const { workspaceId, appId } = useParams()
+  return <WorkflowEditor key={`${workspaceId}/${appId}`} workspaceId={workspaceId} appId={appId} />
+}
+
+function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: string }) {
   const APP_NAME_MAX_LEN = 30
   const APP_DESC_MAX_LEN = 200
 
-  const { workspaceId, appId } = useParams()
   const navigate = useNavigate()
   const { currentId } = useWorkspace()
 
@@ -1538,6 +1569,9 @@ export default function WorkflowDetail() {
   const [stopping, setStopping] = useState(false)
   const [currentRunId, setCurrentRunId] = useState('')
   const [runNodeEvents, setRunNodeEvents] = useState<WorkflowRunNode[]>([])
+  const [runFailures, setRunFailures] = useState(new Map<string, NodeFailure>())
+  const [reveal, setReveal] = useState<{ id: string; explicit: boolean } | null>(null)
+  const startInputRefs = useRef(new Map<string, HTMLInputElement>())
   const [runStreamText, setRunStreamText] = useState('')
   const [runFinished, setRunFinished] = useState(false)
   const [runErrors, setRunErrors] = useState<string[]>([])
@@ -1716,9 +1750,56 @@ export default function WorkflowDetail() {
   useEffect(() => {
     const el = logsBodyRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [runNodeEvents, runStreamText, runErrors, runFinished])
+  }, [runNodeEvents, runStreamText, runErrors, runFinished, runFailures, showRunPanel])
 
   const selectedNode = graph?.nodes.find((n) => n.id === selectedNodeId) ?? null
+
+  const activeFailures = new Map<string, NodeFailure>()
+  const startFailures = new Map<string, NodeFailure>()
+  for (const node of graph?.nodes ?? []) {
+    const failure = runFailures.get(node.id)
+    if (!failure || !isFailureCurrent(failure, node, startInputs)) continue
+    activeFailures.set(node.id, failure)
+    if (failure.startInput) startFailures.set(failure.startInput, failure)
+  }
+
+  function locateFailure(id: string) {
+    const input = activeFailures.get(id)?.startInput
+    setShowNodeDock(false)
+    setRunPanelFullscreen(false)
+    if (input) setShowRunPanel(true)
+    setSelectedNodeId(input && window.matchMedia('(max-width: 820px)').matches ? null : id)
+    setReveal({ id, explicit: true })
+  }
+
+  // 等运行面板和编辑器完成布局后，再按画布实际可见区域定位。
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current
+    if (!reveal || !canvas || runPanelFullscreen) return
+    setReveal(null)
+    const { id, explicit } = reveal
+    const pos = graph?.nodes.find((node) => node.id === id)?.position
+    if (!pos) return
+    const width = canvas.clientWidth
+    const height = canvas.clientHeight
+    const nodeHeight = nodeHeightsRef.current[id] ?? NODE_H
+    const input = runFailures.get(id)?.startInput
+    const source = input && graph?.nodes.find((node) => node.slug === 'start')
+    let left = pos.x
+    let right = pos.x + NODE_W
+    if (source && source.position && Math.abs(source.position.x - pos.x) + NODE_W <= width - 32) {
+      left = Math.min(left, source.position.x)
+      right = Math.max(right, source.position.x + NODE_W)
+    }
+    const y = pos.y + pan.y
+    if (explicit || left + pan.x < 12 || right + pan.x > width - 12 || y < 12 || y + nodeHeight > height - 12) {
+      setPan({
+        x: Math.round((width - left - right) / 2),
+        y: Math.round((height - nodeHeight) / 2 - pos.y),
+      })
+    }
+    if (explicit && input) startInputRefs.current.get(input)?.focus()
+  }, [reveal, graph, pan, runFailures, runPanelFullscreen, activeNav])
 
   const updateSelectedNode = useCallback(
     (patch: Partial<WorkflowNode>) => {
@@ -1947,11 +2028,11 @@ export default function WorkflowDetail() {
 
   /* ---------- 保存工作流 ---------- */
 
-  const handleSave = async (): Promise<boolean> => {
+  const handleSave = async (beforeRun = false): Promise<boolean> => {
     if (!workspaceId || !appId || !graph || saving) return false
     setSaving(true)
     try {
-      await workflowApi.saveDraws(workspaceId, appId, graph)
+      await workflowApi.saveDraws(workspaceId, appId, graph, beforeRun)
       return true
     } catch (err) {
       setRunErrors((prev) => [...prev, `[保存失败] ${getApiErrorMessage(err, '保存失败')}`])
@@ -1965,9 +2046,11 @@ export default function WorkflowDetail() {
   /* ---------- 运行工作流 ---------- */
 
   const handleRun = async () => {
-    if (!workspaceId || !appId || running) return
-    const saved = await handleSave()
+    if (!workspaceId || !appId || !graph || running) return
+    const saved = await handleSave(true)
     if (!saved) return
+    setRunFailures(new Map())
+    setReveal(null)
     setRunning(true)
     setStopping(false)
     setCurrentRunId('')
@@ -1981,9 +2064,13 @@ export default function WorkflowDetail() {
     setShowRunPanel(true)
     try {
       const response = await workflowApi.runWorkflow(workspaceId, appId, startInputs)
+      let events: WorkflowRunNode[] = []
       const result = await consumeWorkflowStream(response, {
         onStart: setCurrentRunId,
-        onNodes: setRunNodeEvents,
+        onNodes: (nodes) => {
+          events = nodes
+          setRunNodeEvents(nodes)
+        },
         onMessage: (chunk) => setRunStreamText((prev) => prev + chunk),
         onConversation: (cid) => {
           setStartInputs((prev) => ({ ...prev, conversation_id: cid }))
@@ -1998,10 +2085,22 @@ export default function WorkflowDetail() {
       })
       if (result.status === 'succeeded') {
         setRunFinished(true)
-      } else {
-        const message = result.detail ? `${result.message}（${result.detail}）` : result.message
-        setRunErrors((prev) => [...prev, message])
+        return
       }
+      if (result.status === 'failed') {
+        const failures = getNodeFailures(events, graph, startInputs)
+        const first = failures.values().next().value
+        if (first) {
+          setRunFailures(failures)
+          setReveal({ id: first.node.id, explicit: false })
+          // 节点错误已在日志卡片显示，保留独立的工作流级错误。
+          const repeated = events.some(({ node_id, error }) => failures.has(node_id) && error &&
+            (result.detail === error || result.detail === `node ${node_id} failed: ${error}`))
+          if (repeated) return
+        }
+      }
+      const message = result.detail ? `${result.message}（${result.detail}）` : result.message
+      setRunErrors((prev) => [...prev, message])
     } catch {
       setRunErrors((prev) => [...prev, '无法连接工作流服务，请重试'])
     } finally {
@@ -2243,7 +2342,7 @@ export default function WorkflowDetail() {
               <button
                 type="button"
                 className="btn btn-secondary btn-sm wf-toolbar-save"
-                onClick={handleSave}
+                onClick={() => void handleSave()}
                 disabled={saving || running}
               >
                 {saving ? (
@@ -2432,6 +2531,7 @@ export default function WorkflowDetail() {
 
             {nodes.map((node) => {
               const pos = nodePositionMap[node.id]
+              const failure = activeFailures.get(node.id)
               const isSelected = selectedNodeId === node.id
               const iconSrc = workflowNodeIconSrc(node)
               const cardPortList =
@@ -2445,7 +2545,7 @@ export default function WorkflowDetail() {
                   key={node.id}
                   ref={getNodeRef(node.id)}
                   data-node-id={node.id}
-                  className={`wf-node ${isSelected ? 'wf-node--selected' : ''} wf-node--${node.slug}`}
+                  className={`wf-node wf-node--${node.slug}${isSelected ? ' wf-node--selected' : ''}${failure ? ' wf-node--failed' : ''}`}
                   style={{ left: pos.x, top: pos.y, width: NODE_W, minHeight: NODE_H }}
                   onContextMenu={(ev) => handleNodeContextMenu(ev, node.id)}
                 >
@@ -2477,14 +2577,40 @@ export default function WorkflowDetail() {
                       </button>
                     )}
                   </div>
-                  {node.description && <div className="wf-node-desc">{node.description}</div>}
+                  {failure ? (
+                    <button
+                      type="button"
+                      className="wf-node-failure"
+                      title={failure.message}
+                      aria-label={`定位${node.name}的错误，${failure.message}`}
+                      onMouseDown={(event) => event.stopPropagation()}
+                      onClick={() => locateFailure(node.id)}
+                    >
+                      <CircleAlert size={14} aria-hidden />
+                      <span>{failure.startInput ? failure.message.replace('，', '\n') : failure.message}</span>
+                      <ChevronRight size={14} aria-hidden />
+                    </button>
+                  ) : node.description && <div className="wf-node-desc">{node.description}</div>}
                   {cardPortList.length > 0 && (
                     <div className="wf-node-ports">
-                      {cardPortList.map((o) => (
-                        <span key={o.name} className="wf-node-port">
-                          {o.name}: {o.type}
-                        </span>
-                      ))}
+                      {cardPortList.map((o) => {
+                        const source = node.slug === 'start' && startFailures.get(o.name)
+                        return source ? (
+                          <button
+                            type="button"
+                            key={o.name}
+                            className="wf-node-port wf-node-port--invalid"
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onClick={() => locateFailure(source.node.id)}
+                          >
+                            {o.name} 为空
+                          </button>
+                        ) : (
+                          <span key={o.name} className="wf-node-port">
+                            {o.name}: {o.type}
+                          </span>
+                        )
+                      })}
                     </div>
                   )}
                   <div className="wf-port wf-port-out" data-port-out={node.id}>
@@ -2544,6 +2670,8 @@ export default function WorkflowDetail() {
         {selectedNode && (
           <NodeEditorPanel
             node={selectedNode}
+            failure={activeFailures.get(selectedNode.id)}
+            locating={reveal?.id === selectedNode.id}
             nodeObjects={nodeObjects}
             providers={providers}
             workspaceId={workspaceId ?? ''}
@@ -2614,19 +2742,34 @@ export default function WorkflowDetail() {
                       </button>
                     )}
                   </div>
-                  {startPanelOutputs.map((o) => (
-                    <div key={o.name} className="form-group">
-                      <label>
-                        {o.name} <span className="text-muted">({o.type})</span>
-                      </label>
-                      <input
-                        type="text"
-                        value={startInputs[o.name] ?? ''}
-                        onChange={(e) => setStartInputs((prev) => ({ ...prev, [o.name]: e.target.value }))}
-                        placeholder={`输入 ${o.name}`}
-                      />
-                    </div>
-                  ))}
+                  {startPanelOutputs.map((o, i) => {
+                    const failure = startFailures.get(o.name)
+                    return (
+                      <div key={o.name} className="form-group">
+                        <label htmlFor={`wf-start-${i}`}>
+                          {o.name} <span className="text-muted">({o.type})</span>
+                        </label>
+                        <input
+                          id={`wf-start-${i}`}
+                          ref={(el) => {
+                            if (el) startInputRefs.current.set(o.name, el)
+                            else startInputRefs.current.delete(o.name)
+                          }}
+                          type="text"
+                          aria-invalid={Boolean(failure)}
+                          aria-describedby={failure ? `wf-input-error-${i}` : undefined}
+                          value={startInputs[o.name] ?? ''}
+                          onChange={(e) => setStartInputs((prev) => ({ ...prev, [o.name]: e.target.value }))}
+                          placeholder={`输入 ${o.name}`}
+                        />
+                        {failure && (
+                          <div id={`wf-input-error-${i}`} className="wf-run-input-error">
+                            请填写 {o.name}，供「{failure.node.name}」使用
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
                 </div>
               )}
               <div className="wf-run-logs">
@@ -2636,8 +2779,9 @@ export default function WorkflowDetail() {
                   <p className="text-muted">点击"运行"按钮开始执行工作流</p>
                 ) : (
                   <>
-                    {runNodeEvents.map((nd) => (
-                      <div key={nd.node_id} className={`wf-run-node-card wf-run-node-card--${nd.status}`}>
+                    {runNodeEvents.map((nd) => {
+                      const failure = runFailures.get(nd.node_id)
+                      return <div key={nd.node_id} className={`wf-run-node-card wf-run-node-card--${nd.status}`}>
                         <div
                           className="wf-run-node-header"
                           onClick={() => setExpandedNodes((prev) => {
@@ -2678,9 +2822,19 @@ export default function WorkflowDetail() {
                             </svg>
                           </span>
                         </div>
+                        {failure && (
+                          <div className="wf-run-failure" role="alert">
+                            <span>{failure.message}</span>
+                            {nodes.some((n) => n.id === nd.node_id) && (
+                              <button type="button" onClick={() => locateFailure(nd.node_id)}>
+                                <LocateFixed size={14} aria-hidden />定位节点
+                              </button>
+                            )}
+                          </div>
+                        )}
                         {expandedNodes.has(nd.node_id) && nd.status !== 'running' && (
                           <div className="wf-run-node-body">
-                            {nd.error && !runErrors.some((msg) => msg.includes(nd.error!)) && <div className="wf-run-node-error">{nd.error}</div>}
+                            {nd.error && nd.error !== failure?.message && <div className="wf-run-node-error">{nd.error}</div>}
                             {nd.outputs && Object.keys(nd.outputs).length > 0 && (
                               <pre className="wf-run-node-outputs">
                                 {JSON.stringify(nd.outputs, (_k, v) =>
@@ -2690,7 +2844,7 @@ export default function WorkflowDetail() {
                           </div>
                         )}
                       </div>
-                    ))}
+                    })}
                     {(streamParsed.thinking || streamParsed.content) && (
                       <div className="wf-run-stream">
                         <div className="wf-run-stream-label">模型输出</div>

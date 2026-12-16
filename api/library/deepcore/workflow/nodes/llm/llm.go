@@ -93,7 +93,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		}
 		answer, err := node.generate(ctx, events)
 		if err != nil {
-			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
+			finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 			return
 		}
 		nodeutils.SetStringOutput(out, "answer", answer)
@@ -115,7 +115,7 @@ func (node *Node) generate(ctx context.Context, events chan<- base.Event) (strin
 		userPrompt = input
 	}
 	if userPrompt == "" {
-		return "", errors.New("missing user prompt")
+		return "", nodeutils.FieldError("user_prompt", "missing user prompt")
 	}
 
 	params := node.ModelParams
@@ -126,7 +126,7 @@ func (node *Node) generate(ctx context.Context, events chan<- base.Event) (strin
 	}
 	req, err := providerSvc.NewChatRequest(ctx, node.WorkspaceID, node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID, params)
 	if err != nil {
-		return "", err
+		return "", nodeutils.ModelError(err, "provider_config", node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID)
 	}
 	req.SystemPrompt = node.SystemPrompt
 	req.UserPrompt = userPrompt

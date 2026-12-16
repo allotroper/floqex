@@ -53,7 +53,10 @@ func Handler(host string, port int, vhost string, username string, password stri
 
 		for message := range queue {
 			var command Command
-			_ = json.Unmarshal(message, &command)
+			if err := json.Unmarshal(message, &command); err != nil {
+				logger.ErrorString("Jobs", "Decode", "Invalid job envelope")
+				continue
+			}
 
 			wg.Add(1)
 			bufferPool <- struct{}{}
@@ -82,13 +85,15 @@ func Reflection(method string, command string, requestPool *chan struct{}) {
 		"DeleteDocumentIndicesJob":  reflect.TypeOf(&delete_document_index.DeleteDocumentIndicesJob{}),
 	}
 
-	logger.InfoString("Jobs", "Reflection", fmt.Sprintf("Body: %s", command))
 	if jobType, ok := jobMap[method]; !ok {
-		logger.ErrorString("Jobs", "Reflection", fmt.Sprintf("Job not found: %s", method))
+		logger.ErrorString("Jobs", "Reflection", "Unknown job")
 		return
 	} else {
 		job := reflect.New(jobType).Elem()
-		_ = json.Unmarshal([]byte(command), job.Addr().Interface())
+		if err := json.Unmarshal([]byte(command), job.Addr().Interface()); err != nil || job.IsNil() {
+			logger.ErrorString("Jobs", "Invalid payload", method)
+			return
+		}
 
 		methodValue := job.MethodByName("Handle")
 		if methodValue.IsValid() {

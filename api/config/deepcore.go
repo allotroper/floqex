@@ -5,6 +5,7 @@ import "github.com/allotroper/floqex/api/library/config"
 func init() {
 	config.Add("deepcore", func() map[string]interface{} {
 		return map[string]interface{}{
+			"docling_url": config.Env("DOCLING_URL", "http://docling:5001"),
 			"disk_driver": config.Env("DEEPCORE_DISK_DRIVER", "minio"),
 
 			"indexing": map[string]interface{}{

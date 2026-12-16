@@ -10,7 +10,7 @@ import (
 )
 
 type IndexPreviewRequest struct {
-	WorkspaceId    string          `valid:"workspace_id" uri:"workspace_id"`
+	WorkspaceId    string          `valid:"workspace_id" uri:"workspace_id" json:"-"`
 	StorageType    string          `json:"storage_type" valid:"storage_type"`
 	StorageId      string          `json:"storage_id" valid:"storage_id"`
 	IndexingMethod string          `json:"indexing_method" valid:"indexing_method"`

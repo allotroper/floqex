@@ -4,6 +4,7 @@ import { showToast } from '@/utils/toast'
 declare module 'axios' {
   interface AxiosRequestConfig {
     skipSuccessToast?: boolean
+    skipErrorToast?: boolean
   }
 }
 
@@ -53,10 +54,10 @@ api.interceptors.response.use(
     const data = res?.data
     const message = typeof data?.message === 'string' ? data.message.trim() : ''
     if (data && data.status != null && Number(data.status) !== 0) {
-      showToast(message || '请求异常', 'error')
+      if (!res.config.skipErrorToast) showToast(message || '请求异常', 'error')
       const err = Object.assign(new Error(message || '请求异常'), {
         response: { data },
-        __toastShown: true,
+        __toastShown: !res.config.skipErrorToast,
       })
       return Promise.reject(err)
     }
@@ -73,7 +74,7 @@ api.interceptors.response.use(
       window.location.reload()
     }
     const msg = err.response?.data?.message
-    if (window.location.pathname !== '/login' && !err.__toastShown && typeof msg === 'string' && msg.trim()) {
+    if (window.location.pathname !== '/login' && !err.config?.skipErrorToast && !err.__toastShown && typeof msg === 'string' && msg.trim()) {
       showToast(msg.trim(), 'error')
     }
     return Promise.reject(err)

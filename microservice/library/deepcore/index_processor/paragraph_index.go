@@ -2,9 +2,6 @@ package index_processor
 
 import (
 	"errors"
-	"github.com/google/uuid"
-	"google.golang.org/grpc"
-	"strings"
 	"github.com/allotroper/floqex/microservice/library/deepcore/cleaner"
 	"github.com/allotroper/floqex/microservice/library/deepcore/document"
 	"github.com/allotroper/floqex/microservice/library/deepcore/extractor"
@@ -14,6 +11,9 @@ import (
 	"github.com/allotroper/floqex/microservice/library/deepcore/store"
 	"github.com/allotroper/floqex/microservice/library/deepcore/vector"
 	"github.com/allotroper/floqex/microservice/library/hash"
+	"github.com/google/uuid"
+	"google.golang.org/grpc"
+	"strings"
 )
 
 const IndexTypeParagraph = "text"
@@ -65,13 +65,17 @@ func (pi *ParagraphIndex) Transform(documents []document.Document, args ...inter
 		return nil, errors.New("segmentation is nil")
 	}
 
-	splitter, _ := getSplitter(
+	splitter, err := getSplitter(
 		processingRule.Mode,
 		rules.Segmentation.Separator,
 		rules.Segmentation.MaxTokens,
 		rules.Segmentation.ChunkOverlap,
 		args[1].(*model.Entity),
 	)
+
+	if err != nil {
+		return nil, err
+	}
 
 	allDocs := []document.Document{}
 	for _, doc := range documents {

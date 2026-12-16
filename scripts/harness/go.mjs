@@ -1,8 +1,8 @@
-export function validateApiPolicy(policy) {
+export function validateGoPolicy(module, policy) {
   const tests = policy?.requiredTests
   if (!Array.isArray(tests) || !tests.length ||
-      ![...tests, policy.redisTest].every(id => typeof id === 'string' && id.trim())) {
-    throw new Error('缺少 API 必测用例配置')
+      !(module === 'api' ? [...tests, policy.redisTest] : tests).every(id => typeof id === 'string' && id.trim())) {
+    throw new Error(`缺少 ${module} 必测用例配置`)
   }
 }
 
@@ -23,7 +23,8 @@ export function summarizeGo(events, modulePath, policy, redisEnabled) {
 
   if (policy) {
     const { requiredTests, redisTest } = policy
-    const missing = [...requiredTests, redisTest].filter(id => {
+    const required = redisTest ? [...requiredTests, redisTest] : requiredTests
+    const missing = required.filter(id => {
       if (id === redisTest && !redisEnabled && skipped.has(id)) return false
       return !passed.has(id) || [...skipped].some(name => name.startsWith(id + '/'))
     })

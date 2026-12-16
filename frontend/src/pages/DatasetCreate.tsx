@@ -1,13 +1,15 @@
 import { useState, useRef, useEffect } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { CloudUpload, FileText } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
-import { api, getApiErrorMessage, type ApiResponse } from '@/api/client'
+import { getApiErrorMessage } from '@/api/client'
+import type { UploadStorage } from '@/api/datasetUpload'
+import DatasetFileUpload from '@/components/DatasetFileUpload'
 import { workspaceApi, type Provider } from '@/api/workspace'
 import GroupedSelect, { type GroupedSelectGroup } from '@/components/GroupedSelect'
 import KnowledgeBaseRetrievalForm from '@/components/KnowledgeBaseRetrievalForm'
 import {
   datasetApi,
+  segmentationError,
   retrievalSearchMethodLabel,
   type ProcessRulePayload,
   type RetrievalMethodPayload,
@@ -15,27 +17,6 @@ import {
 } from '@/api/dataset'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
 import { ProviderUpsertModal } from '@/plugins/provider-form'
-
-const CHUNK_SIZE = 5 * 1024 * 1024
-
-interface UploadStorage {
-  id: string
-  key: string
-  upload_id: string
-  name: string
-  file_size: number
-  extension: string
-  mime_type: string
-  path: string
-  created_at: string
-  updated_at: string
-}
-
-interface UploadChunkResponse {
-  key: string
-  upload_id: string
-  storage?: UploadStorage
-}
 
 const DEFAULT_PROCESS_RULE: ProcessRulePayload = {
   rules: {
@@ -67,25 +48,23 @@ const DEFAULT_RETRIEVAL_METHOD: RetrievalMethodPayload = {
   },
 }
 
-function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '-'
-  if (bytes < 1024) return `${bytes} bytes`
-  const kb = bytes / 1024
-  if (kb < 1024) return `${kb.toFixed(1)} KB`
-  const mb = kb / 1024
-  return `${mb.toFixed(2)} MB`
+export default function DatasetCreate() {
+  const { currentId } = useWorkspace()
+  if (!currentId) {
+    return (
+      <div className="page">
+        <h1>创建知识库</h1>
+        <p className="text-muted">请先从左上角选择工作空间</p>
+      </div>
+    )
+  }
+  return <DatasetCreateForm key={currentId} currentId={currentId} />
 }
 
-export default function DatasetCreate() {
+function DatasetCreateForm({ currentId }: { currentId: string }) {
   const navigate = useNavigate()
-  const { currentId } = useWorkspace()
   const [step, setStep] = useState<1 | 2 | 3>(1)
-  const [file, setFile] = useState<File | null>(null)
-  const [uploading, setUploading] = useState(false)
-  const [progress, setProgress] = useState(0)
   const [error, setError] = useState('')
-  const [success, setSuccess] = useState('')
-  const [isDragOver, setIsDragOver] = useState(false)
   const [storage, setStorage] = useState<UploadStorage | null>(null)
 
   // Step 2 表单状态（与 process_rule / retrieval 一致）
@@ -99,6 +78,10 @@ export default function DatasetCreate() {
   const [rerankerGroups, setRerankerGroups] = useState<GroupedSelectGroup[]>([])
   const [previewChunks, setPreviewChunks] = useState<IndexPreviewDoc[]>([])
   const [previewTotal, setPreviewTotal] = useState(0)
+  const previewPanel = useRef<HTMLDivElement>(null)
+  const saveRequest = useRef<AbortController | null>(null)
+  const previewRequest = useRef<AbortController | null>(null)
+  const [previewError, setPreviewError] = useState('')
   const [previewLoading, setPreviewLoading] = useState(false)
   const [saveLoading, setSaveLoading] = useState(false)
   const leftFormRef = useRef<HTMLDivElement>(null)
@@ -117,12 +100,6 @@ export default function DatasetCreate() {
     id: string
     name: string
     indexing_method: string
-    [key: string]: unknown
-  } | null>(null)
-  const [_createdDocument, setCreatedDocument] = useState<{
-    id: string
-    name: string
-    index_status: string
     [key: string]: unknown
   } | null>(null)
   const [submittedProcessRule, setSubmittedProcessRule] = useState<ProcessRulePayload | null>(null)
@@ -280,148 +257,66 @@ export default function DatasetCreate() {
     }))
   }, [embeddingModel, embeddingModelMeta])
 
-  if (!currentId) {
-    return (
-      <div className="page">
-        <h1>创建知识库</h1>
-        <p className="text-muted">请先从左上角选择工作空间</p>
-      </div>
-    )
-  }
-
-  const setSelectedFile = (f: File | null) => {
-    if (f && !/\.(txt|docx?)$/i.test(f.name)) {
-      setError('仅支持上传 TXT 和 Word（.doc/.docx）文件')
-      setFile(null)
-      setStorage(null)
-      setSuccess('')
-      setProgress(0)
-      return
-    }
-    setFile(f)
-    setStorage(null)
-    setError('')
-    setSuccess('')
-    setProgress(0)
-    if (f) {
-      void handleUpload(f)
-    }
-  }
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0] ?? null
-    e.target.value = ''
-    setSelectedFile(f)
-  }
-
-  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    e.stopPropagation()
-    setIsDragOver(false)
-    if (uploading) return
-    const f = e.dataTransfer.files?.[0]
-    if (f) {
-      setSelectedFile(f)
-    }
-  }
-
-  const handleUpload = async (targetFile: File | null = file) => {
-    if (!targetFile || !currentId) return
-    setError('')
-    setSuccess('')
-    setUploading(true)
-    setProgress(0)
-
-    try {
-      const total = Math.max(1, Math.ceil(targetFile.size / CHUNK_SIZE))
-      let uploadId: string | undefined
-      let key: string | undefined
-      let lastStorage: UploadStorage | null = null
-
-      for (let i = 0; i < total; i += 1) {
-        const start = i * CHUNK_SIZE
-        const end = Math.min(targetFile.size, start + CHUNK_SIZE)
-        const chunk = targetFile.slice(start, end)
-
-        const formData = new FormData()
-        formData.append('chunk', chunk, targetFile.name)
-        formData.append('index', String(i + 1))
-        formData.append('total', String(total))
-        formData.append('type', 'datasets')
-        formData.append('name', targetFile.name)
-        if (key) formData.append('key', key)
-        if (uploadId) formData.append('upload_id', uploadId)
-
-        const res = await api.post<ApiResponse<UploadChunkResponse>>(
-          `/v1/workspace/${currentId}/storage/upload-chunk`,
-          formData,
-          {
-            headers: { 'Content-Type': 'multipart/form-data' },
-          },
-        )
-
-        const payload = res.data.data
-        if (payload?.upload_id) uploadId = payload.upload_id
-        if (payload?.key) key = payload.key
-        if (payload?.storage) lastStorage = payload.storage
-
-        setProgress(Math.round(((i + 1) / total) * 100))
-      }
-
-      if (lastStorage) {
-        setStorage(lastStorage)
-        setSuccess('文件上传成功，已生成上传记录，后续可用于创建知识库。')
-      } else {
-        setSuccess('文件上传成功。')
-      }
-    } catch (err) {
-      setError(getApiErrorMessage(err, '上传失败'))
-    } finally {
-      setUploading(false)
-    }
-  }
-
-  const goNext = () => {
-    setError('')
+  // 返回上传页、调整规则或离开页面时取消旧预览，避免迟到的 OCR 结果覆盖新文件。
+  useEffect(() => {
     setPreviewChunks([])
     setPreviewTotal(0)
-    setStep(2)
-  }
+    setPreviewError('')
+    setPreviewLoading(false)
+    return () => previewRequest.current?.abort()
+  }, [step, processRule])
 
-  const goPrev = () => {
-    setError('')
-    setStep(1)
-  }
+  useEffect(() => () => saveRequest.current?.abort(), [])
+
+  useEffect(() => {
+    if (previewChunks.length && window.matchMedia('(max-width: 900px)').matches) {
+      previewPanel.current?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [previewChunks])
+
+  const { max_tokens: maxTokens, chunk_overlap: chunkOverlap } = processRule.rules.segmentation
+  const ruleError = segmentationError(processRule.rules.segmentation)
 
   const handlePreviewChunks = async () => {
-    if (!currentId || !storage) return
+    if (!storage || ruleError || previewLoading || saveLoading) return
+    const controller = new AbortController()
+    previewRequest.current = controller
     setError('')
+    setPreviewError('')
+    setPreviewChunks([])
+    setPreviewTotal(0)
     setPreviewLoading(true)
     try {
-      const res = await datasetApi.indexPreview(currentId, {
+      const { data } = await datasetApi.indexPreview(currentId, {
         storage_type: 'upload_storage',
         storage_id: storage.id,
         indexing_method: 'expensive',
         process_rule: processRule,
-      })
-      const data = res.data.data
-      setPreviewChunks(data?.preview ?? [])
-      setPreviewTotal(data?.total ?? 0)
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      if (data.status !== 0 || !data.data?.preview?.length || !data.data.total) {
+        setPreviewError('没有解析出可检索的文字，请检查文件内容或更换文件。')
+        return
+      }
+      setPreviewChunks(data.data.preview)
+      setPreviewTotal(data.data.total)
     } catch (err) {
-      setError(getApiErrorMessage(err, '预览失败'))
+      if (!controller.signal.aborted) setPreviewError(getApiErrorMessage(err, '预览失败，请重试。'))
     } finally {
-      setPreviewLoading(false)
+      if (!controller.signal.aborted) setPreviewLoading(false)
     }
   }
 
   const handleSaveAndProcess = async () => {
-    if (!currentId || !storage) return
+    if (!storage || ruleError || saveLoading || previewLoading) return
     if (!embeddingModel || !embeddingProviderId) {
       setError('请先选择 Embedding 模型')
       return
     }
     setError('')
     setSaveLoading(true)
+    const controller = new AbortController()
+    saveRequest.current = controller
     try {
       const res = await datasetApi.customStore(currentId, {
         source_type: 'upload_storage',
@@ -442,19 +337,15 @@ export default function DatasetCreate() {
             ? retrievalMethod.reranking_model
             : '',
         },
-      })
-      const data = res.data.data as {
-        dataset?: { id: string; name: string; indexing_method: string; [key: string]: unknown }
-        document?: { id: string; name: string; index_status: string; [key: string]: unknown }
-      } | undefined
-      if (data?.dataset) {
+      }, controller.signal)
+      const data = res.data.data
+      if (res.data.status === 0 && data?.dataset?.id && data?.document?.id) {
         setCreatedDataset(data.dataset)
-        setCreatedDocument(data.document ?? null)
         setSubmittedProcessRule(processRule)
         setSubmittedSearchMethod(retrievalMethod.search_method)
         setStep(3)
       } else {
-        navigate('/datasets')
+        setError('未能确认创建结果，请返回知识库列表查看。')
       }
     } catch (err) {
       setError(getApiErrorMessage(err, '创建知识库失败'))
@@ -482,7 +373,7 @@ export default function DatasetCreate() {
         ...prev.rules,
         segmentation: {
           ...prev.rules.segmentation,
-          [field]: typeof value === 'number' ? value : value,
+          [field]: value,
         },
       },
     }))
@@ -498,11 +389,11 @@ export default function DatasetCreate() {
         <p className="text-muted">
           {step === 1 && '先上传一份文档，再设置分段和检索方式。'}
           {step === 2 && '配置文本分段、索引与检索方式后保存并处理。'}
-          {step === 3 && '知识库已创建，可前往文档查看或继续配置。'}
+          {step === 3 && '文档索引已提交，处理完成后可检索。'}
         </p>
       </div>
       <ol className="kb-create-steps" aria-label="创建步骤">
-        {['上传文档', '分段与检索', '处理并完成'].map((label, index) => (
+        {['上传文档', '分段与检索', '提交处理'].map((label, index) => (
           <li className="kb-step" key={label} aria-current={step === index + 1 ? 'step' : undefined}>
             <span className="kb-step-index">{index + 1}</span>
             {label}
@@ -512,66 +403,10 @@ export default function DatasetCreate() {
 
       {step === 1 && (
         <div className="kb-create-card">
-          <div className="kb-upload">
-            <div
-              className={`kb-upload-dropzone ${isDragOver ? 'drag-over' : ''}`}
-              onDragOver={(e) => {
-                e.preventDefault()
-                setIsDragOver(true)
-              }}
-              onDragLeave={(e) => {
-                e.preventDefault()
-                setIsDragOver(false)
-              }}
-              onDrop={handleDrop}
-            >
-              {file ? <FileText size={34} /> : <CloudUpload size={36} />}
-              <input
-                id="kb-upload-input"
-                type="file"
-                accept=".txt,.doc,.docx"
-                onChange={handleFileChange}
-                disabled={uploading}
-                aria-label="选择文档"
-              />
-              <div className="kb-upload-title-row">
-                <span className="kb-upload-title">
-                  {storage ? storage.name : file ? file.name : '拖拽文件到此处，或点击选择文件'}
-                </span>
-                {file && (
-                  <button
-                    type="button"
-                    className="kb-upload-remove"
-                    disabled={uploading}
-                    onClick={() => setSelectedFile(null)}
-                    aria-label="删除文件"
-                  >
-                    ×
-                  </button>
-                )}
-              </div>
-              <span className="kb-upload-hint">仅支持 TXT 和 Word（.doc / .docx），单文件不超过 20 MB</span>
-              {storage && (
-                <div className="kb-upload-meta">
-                  <span>大小：{formatFileSize(storage.file_size)}</span>
-                  <span>类型：{storage.mime_type}</span>
-                </div>
-              )}
-            </div>
-          </div>
-          {progress > 0 && (
-            <div className="kb-upload-progress">
-              <div className="kb-upload-bar">
-                <div className="kb-upload-bar-inner" style={{ width: `${progress}%` }} />
-              </div>
-              <span>{progress}%</span>
-            </div>
-          )}
-          {error && <div className="error-msg">{error}</div>}
-          {success && !error && <p className="text-muted">{success}</p>}
-          {storage && !uploading && (
+          <DatasetFileUpload workspaceId={currentId} storage={storage} onChange={setStorage} />
+          {storage && (
             <div className="kb-next-row">
-              <button type="button" className="btn btn-primary kb-next-btn" onClick={goNext}>
+              <button type="button" className="btn btn-primary kb-next-btn" onClick={() => setStep(2)}>
                 下一步
               </button>
             </div>
@@ -595,23 +430,27 @@ export default function DatasetCreate() {
                 />
               </div>
               <div className="form-group">
-                <label>分段最大长度（字符数）</label>
+                <label htmlFor="kb-max-tokens">分段最大长度（Token）</label>
                 <input
+                  id="kb-max-tokens"
                   type="number"
-                  min={1}
-                  value={processRule.rules.segmentation.max_tokens}
-                  onChange={(e) => updateSegmentation('max_tokens', parseInt(e.target.value, 10) || 500)}
+                  min={50}
+                  value={Number.isNaN(maxTokens) ? '' : maxTokens}
+                  onChange={(e) => updateSegmentation('max_tokens', e.target.valueAsNumber)}
                 />
               </div>
               <div className="form-group">
-                <label>分段最小长度 / 重叠（字符数）</label>
+                <label htmlFor="kb-chunk-overlap">相邻分段重叠长度（Token）</label>
                 <input
+                  id="kb-chunk-overlap"
                   type="number"
                   min={0}
-                  value={processRule.rules.segmentation.chunk_overlap}
-                  onChange={(e) => updateSegmentation('chunk_overlap', parseInt(e.target.value, 10) || 50)}
+                  max={maxTokens >= 50 ? maxTokens - 1 : undefined}
+                  value={Number.isNaN(chunkOverlap) ? '' : chunkOverlap}
+                  onChange={(e) => updateSegmentation('chunk_overlap', e.target.valueAsNumber)}
                 />
               </div>
+              {ruleError && <div className="error-msg" role="alert">{ruleError}</div>}
               <div className="kb-step2-checkboxes">
                 <label className="kb-step2-check">
                   <input
@@ -641,9 +480,9 @@ export default function DatasetCreate() {
                   type="button"
                   className="btn btn-primary"
                   onClick={handlePreviewChunks}
-                  disabled={previewLoading}
+                  disabled={!!ruleError || previewLoading || saveLoading}
                 >
-                  {previewLoading ? '加载中…' : '预览块'}
+                  {previewLoading ? '解析中…' : '预览分段'}
                 </button>
                 <button
                   type="button"
@@ -653,6 +492,7 @@ export default function DatasetCreate() {
                   重置
                 </button>
               </div>
+              {previewError && <div className="error-msg" role="alert">{previewError}</div>}
             </section>
 
             <section className="kb-step2-section">
@@ -700,6 +540,7 @@ export default function DatasetCreate() {
           </div>
 
           <div
+            ref={previewPanel}
             className="kb-step2-preview"
             style={leftFormHeight != null ? { height: leftFormHeight } : undefined}
           >
@@ -713,7 +554,9 @@ export default function DatasetCreate() {
               {previewChunks.length === 0 ? (
                 <div className="kb-step2-preview-empty">
                   <span className="kb-step2-preview-empty-icon">🔍</span>
-                  <p>点击左侧的「预览块」，加载预览</p>
+                  <p role="status">
+                    {previewLoading ? '正在解析文档，文字识别可能需要几分钟。' : '点击「预览分段」查看提取的文本。'}
+                  </p>
                 </div>
               ) : (
                 <ul className="kb-step2-chunk-list">
@@ -744,7 +587,15 @@ export default function DatasetCreate() {
         <>
           {error && <div className="error-msg kb-step2-error">{error}</div>}
           <div className="kb-step2-footer">
-            <button type="button" className="btn btn-secondary" onClick={goPrev}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={saveLoading}
+              onClick={() => {
+                setError('')
+                setStep(1)
+              }}
+            >
               上一步
             </button>
             {storage && (
@@ -752,9 +603,9 @@ export default function DatasetCreate() {
                 type="button"
                 className="btn btn-primary"
                 onClick={handleSaveAndProcess}
-                disabled={saveLoading}
+                disabled={!!ruleError || saveLoading || previewLoading}
               >
-                {saveLoading ? '处理中…' : '保存并处理'}
+                {saveLoading ? '正在解析文档…' : '保存并处理'}
               </button>
             )}
           </div>
@@ -786,7 +637,7 @@ export default function DatasetCreate() {
               <div className="kb-step3-param">
                 <span className="kb-step3-param-label">最大分段长度</span>
                 <span className="kb-step3-param-value">
-                  {submittedProcessRule.rules.segmentation.max_tokens}
+                  {submittedProcessRule.rules.segmentation.max_tokens} Token
                 </span>
               </div>
               <div className="kb-step3-param">

@@ -1,6 +1,7 @@
 package dataset
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 
@@ -35,6 +36,7 @@ func CreateDataset(workspaceId string, userId string,
 }
 
 func InitDatasetWithDocument(
+	ctx context.Context,
 	workspaceId string, userId string,
 	sourceType string, sourceId string,
 	indexingMethod string,
@@ -66,21 +68,10 @@ func InitDatasetWithDocument(
 		Provider:        provider,
 	}
 
-	document, err = CreateDocument(
-		workspaceId, userId,
-		dataset, sourceType, sourceId,
-		indexingMethod, model,
-		store.ProcessRule{Rule: processRule}, retrievalMethod,
-	)
-
+	document, err = createDocument(ctx, workspaceId, userId, &dataset, sourceType, sourceId, store.ProcessRule{Rule: processRule})
 	if err != nil {
 		return core_dataset.CoreDataset{}, core_dataset_document.CoreDatasetDocument{}, err
 	}
-
-	dataset.Name = document.Name
-
-	dataset.Create()
-
 	return dataset, document, nil
 }
 

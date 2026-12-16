@@ -8,8 +8,8 @@ import (
 )
 
 type CreateDocumentRequest struct {
-	WorkspaceId string `valid:"workspace_id" uri:"workspace_id"`
-	DatasetId   string `valid:"dataset_id" uri:"dataset_id"`
+	WorkspaceId string `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	DatasetId   string `valid:"dataset_id" uri:"dataset_id" json:"-"`
 	SourceType  string `json:"source_type" valid:"source_type"`
 	SourceId    string `json:"source_id" valid:"source_id"`
 }

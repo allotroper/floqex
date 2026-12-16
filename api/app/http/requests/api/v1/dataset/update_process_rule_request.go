@@ -10,8 +10,8 @@ import (
 )
 
 type UpdateProcessRuleRequest struct {
-	WorkspaceId string          `valid:"workspace_id" uri:"workspace_id"`
-	DatasetId   string          `valid:"dataset_id" uri:"dataset_id"`
+	WorkspaceId string          `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	DatasetId   string          `valid:"dataset_id" uri:"dataset_id" json:"-"`
 	ProcessRule json.RawMessage `json:"process_rule" valid:"process_rule"`
 }
 

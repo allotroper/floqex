@@ -104,6 +104,7 @@ func (d Disk) Get(fileToGet string) ([]byte, error) {
 		return nil, err
 	}
 
+	defer object.Close()
 	data, err := io.ReadAll(object)
 	if err != nil {
 		return nil, err

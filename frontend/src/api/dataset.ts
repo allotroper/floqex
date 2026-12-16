@@ -324,6 +324,26 @@ export function parseRetrievalMethodFromApi(
   }
 }
 
+export function segmentationError({ max_tokens, chunk_overlap }: SegmentationRule): string {
+  if (!Number.isSafeInteger(max_tokens) || max_tokens < 50) {
+    return '分段最大长度须为整数，至少 50 个 Token。'
+  }
+  if (!Number.isSafeInteger(chunk_overlap) || chunk_overlap < 0 || chunk_overlap >= max_tokens) {
+    return `重叠长度须为 0 到 ${max_tokens - 1} 之间的整数，填 0 表示不重叠。`
+  }
+  return ''
+}
+
+function toBackendProcessRule({ mode, rules }: ProcessRulePayload) {
+  return {
+    mode,
+    rules: {
+      ...rules,
+      pre_processing_rules: rules.pre_processing_rules.map(({ rule, enabled }) => ({ rule, enable: enabled })),
+    },
+  }
+}
+
 function toBackendRetrievalMethod(rm: RetrievalMethodPayload) {
   return {
     search_method: normalizeSearchMethodForBackend(rm.search_method),
@@ -357,29 +377,51 @@ export function retrievalMethodPayloadToGoShape(rm: RetrievalMethodPayload) {
   return toBackendRetrievalMethod(rm)
 }
 
+// 上传后的第一次预览或提交可能需要同步完成 OCR。
+const conversionTimeout = 150_000
+const submitOptions = {
+  timeout: conversionTimeout,
+  timeoutErrorMessage: '文档处理超时，请先刷新列表确认结果，避免重复提交。',
+  skipSuccessToast: true,
+  skipErrorToast: true,
+}
+
 export const datasetApi = {
   /** 保存并处理：创建知识库 */
-  customStore: (workspaceId: string, body: CreateCustomDatasetBody) =>
-    api.post<ApiResponse<{ dataset: { id: string }; document: unknown }>>(
+  customStore: (workspaceId: string, body: CreateCustomDatasetBody, signal?: AbortSignal) =>
+    api.post<ApiResponse<{ dataset: { id: string; name: string; indexing_method: string }; document: DatasetDocument }>>(
       `/v1/workspace/${workspaceId}/datasets/custom-store`,
-      { ...body, retrieval_method: toBackendRetrievalMethod(body.retrieval_method) },
+      {
+        ...body,
+        process_rule: toBackendProcessRule(body.process_rule),
+        retrieval_method: toBackendRetrievalMethod(body.retrieval_method),
+      },
+      { ...submitOptions, signal },
     ),
 
   /** 预览块：根据当前分段与预处理规则预览分块结果 */
-  indexPreview: (workspaceId: string, body: IndexPreviewBody) =>
+  indexPreview: (workspaceId: string, body: IndexPreviewBody, signal?: AbortSignal) =>
     api.post<ApiResponse<IndexPreviewData>>(
       `/v1/workspace/${workspaceId}/datasets/index-preview`,
-      body,
+      { ...body, process_rule: toBackendProcessRule(body.process_rule) },
+      {
+        signal,
+        timeout: conversionTimeout,
+        timeoutErrorMessage: '文档预览超时，请稍后重试或拆分文件。',
+        skipErrorToast: true,
+      },
     ),
 
   createDocument: (
     workspaceId: string,
     datasetId: string,
-    body: { source_type: string; source_id: string }
+    body: { source_type: string; source_id: string },
+    signal?: AbortSignal,
   ) =>
-    api.post<ApiResponse<unknown>>(
+    api.post<ApiResponse<DatasetDocument>>(
       `/v1/workspace/${workspaceId}/datasets/${datasetId}/documents`,
-      body
+      body,
+      { ...submitOptions, signal },
     ),
 
   getProcessRule: (workspaceId: string, datasetId: string) =>
@@ -390,18 +432,7 @@ export const datasetApi = {
   updateProcessRule: (workspaceId: string, datasetId: string, body: UpdateProcessRuleBody) =>
     api.put<ApiResponse<unknown>>(
       `/v1/workspace/${workspaceId}/datasets/${datasetId}/process-rule`,
-      {
-        process_rule: {
-          ...body.process_rule,
-          rules: {
-            ...body.process_rule.rules,
-            pre_processing_rules: body.process_rule.rules.pre_processing_rules.map((r) => ({
-              rule: r.rule,
-              enable: !!r.enabled,
-            })),
-          },
-        },
-      }
+      { process_rule: toBackendProcessRule(body.process_rule) },
     ),
 
   hitTesting: (
@@ -438,11 +469,12 @@ export const datasetApi = {
   getDocuments: (
     workspaceId: string,
     datasetId: string,
-    params?: { page?: number; per_page?: number; name?: string }
+    params?: { page?: number; per_page?: number; name?: string },
+    signal?: AbortSignal,
   ) =>
     api.get<ApiResponse<DocumentsData>>(
       `/v1/workspace/${workspaceId}/datasets/${datasetId}/documents`,
-      { params }
+      { params, signal, skipErrorToast: !!signal }
     ),
 
   getDocumentSegments: (

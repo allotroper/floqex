@@ -1,9 +1,11 @@
 package dataset
 
 import (
+	"errors"
+
 	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/models/core_dataset"
-	"github.com/allotroper/floqex/api/app/models/core_dataset_process_rule"
+	"github.com/allotroper/floqex/api/library/convertor"
 	"github.com/allotroper/floqex/api/library/deepcore/document"
 	"github.com/allotroper/floqex/api/library/deepcore/extractor"
 	"github.com/allotroper/floqex/api/library/deepcore/index_processor"
@@ -18,7 +20,7 @@ func IndexingPreview(workspaceId string, datasetId *string, extract extractor.Ex
 	var entity *model.Entity
 	if datasetId != nil {
 		dataset := core_dataset.Get(*datasetId)
-		if dataset.ID == "" {
+		if dataset.ID == "" || dataset.WorkspaceId != workspaceId {
 			return nil, 0, exceptions.ErrCoreDatasetNotFound
 		}
 		if dataset.IndexingMethod == store.IndexingMethodExpensive || IndexingMethod == store.IndexingMethodExpensive {
@@ -37,26 +39,26 @@ func IndexingPreview(workspaceId string, datasetId *string, extract extractor.Ex
 		}
 	}
 
-	indexProcessor := index_processor.Init(index_processor.IndexTypeParagraph)
-
-	processingRule := core_dataset_process_rule.CoreDatasetProcessRule{
-		Mode:        processRule.Mode,
-		ProcessRule: processRule,
-	}
-
-	textDocs, err := indexProcessor.Extract(extract, processingRule.ProcessRule)
-	if err != nil {
-		logger.ErrorString("IndexingPreview", "Extract", err.Error())
+	if err := normalizeProcessRule(&processRule); err != nil {
 		return nil, 0, err
+	}
+	indexProcessor := index_processor.Init(index_processor.IndexTypeParagraph)
+	textDocs, err := indexProcessor.Extract(extract, processRule)
+	if err != nil {
+		logger.ErrorString("IndexingPreview", "Extract", "Document extraction failed")
+		return nil, 0, errors.New("无法读取文档，请确认文件完整后重新上传")
 	}
 	documents, err := indexProcessor.Transform(
 		textDocs,
-		processingRule.ProcessRule,
+		processRule,
 		entity,
 	)
 	if err != nil {
 		logger.ErrorString("IndexingPreview", "Transform", err.Error())
 		return nil, 0, err
+	}
+	if len(documents) == 0 {
+		return nil, 0, convertor.ErrNoText
 	}
 	previewTexts = []document.Document{}
 	totalSegments = len(documents)

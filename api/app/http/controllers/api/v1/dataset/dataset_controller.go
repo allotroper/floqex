@@ -8,7 +8,6 @@ import (
 	"github.com/allotroper/floqex/api/app/http/requests"
 	datasetRequest "github.com/allotroper/floqex/api/app/http/requests/api/v1/dataset"
 	"github.com/allotroper/floqex/api/app/http/response"
-	"github.com/allotroper/floqex/api/app/models/upload_storage"
 	svc "github.com/allotroper/floqex/api/app/services/dataset"
 	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/library/auth"
@@ -53,6 +52,10 @@ func (con *DatasetController) ShowProcessRule(c *gin.Context) {
 		return
 	}
 
+	if dataset.ID == "" || dataset.WorkspaceId != c.Param("workspace_id") {
+		response.Abort404(c)
+		return
+	}
 	processRules, err := svc.GetDatasetProcessRule(dataset)
 	if err != nil {
 		response.Error(c, err)
@@ -76,6 +79,10 @@ func (con *DatasetController) UpdateProcessRule(c *gin.Context) {
 		return
 	}
 
+	if dataset.ID == "" || dataset.WorkspaceId != request.WorkspaceId {
+		response.Abort404(c)
+		return
+	}
 	var processRule knowledge.ProcessRule
 	err = json.Unmarshal(request.ProcessRule, &processRule)
 	if err != nil {
@@ -128,7 +135,7 @@ func (con *DatasetController) CustomStore(c *gin.Context) {
 		return
 	}
 
-	dataset, document, err := svc.InitDatasetWithDocument(request.WorkspaceId, auth.CurrentUID(c),
+	dataset, document, err := svc.InitDatasetWithDocument(c.Request.Context(), request.WorkspaceId, auth.CurrentUID(c),
 		request.SourceType, request.SourceId,
 		request.IndexingMethod,
 		providerName,
@@ -238,27 +245,15 @@ func (con *DatasetController) IndexPreview(c *gin.Context) {
 		return
 	}
 
-	var extract extractor.ExtractContainer
-	switch request.StorageType {
-	case extractor.StorageUploadStorage:
-		f := upload_storage.Get(request.StorageId)
-		if f.ID == "" || *f.Hash == "" || f.FileSize == 0 {
-			response.Abort404(c)
-			return
-		}
-		extract = extractor.ExtractContainer{
-			StorageType: extractor.StorageUploadStorage,
-			UploadFile:  &f.UploadFile,
-		}
-	default:
-		response.Error(c, exceptions.ErrInvalidArgument, exceptions.ErrInvalidArgument.Error())
+	file, err := svc.PrepareUpload(c.Request.Context(), request.WorkspaceId, auth.CurrentUID(c), request.StorageType, request.StorageId)
+	if err != nil {
+		response.Error(c, err)
 		return
 	}
-
+	extract := extractor.ExtractContainer{StorageType: request.StorageType, UploadFile: &file}
 	docs, total, err := svc.IndexingPreview(request.WorkspaceId, nil, extract, processRule, request.IndexingMethod)
-
 	if err != nil {
-		response.Abort500(c, err.Error())
+		response.Error(c, err)
 		return
 	}
 

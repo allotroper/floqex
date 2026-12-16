@@ -3,7 +3,9 @@ package callback
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/allotroper/floqex/api/app/exceptions"
@@ -20,8 +22,8 @@ import (
 	"github.com/allotroper/floqex/api/library/deepcore/document"
 	"github.com/allotroper/floqex/api/library/deepcore/store"
 	"github.com/allotroper/floqex/api/library/snowflake"
-	"github.com/spf13/cast"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Service struct {
@@ -76,79 +78,138 @@ func (s *Service) GetDatasetCollection(ctx context.Context, req *callback.GetDat
 	return Data(collection.Name)
 }
 
-func (s *Service) UpdateDocumentStatus(ctx context.Context, req *callback.UpdateDocumentStatusRequest) (resp *callback.CommonResponse, err error) {
-
-	doc := core_dataset_document.GetMulti(map[string]interface{}{"id": req.DocumentId, "user_id": req.UserId})
-	if doc.ID == "" {
-		return Error(exceptions.ErrCoreDatasetDocumentNotFound)
+// Re-enabling a document queues indexing before its transaction commits.
+// Lock the document before checking the status so callbacks see that update.
+func withIndexingDocument(ctx context.Context, id, userID string, apply func(*gorm.DB, *core_dataset_document.CoreDatasetDocument) error) error {
+	if id == "" || userID == "" {
+		return exceptions.ErrInvalidArgument
 	}
-
-	doc.IndexStatus = req.Status
-	n := app.TimeNow()
-	if doc.IndexStatus == document.IndexStatusParsing {
-		doc.ProcessRunAt = &n
-	} else if doc.IndexStatus == document.IndexStatusDone {
-		tokens := cast.ToInt(req.Tokens)
-		indexingLatency := float64(n.Unix() - doc.ProcessRunAt.Unix())
-		doc.ProcessDoneAt = &n
-		doc.IndexingLatency = &indexingLatency
-		doc.Tokens = &tokens
-
-		cache.Forget(fmt.Sprintf(document.DocumentIndexingCacheKeyPrefix, doc.ID))
+	err := database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var doc core_dataset_document.CoreDatasetDocument
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id = ? AND user_id = ?", id, userID).First(&doc).Error; err != nil {
+			return err
+		}
+		return apply(tx, &doc)
+	})
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		return exceptions.ErrCoreDatasetDocumentNotFound
+	case err == nil, errors.Is(err, exceptions.ErrInvalidArgument), errors.Is(err, exceptions.ErrCoreDatasetDocumentNotReady):
+		return err
+	default:
+		return exceptions.ErrUnexcepted
 	}
-	doc.Save()
+}
 
+func (s *Service) UpdateDocumentStatus(ctx context.Context, req *callback.UpdateDocumentStatusRequest) (*callback.CommonResponse, error) {
+	var release bool
+	err := withIndexingDocument(ctx, req.GetDocumentId(), req.GetUserId(), func(tx *gorm.DB, doc *core_dataset_document.CoreDatasetDocument) error {
+		terminal := req.Status == document.IndexStatusDone || req.Status == document.IndexStatusFailed
+		if terminal && doc.IndexStatus == req.Status {
+			return nil
+		}
+		now := app.TimeNow()
+		updates := map[string]any{"index_status": req.Status}
+		switch req.Status {
+		case document.IndexStatusParsing:
+			if doc.IndexStatus != document.IndexStatusWaiting {
+				return exceptions.ErrCoreDatasetDocumentNotReady
+			}
+			updates["process_run_at"] = now
+		case document.IndexStatusIndexing:
+			if doc.IndexStatus != document.IndexStatusParsing || doc.WordCount == nil || *doc.WordCount <= 0 {
+				return exceptions.ErrCoreDatasetDocumentNotReady
+			}
+		case document.IndexStatusDone:
+			if doc.IndexStatus != document.IndexStatusIndexing || doc.ProcessRunAt == nil {
+				return exceptions.ErrCoreDatasetDocumentNotReady
+			}
+			updates["tokens"] = req.Tokens
+			updates["indexing_latency"] = now.Sub(*doc.ProcessRunAt).Seconds()
+			updates["process_done_at"] = now
+		case document.IndexStatusFailed:
+			if doc.IndexStatus != document.IndexStatusParsing && doc.IndexStatus != document.IndexStatusIndexing {
+				return exceptions.ErrCoreDatasetDocumentNotReady
+			}
+			updates["process_done_at"] = now
+		default:
+			return exceptions.ErrInvalidArgument
+		}
+
+		result := tx.Model(doc).Where("index_status = ?", doc.IndexStatus).Updates(updates)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return exceptions.ErrCoreDatasetDocumentNotReady
+		}
+		release = terminal
+		return nil
+	})
+	if err != nil {
+		return Error(err)
+	}
+	if release {
+		cache.Forget(fmt.Sprintf(document.DocumentIndexingCacheKeyPrefix, req.DocumentId))
+	}
 	return Success()
 }
 
-func (s *Service) CreateDocumentSegments(ctx context.Context, req *callback.CreateDocumentSegmentsRequest) (resp *callback.CommonResponse, err error) {
-	doc := core_dataset_document.GetMulti(map[string]interface{}{"id": req.DocumentId, "user_id": req.UserId})
-	if doc.ID == "" {
-		return Error(exceptions.ErrCoreDatasetDocumentNotFound)
-	}
-
+func (s *Service) CreateDocumentSegments(ctx context.Context, req *callback.CreateDocumentSegmentsRequest) (*callback.CommonResponse, error) {
 	var segs []store.Segment
-	err = json.Unmarshal([]byte(req.Segments), &segs)
-	if err != nil {
-		return Error(err)
+	if err := json.Unmarshal([]byte(req.GetSegments()), &segs); err != nil || len(segs) == 0 {
+		return Error(exceptions.ErrInvalidArgument)
 	}
 	wordsCount := 0
-	err = database.DB.Transaction(func(tx *gorm.DB) error {
-		var segment core_dataset_document_segment.CoreDatasetDocumentSegment
+	for i := range segs {
+		seg := &segs[i]
+		if strings.TrimSpace(seg.Content) == "" || seg.IndexNodeId == "" ||
+			seg.DocumentId != req.DocumentId || seg.UserId != req.UserId {
+			return Error(exceptions.ErrInvalidArgument)
+		}
+		seg.WordCount = utf8.RuneCountInString(seg.Content)
+		wordsCount += seg.WordCount
+	}
+
+	err := withIndexingDocument(ctx, req.DocumentId, req.UserId, func(tx *gorm.DB, doc *core_dataset_document.CoreDatasetDocument) error {
+		// The first successful segment batch sets word_count. Roll it back with the inserts.
+		result := tx.Model(doc).Where("index_status = ? AND word_count IS NULL", document.IndexStatusParsing).
+			Update("word_count", wordsCount)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return exceptions.ErrCoreDatasetDocumentNotReady
+		}
+
 		for _, seg := range segs {
+			if seg.DatasetId != doc.DatasetId {
+				return exceptions.ErrInvalidArgument
+			}
 			if seg.Keywords == nil {
 				seg.Keywords = json.RawMessage("[]")
 			}
-
-			seg.WordCount = utf8.RuneCountInString(seg.Content)
 			seg.WorkspaceId = doc.WorkspaceId
-			segment = core_dataset_document_segment.CoreDatasetDocumentSegment{
-				BaseModel: models.BaseModel{
-					ID: snowflake.GetStringID(),
-				},
-				Segment: seg,
-				Status:  document.IndexStatusWaiting,
+			seg.Enable = false
+			segment := core_dataset_document_segment.CoreDatasetDocumentSegment{
+				BaseModel: models.BaseModel{ID: snowflake.GetStringID()},
+				Segment:   seg,
+				Status:    document.IndexStatusWaiting,
 			}
-
-			if e := tx.Create(&segment).Error; e != nil {
-				return e
+			result := tx.Create(&segment)
+			if result.Error != nil {
+				return result.Error
 			}
-
-			wordsCount += seg.WordCount
+			if result.RowsAffected != 1 {
+				return exceptions.ErrUnexcepted
+			}
 		}
-
-		doc.WordCount = &wordsCount
-		if err = tx.Save(&doc).Error; err != nil {
-			return err
-		}
-
 		return nil
 	})
-
 	if err != nil {
 		return Error(err)
 	}
-
 	return Success()
 }
 

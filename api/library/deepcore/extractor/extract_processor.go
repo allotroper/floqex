@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
+
 	"github.com/allotroper/floqex/api/library/config"
 	"github.com/allotroper/floqex/api/library/deepcore/document"
 	"github.com/allotroper/floqex/api/library/deepcore/exceptions"
-	"github.com/allotroper/floqex/api/library/helpers"
 	"github.com/allotroper/floqex/api/library/storage"
 )
 
@@ -17,40 +18,38 @@ type ExtractContainer struct {
 }
 
 func Extract(ec ExtractContainer, isAutomatic bool, filePath *string) ([]document.Document, error) {
-	if ec.StorageType == StorageUploadStorage {
-		var fileExt, fileMime string
-		if filePath == nil {
-			filePath = &ec.UploadFile.Path
-			fileExt = ec.UploadFile.Extension
-			fileMime = *ec.UploadFile.MimeType
-		} else {
-			fileExt = strings.TrimPrefix(filepath.Ext(*filePath), ".")
-		}
-
-		fdata, err := storage.Disk(config.GetString("deepcore.disk_driver")).Get(*filePath)
-		if err != nil {
-			return []document.Document{}, exceptions.ErrFileNotFound
-		}
-		reader := bytes.NewReader(fdata)
-
-		if fileMime == "" || fileExt == "" {
-			fileMime, fileExt, err = helpers.GetFileContentType(reader)
-			if err != nil || fileExt == "" {
-				return []document.Document{}, exceptions.ErrFileContentTypeInvalid
-			}
-		}
-
-		var extractor Extractor
-		if fileExt == "doc" || fileExt == "docx" {
-			extractor = NewWordExtractor(*filePath, reader)
-		} else if fileExt == "pdf" {
-			// TODO
-		} else {
-			extractor = NewTextExtractor(*filePath, reader, nil, isAutomatic)
-		}
-
-		return extractor.Extract()
+	if ec.StorageType != StorageUploadStorage || (filePath == nil && ec.UploadFile == nil) {
+		return nil, exceptions.ErrFileNotFound
+	}
+	var ext string
+	if filePath == nil {
+		filePath = &ec.UploadFile.Path
+		ext = ec.UploadFile.Extension
+	}
+	if ext == "" {
+		ext = strings.TrimPrefix(filepath.Ext(*filePath), ".")
+	}
+	disk := storage.Disk(config.GetString("deepcore.disk_driver"))
+	if disk == nil || *filePath == "" {
+		return nil, exceptions.ErrFileNotFound
+	}
+	data, err := disk.Get(*filePath)
+	if err != nil {
+		return nil, exceptions.ErrFileNotFound
 	}
 
-	return []document.Document{}, exceptions.ErrFileNotFound
+	// Binary imports arrive as prepared Markdown. Never decode an unknown
+	// binary payload as text, including legacy jobs carrying an unconverted PDF.
+	switch strings.ToLower(ext) {
+	case "docx", "doc":
+		return NewWordExtractor(*filePath, bytes.NewReader(data)).Extract()
+	case "txt", "md", "markdown", "csv":
+		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+			return nil, exceptions.ErrFileContentTypeInvalid
+		}
+		data = bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+		return NewTextExtractor(*filePath, bytes.NewReader(data), nil, isAutomatic).Extract()
+	default:
+		return nil, exceptions.ErrFileContentTypeInvalid
+	}
 }

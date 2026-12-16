@@ -36,33 +36,33 @@ func (j *ListenDocumentIndexingJob) Handle() {
 	RunAt := timezone.Now()
 
 	if j.Document.ID != "" {
-
-		client := callback.NewCallbackServiceClient(grpc.Connection)
-
-		response, err := client.UpdateDocumentStatus(context.Background(), &callback.UpdateDocumentStatusRequest{
-			DocumentId: j.Document.ID,
-			UserId:     j.UserId,
-			Status:     document.IndexStatusParsing,
-		})
-
-		if err != nil || response.Status != define.ResponseStatusSuccess {
-			logger.ErrorString("ListenDocumentIndexingJob", "Handle", fmt.Sprintf("UpdateDocumentStatus Error: %v", err))
+		if err := j.updateDocumentStatus(document.IndexStatusParsing, 0); err != nil {
+			logger.ErrorString("ListenDocumentIndexingJob", "Parsing callback failed", j.Document.ID)
 			return
 		}
 	}
 
 	indexProcessor := index_processor.Init(index_processor.IndexTypeParagraph)
-	textDocs := j.extract(indexProcessor)
-	documents := j.transform(indexProcessor, textDocs)
+	textDocs, err := indexProcessor.Extract(extractor.ExtractContainer{
+		StorageType: j.Document.DataSource.SourceType,
+		UploadFile:  &j.Document.UploadFile,
+	}, j.Document.ProcessRule.Rule)
+	if err != nil || len(textDocs) == 0 {
+		j.fail("Extract")
+		return
+	}
+	documents, err := j.transform(indexProcessor, textDocs)
+	if err != nil || len(documents) == 0 {
+		j.fail("Transform")
+		return
+	}
 
 	if _, err := j.loadSegments(documents); err != nil {
-		logger.ErrorString("ListenDocumentIndexingJob", "Handle", fmt.Sprintf("loadSegments Error: %v", err))
-		j.updateDocumentStatus(document.IndexStatusFailed, 0)
+		j.fail("loadSegments")
 		return
 	}
 	if err := j.deal(indexProcessor, documents); err != nil {
-		logger.ErrorString("ListenDocumentIndexingJob", "Handle", fmt.Sprintf("deal Error: %v", err))
-		j.updateDocumentStatus(document.IndexStatusFailed, 0)
+		j.fail("deal")
 		return
 	}
 
@@ -70,29 +70,15 @@ func (j *ListenDocumentIndexingJob) Handle() {
 	logger.InfoString("ListenDocumentIndexingJob", "Handle", fmt.Sprintf("Processed dataset: %s, document: %s, latency: %s", j.Dataset.ID, j.Document.ID, endAt.Sub(RunAt)))
 }
 
-func (j *ListenDocumentIndexingJob) extract(indexProcessor index_processor.IndexProcessor) []document.Document {
-	var ex extractor.ExtractContainer
-	switch j.Document.DataSource.SourceType {
-	case extractor.StorageUploadStorage:
-		ex = extractor.ExtractContainer{
-			StorageType: extractor.StorageUploadStorage,
-			UploadFile:  &j.Document.UploadFile,
-		}
-	default:
-		logger.ErrorString("ListenDocumentIndexingJob", "Handle", fmt.Sprintf("Unknown index type: %s", j.Document.DataSource.SourceType))
-		return []document.Document{}
+func (j *ListenDocumentIndexingJob) fail(stage string) {
+	// Parser and provider errors may contain document content.
+	logger.ErrorString("ListenDocumentIndexingJob", stage+" failed", j.Document.ID)
+	if err := j.updateDocumentStatus(document.IndexStatusFailed, 0); err != nil {
+		logger.ErrorString("ListenDocumentIndexingJob", "Failure callback failed", j.Document.ID)
 	}
-
-	textDocs, err := indexProcessor.Extract(ex, j.Document.ProcessRule.Rule)
-	if err != nil {
-		logger.ErrorString("ListenDocumentIndexingJob", "Handle", fmt.Sprintf("Extract Error: %v", err))
-		return []document.Document{}
-	}
-
-	return textDocs
 }
 
-func (j *ListenDocumentIndexingJob) transform(indexProcessor index_processor.IndexProcessor, textDocs []document.Document) []document.Document {
+func (j *ListenDocumentIndexingJob) transform(indexProcessor index_processor.IndexProcessor, textDocs []document.Document) ([]document.Document, error) {
 	var entity *model.Entity
 	if j.Dataset.IndexingMethod == store.IndexingMethodExpensive {
 		if j.Dataset.Provider != "" {
@@ -104,14 +90,13 @@ func (j *ListenDocumentIndexingJob) transform(indexProcessor index_processor.Ind
 
 	docs, err := indexProcessor.Transform(textDocs, j.Document.ProcessRule.Rule, entity)
 	if err != nil {
-		logger.ErrorString("ListenDocumentIndexingJob", "Handle", fmt.Sprintf("Transform Error: %v", err))
-		return []document.Document{}
+		return nil, err
 	}
 
 	for i := range docs {
 		docs[i].MetaData.SegmentType = index_processor.IndexTypeParagraph
 	}
-	return docs
+	return docs, nil
 }
 
 func (j *ListenDocumentIndexingJob) loadSegments(docs []document.Document) ([]store.Segment, error) {

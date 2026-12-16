@@ -64,6 +64,22 @@ services:
       - floqex-net
 
   # ---------- api + nginx ----------
+  docling:
+    container_name: floqex-docling
+    image: ghcr.io/docling-project/docling-serve-cpu:v1.43.0
+    restart: unless-stopped
+    environment:
+      HF_HUB_OFFLINE: "1"
+      DOCLING_SERVE_ENABLE_CALLBACKS: "false"
+      DOCLING_SERVE_ENABLE_REMOTE_SERVICES: "false"
+      DOCLING_SERVE_MAX_FILE_SIZE: "20971520"
+      DOCLING_SERVE_MAX_NUM_PAGES: "200"
+      DOCLING_SERVE_MAX_DOCUMENT_TIMEOUT: "115"
+      DOCLING_SERVE_SYNC_POLL_INTERVAL: "1"
+      DOCLING_SERVE_ENG_LOC_NUM_WORKERS: "1"
+    networks:
+      - document-parser
+
   api:
     container_name: floqex-api
     build:
@@ -90,6 +106,7 @@ services:
       - mq
       - minio
     networks:
+      - document-parser
       - floqex-net
 
   nginx:
@@ -198,6 +215,8 @@ services:
       - floqex-net
 
 networks:
+  document-parser:
+    internal: true
   floqex-net:
     name: floqex-net
     driver: bridge

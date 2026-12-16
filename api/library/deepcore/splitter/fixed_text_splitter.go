@@ -68,14 +68,14 @@ func (ets *EnhanceRecursiveCharacterTextSplitter) splitText(text string, separat
 			separator = _s
 			break
 		}
-		if regexp.MustCompile(_s).FindString(text) != "" {
+		if strings.Contains(text, _s) {
 			separator = _s
 			newSeparators = separators[i+1:]
 			break
 		}
 	}
 
-	splits := SplitTextWithRegex(text, separator, ets.KeepSeparator)
+	splits := SplitTextWithRegex(text, regexp.QuoteMeta(separator), ets.KeepSeparator)
 	goodSplits := []string{}
 	goodSplitsLengths := []int{} // Cache the lengths of the splits
 	sep := ""
@@ -121,106 +121,15 @@ func (fts *FixedRecursiveCharacterTextSplitter) SplitText(text string) []string 
 		chunks = []string{text}
 	}
 
+	// Keep each explicit section intact when it fits. For long sections, use
+	// the same token counting, overlap and recursive fallback as automatic mode.
 	var finalChunks []string
 	for _, chunk := range chunks {
-		chunkLength := len(chunk)
-		if chunkLength > fts.ChunkSize {
-			finalChunks = append(finalChunks, fts.recursiveSplitText(chunk)...)
-		} else {
+		if len(chunk) <= fts.ChunkSize || int(fts.LengthFunc([]string{chunk})[0]) <= fts.ChunkSize {
 			finalChunks = append(finalChunks, chunk)
+			continue
 		}
+		finalChunks = append(finalChunks, fts.EnhanceRecursiveCharacterTextSplitter.SplitText(chunk)...)
 	}
-	return finalChunks
-}
-
-func (fts *FixedRecursiveCharacterTextSplitter) recursiveSplitText(text string) []string {
-	var finalChunks []string
-	separator := fts.Separators[len(fts.Separators)-1]
-	var newSeparators []string
-	// Determine the appropriate separator
-	for i, s := range fts.Separators {
-		if s == "" {
-			separator = s
-			break
-		}
-		if strings.Contains(text, s) {
-			separator = s
-			newSeparators = fts.Separators[i+1:]
-			break
-		}
-	}
-
-	// Split the text based on the determined separator
-	var splits []string
-	if separator == " " {
-		splits = strings.Fields(text)
-	} else if separator != "" {
-		splits = strings.Split(text, separator)
-	} else {
-		splits = strings.Split(text, "")
-	}
-
-	// Remove empty splits
-	var goodSplits []string
-	var goodSplitsLengths []int
-	for _, s := range splits {
-		if s != "" && s != "\n" {
-			goodSplits = append(goodSplits, s)
-			goodSplitsLengths = append(goodSplitsLengths, len(s))
-		}
-	}
-
-	_separator := ""
-	if fts.KeepSeparator {
-		_separator = separator
-	}
-
-	for i, s := range goodSplits {
-		sLen := goodSplitsLengths[i]
-		if _separator != "" {
-			if sLen < fts.ChunkSize {
-				finalChunks = append(finalChunks, s)
-			} else {
-				if len(finalChunks) > 0 {
-					mergedText := fts.mergeSplits(finalChunks, _separator, goodSplitsLengths)
-					finalChunks = append(finalChunks, mergedText...)
-				}
-				if len(newSeparators) == 0 {
-					finalChunks = append(finalChunks, s)
-				} else {
-					otherInfo := fts.recursiveSplitText(s)
-					finalChunks = append(finalChunks, otherInfo...)
-				}
-			}
-		} else {
-			currentPart := ""
-			currentLength := 0
-			overlapPart := ""
-			overlapPartLength := 0
-
-			for _, s := range splits {
-				sLen := len(s)
-				if currentLength+sLen <= fts.ChunkSize-fts.ChunkOverlap {
-					currentPart += s
-					currentLength += sLen
-				} else if currentLength+sLen <= fts.ChunkSize {
-					currentPart += s
-					currentLength += sLen
-					overlapPart += s
-					overlapPartLength += sLen
-				} else {
-					finalChunks = append(finalChunks, currentPart)
-					currentPart = overlapPart + s
-					currentLength = sLen + overlapPartLength
-					overlapPart = ""
-					overlapPartLength = 0
-				}
-			}
-			if currentPart != "" {
-				finalChunks = append(finalChunks, currentPart)
-			}
-		}
-	}
-
 	return finalChunks
 }

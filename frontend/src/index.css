@@ -338,6 +338,7 @@ a:hover { color: var(--color-accent); }
   flex-wrap: wrap;
 }
 .doc-list-item-name {
+  overflow-wrap: anywhere;
   font-weight: 500;
   color: var(--color-text);
 }
@@ -367,10 +368,12 @@ a:hover { color: var(--color-accent); }
 }
 .doc-list-item-status--indexing,
 .doc-list-item-status--parsing,
+.doc-list-item-status--waiting,
 .doc-list-item-status--pending {
   background: rgba(234, 179, 8, 0.12);
   color: #eab308;
 }
+.doc-list-item-status--failed,
 .doc-list-item-status--error {
   background: rgba(239, 68, 68, 0.12);
   color: #ef4444;
@@ -548,6 +551,14 @@ a:hover { color: var(--color-accent); }
 .doc-edit-modal .doc-edit-input:focus {
   outline: none;
   border-color: var(--color-accent);
+}
+.modal.doc-add-file-modal {
+  width: 540px;
+}
+.doc-add-file-modal .modal-actions {
+  flex-direction: row;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .doc-process-rule-modal {
   width: 640px;
@@ -2101,32 +2112,21 @@ a:hover { color: var(--color-accent); }
   box-shadow: var(--shadow-sm);
 }
 
-.kb-create-card .kb-upload-dropzone {
-  position: relative;
-  align-items: center;
-  min-height: 240px;
-  text-align: center;
-  background: var(--color-bg);
-  border-color: var(--color-border-strong);
-  overflow-wrap: anywhere;
-}
+.kb-create-card .kb-upload-dropzone { min-height: 240px; }
 
-.kb-create-card .kb-upload-dropzone > svg {
+.kb-upload-dropzone > svg {
   color: var(--color-accent-light);
   margin-bottom: 10px;
 }
 
-.kb-create-card .kb-upload-dropzone:is(:hover, :focus-within, .drag-over) {
+.kb-upload-dropzone:is(:hover, :focus-within, .drag-over) {
   background: var(--accent-soft);
   border-color: var(--color-accent-light);
 }
 
-.kb-create-card .kb-upload-title { font-weight: 550; }
 .kb-create-card .kb-upload { margin: 0; }
-.kb-create-card .kb-upload-remove { z-index: 1; min-width: 28px; min-height: 28px; }
-.kb-create-card .kb-upload-meta { justify-content: center; }
 
-#kb-upload-input {
+.kb-upload-dropzone > input[type="file"] {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -2140,6 +2140,8 @@ a:hover { color: var(--color-accent); }
   .kb-step { flex-direction: column; gap: 6px; font-size: 12px; }
   .kb-step:not(:last-child)::after { display: none; }
   .kb-create-card { padding: 14px; }
+  .dataset-detail-main .section-title-row { flex-wrap: wrap; }
+  .dataset-detail-main .section-title-actions { flex-wrap: wrap; max-width: 100%; }
 }
 
 .kb-upload {
@@ -2150,35 +2152,31 @@ a:hover { color: var(--color-accent); }
 }
 
 .kb-upload-dropzone {
+  position: relative;
   flex: 1;
-  border-radius: var(--radius-md);
-  border: 1px dashed var(--color-border);
-  background: rgba(168, 172, 180, 0.15);
-  padding: 1rem 1.25rem;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: center;
+  align-items: center;
   gap: 0.35rem;
-  cursor: pointer;
+  padding: 1.25rem;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--color-border-strong);
+  background: var(--color-bg);
+  text-align: center;
+  overflow-wrap: anywhere;
   transition: border-color 0.18s ease, background 0.18s ease;
 }
 
-.kb-upload-dropzone:hover {
-  border-color: var(--color-border-strong);
-  background: rgba(33, 34, 36, 0.25);
-}
-
-.kb-upload-dropzone.drag-over {
-  border-color: var(--color-accent);
-  background: rgba(139, 92, 246, 0.12);
-}
-
 .kb-upload-title {
+  font-weight: 550;
   font-size: 0.9rem;
   color: var(--color-text);
 }
 
 .kb-upload-title-row {
+  max-width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2186,6 +2184,9 @@ a:hover { color: var(--color-accent); }
 }
 
 .kb-upload-remove {
+  z-index: 1;
+  min-width: 28px;
+  min-height: 28px;
   border: none;
   background: transparent;
   color: var(--color-text-muted);
@@ -2198,12 +2199,18 @@ a:hover { color: var(--color-accent); }
   color: var(--color-text);
 }
 
+p.kb-upload-hint {
+  margin: 0.8rem 0 0;
+}
+
 .kb-upload-hint {
+  line-height: 1.7;
   font-size: 0.78rem;
   color: var(--color-text-muted);
 }
 
 .kb-upload-meta {
+  justify-content: center;
   margin-top: 0.3rem;
   display: flex;
   flex-wrap: wrap;
@@ -2256,7 +2263,11 @@ a:hover { color: var(--color-accent); }
 
 @media (max-width: 900px) {
   .kb-step2-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kb-step2-layout .kb-step2-preview {
+    max-height: 55vh;
   }
 }
 
@@ -2385,6 +2396,8 @@ a:hover { color: var(--color-accent); }
 
 .kb-retrieval-card input {
   position: absolute;
+  inset: 0;
+  max-width: 100%;
   opacity: 0;
   pointer-events: none;
 }

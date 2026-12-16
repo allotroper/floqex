@@ -13,8 +13,22 @@
       "tests/app/http/controllers/auth/TestSMTPSourceSelection",
       "tests/app/services/mailsettings/TestSourceSwitches",
       "tests/app/services/mailsettings/TestKeyPersistenceAndConcurrentFirstSave",
-      "tests/library/verify/TestEmailDelivery"
+      "tests/library/verify/TestEmailDelivery",
+      "tests/app/http/controllers/api/v1/storage/TestDatasetUpload",
+      "tests/app/http/controllers/api/v1/dataset/TestUploadPreviewScope",
+      "tests/app/services/attach/TestDatasetUploadFormats",
+      "tests/library/convertor/TestDoclingContract",
+      "tests/app/services/dataset/TestDatasetImport",
+      "tests/app/rpc/services/callback/TestDocumentIndexingCallbacks",
+      "tests/library/deepcore/splitter/TestConvertedTableSplit"
     ],
     "redisTest": "tests/app/http/controllers/auth/TestMailRegistrationRedis"
+  },
+  "microservice": {
+    "requiredTests": [
+      "tests/library/deepcore/splitter/TestConvertedTableSplit",
+      "tests/app/jobs/listen_document_indexing/TestDocumentIndexingStopsBeforeEmptyWrite",
+      "tests/app/jobs/listen_document_indexing/TestDocumentIndexingStopsBeforeEmptyWrite/converted-markdown"
+    ]
   }
 }

@@ -1,9 +1,12 @@
 import { useState, useEffect, useRef } from 'react'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
-import { api, getApiErrorMessage, type ApiResponse } from '@/api/client'
+import { getApiErrorMessage } from '@/api/client'
+import type { UploadStorage } from '@/api/datasetUpload'
+import DatasetFileUpload from '@/components/DatasetFileUpload'
 import {
   datasetApi,
+  segmentationError,
   DEFAULT_RETRIEVAL_METHOD,
   parseRetrievalMethodFromApi,
   type DatasetDocument,
@@ -16,8 +19,6 @@ import GroupedSelect, { type GroupedSelectGroup } from '@/components/GroupedSele
 import ConfirmDialog from '@/components/ConfirmDialog'
 import KnowledgeBaseRetrievalForm from '@/components/KnowledgeBaseRetrievalForm'
 import { ProviderUpsertModal } from '@/plugins/provider-form'
-
-const CHUNK_SIZE = 5 * 1024 * 1024 // 5MB
 
 type ActiveTab = 'documents' | 'hitTesting' | 'settings'
 
@@ -94,33 +95,6 @@ function parseProcessRuleFromApi(raw: unknown): ProcessRulePayload {
   }
 }
 
-interface UploadStorage {
-  id: string
-  key: string
-  upload_id: string
-  name: string
-  file_size: number
-  extension: string
-  mime_type: string
-  path: string
-  created_at: string
-  updated_at: string
-}
-
-interface UploadChunkResponse {
-  key: string
-  upload_id: string
-  storage?: UploadStorage
-}
-
-function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes < 0) return '-'
-  if (bytes < 1024) return `${bytes} bytes`
-  const kb = bytes / 1024
-  if (kb < 1024) return `${kb.toFixed(1)} KB`
-  return `${(kb / 1024).toFixed(2)} MB`
-}
-
 function formatDateTime(iso?: string) {
   if (!iso) return '—'
   const d = new Date(iso)
@@ -139,7 +113,9 @@ function indexStatusLabel(status: string) {
     done: '已完成',
     indexing: '索引中',
     parsing: '解析中',
-    error: '失败',
+    error: '处理失败',
+    failed: '处理失败',
+    canceled: '已取消',
     pending: '待处理',
     waiting: '等待中',
   }
@@ -205,8 +181,13 @@ function renderRichContent(content: string) {
 
 export default function DatasetDetail() {
   const { workspaceId, datasetId } = useParams()
-  const navigate = useNavigate()
   const { currentId } = useWorkspace()
+  if (!workspaceId || !datasetId || currentId !== workspaceId) return null
+  return <DatasetView key={`${workspaceId}/${datasetId}`} workspaceId={workspaceId} datasetId={datasetId} />
+}
+
+function DatasetView({ workspaceId, datasetId }: { workspaceId: string; datasetId: string }) {
+  const navigate = useNavigate()
   const [activeTab, setActiveTab] = useState<ActiveTab>('documents')
   const [documents, setDocuments] = useState<DatasetDocument[]>([])
   const [loading, setLoading] = useState(true)
@@ -220,13 +201,11 @@ export default function DatasetDetail() {
   const [deletingDocId, setDeletingDocId] = useState<string | null>(null)
   const [confirmDeleteDoc, setConfirmDeleteDoc] = useState<DatasetDocument | null>(null)
   const [showAddFileModal, setShowAddFileModal] = useState(false)
-  const [addFile, setAddFile] = useState<File | null>(null)
-  const [addUploading, setAddUploading] = useState(false)
-  const [addProgress, setAddProgress] = useState(0)
-  const [addError, setAddError] = useState('')
-  const [addSuccess, setAddSuccess] = useState('')
   const [addStorage, setAddStorage] = useState<UploadStorage | null>(null)
-  const [addDragOver, setAddDragOver] = useState(false)
+  const [addError, setAddError] = useState('')
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const [refreshFailed, setRefreshFailed] = useState(false)
+  const addRequest = useRef<AbortController | null>(null)
   const [addSubmitLoading, setAddSubmitLoading] = useState(false)
   const [datasetName, setDatasetName] = useState<string | null>(null)
   const [datasetProcessRule, setDatasetProcessRule] = useState<ProcessRulePayload>(DEFAULT_PROCESS_RULE)
@@ -267,12 +246,10 @@ export default function DatasetDetail() {
   const [providerListKey, setProviderListKey] = useState(0)
 
   useEffect(() => {
-    if (currentId !== workspaceId || !workspaceId || !datasetId) {
-      setLoading(false)
-      return
-    }
+    let cancelled = false
     const load = async () => {
       setLoading(true)
+      setRefreshFailed(false)
       setError('')
       try {
         const [datasetsRes, docsRes] = await Promise.all([
@@ -282,6 +259,7 @@ export default function DatasetDetail() {
             per_page: perPage,
           }),
         ])
+        if (cancelled) return
         if (datasetsRes.data.status === 0 && datasetsRes.data.data?.datasets) {
           const name =
             datasetsRes.data.data.datasets.find((d) => d.id === datasetId)
@@ -297,13 +275,47 @@ export default function DatasetDetail() {
           }
         }
       } catch (e) {
-        setError(getApiErrorMessage(e, '加载文档列表失败'))
+        if (!cancelled) setError(getApiErrorMessage(e, '加载文档列表失败'))
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     }
-    load()
-  }, [currentId, workspaceId, datasetId, page])
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [workspaceId, datasetId, page, refreshVersion])
+
+  useEffect(() => {
+    if (loading || error || activeTab !== 'documents' || showAddFileModal || refreshFailed) return
+    if (!documents.some((doc) => ['waiting', 'pending', 'parsing', 'indexing'].includes(doc.index_status))) return
+
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const { data } = await datasetApi.getDocuments(
+          workspaceId,
+          datasetId,
+          { page, per_page: perPage },
+          controller.signal,
+        )
+        if (controller.signal.aborted) return
+        if (data.status !== 0 || !Array.isArray(data.data?.documents)) {
+          setRefreshFailed(true)
+          return
+        }
+        setDocuments(data.data.documents)
+        setTotalPage(data.data.pager?.TotalPage ?? 1)
+        setTotalCount(data.data.pager?.TotalCount ?? 0)
+      } catch {
+        if (!controller.signal.aborted) setRefreshFailed(true)
+      }
+    }, 5000)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [activeTab, workspaceId, datasetId, documents, loading, error, page, showAddFileModal, refreshFailed])
 
   useEffect(() => {
     if (!workspaceId) return
@@ -648,107 +660,35 @@ export default function DatasetDetail() {
     }
   }
 
+  useEffect(() => () => addRequest.current?.abort(), [])
+
   const openAddFileModal = () => {
+    setAddStorage(null)
+    setAddError('')
     setShowAddFileModal(true)
-    setAddFile(null)
-    setAddStorage(null)
-    setAddProgress(0)
-    setAddError('')
-    setAddSuccess('')
-  }
-
-  const setAddSelectedFile = (f: File | null) => {
-    if (f && !/\.(txt|docx?|DOCX?)$/.test(f.name)) {
-      setAddError('仅支持上传 TXT 和 Word（.doc/.docx）文件')
-      setAddFile(null)
-      setAddSuccess('')
-      setAddProgress(0)
-      return
-    }
-    setAddFile(f)
-    setAddStorage(null)
-    setAddError('')
-    setAddSuccess('')
-    setAddProgress(0)
-    if (f && currentId) void handleAddUpload(f)
-  }
-
-  const handleAddUpload = async (targetFile: File) => {
-    if (!currentId) return
-    setAddError('')
-    setAddSuccess('')
-    setAddUploading(true)
-    setAddProgress(0)
-    try {
-      const total = Math.max(1, Math.ceil(targetFile.size / CHUNK_SIZE))
-      let uploadId: string | undefined
-      let key: string | undefined
-      let lastStorage: UploadStorage | null = null
-      for (let i = 0; i < total; i += 1) {
-        const start = i * CHUNK_SIZE
-        const end = Math.min(targetFile.size, start + CHUNK_SIZE)
-        const chunk = targetFile.slice(start, end)
-        const formData = new FormData()
-        formData.append('chunk', chunk, targetFile.name)
-        formData.append('index', String(i + 1))
-        formData.append('total', String(total))
-        formData.append('type', 'datasets')
-        formData.append('name', targetFile.name)
-        if (key) formData.append('key', key)
-        if (uploadId) formData.append('upload_id', uploadId)
-        const res = await api.post<ApiResponse<UploadChunkResponse>>(
-          `/v1/workspace/${currentId}/storage/upload-chunk`,
-          formData,
-          { headers: { 'Content-Type': 'multipart/form-data' } },
-        )
-        const payload = res.data.data
-        if (payload?.upload_id) uploadId = payload.upload_id
-        if (payload?.key) key = payload.key
-        if (payload?.storage) lastStorage = payload.storage
-        setAddProgress(Math.round(((i + 1) / total) * 100))
-      }
-      if (lastStorage) {
-        setAddStorage(lastStorage)
-        setAddSuccess('文件上传成功，可点击「添加为文档」加入知识库。')
-      } else {
-        setAddSuccess('文件上传成功。')
-      }
-    } catch (err) {
-      setAddError(getApiErrorMessage(err, '上传失败'))
-    } finally {
-      setAddUploading(false)
-    }
   }
 
   const handleAddAsDocument = async () => {
-    if (!workspaceId || !datasetId || !addStorage) return
+    if (!addStorage || addSubmitLoading) return
     setAddSubmitLoading(true)
+    const controller = new AbortController()
+    addRequest.current = controller
     setAddError('')
     try {
       const { data } = await datasetApi.createDocument(workspaceId, datasetId, {
         source_type: 'upload_storage',
         source_id: addStorage.id,
-      })
-      if (data.status === 0) {
-        setShowAddFileModal(false)
-        setAddStorage(null)
-        setAddFile(null)
-        const { data: listData } = await datasetApi.getDocuments(
-          workspaceId,
-          datasetId,
-          { page, per_page: perPage },
-        )
-        if (listData.status === 0 && listData.data) {
-          setDocuments(listData.data.documents ?? [])
-          const p = listData.data.pager
-          if (p) {
-            setTotalPage(p.TotalPage ?? 1)
-            setTotalCount(p.TotalCount ?? 0)
-          }
-        }
+      }, controller.signal)
+      if (data.status !== 0 || !data.data?.id) {
+        setAddError('未能确认添加结果，请刷新文档列表查看。')
+        return
       }
-    } catch {
-
+      setShowAddFileModal(false)
+      setAddStorage(null)
+      setPage(1)
+      setRefreshVersion((v) => v + 1)
+    } catch (err) {
+      setAddError(getApiErrorMessage(err, '添加文档失败'))
     } finally {
       setAddSubmitLoading(false)
     }
@@ -788,8 +728,11 @@ export default function DatasetDetail() {
     }))
   }
 
+  const { max_tokens: maxTokens, chunk_overlap: chunkOverlap } = editingProcessRule.rules.segmentation
+  const ruleError = segmentationError(editingProcessRule.rules.segmentation)
+
   const saveProcessRule = async () => {
-    if (!workspaceId || !datasetId) return
+    if (!workspaceId || !datasetId || ruleError) return
     setProcessRuleError('')
     setProcessRuleSaving(true)
     try {
@@ -806,8 +749,6 @@ export default function DatasetDetail() {
       setProcessRuleSaving(false)
     }
   }
-
-  if (currentId !== workspaceId) return null
 
   const runHitTesting = async () => {
     if (!workspaceId || !datasetId) return
@@ -878,6 +819,14 @@ export default function DatasetDetail() {
                     </button>
                   </div>
                 </div>
+                {refreshFailed && (
+                  <p className="text-muted" role="status">
+                    文档状态刷新失败。
+                    <button type="button" className="btn btn-secondary" onClick={() => setRefreshVersion((v) => v + 1)}>
+                      重新加载
+                    </button>
+                  </p>
+                )}
                 {documents.length === 0 ? (
                   <p className="text-muted">暂无文档</p>
                 ) : (
@@ -1262,27 +1211,27 @@ export default function DatasetDetail() {
                       />
                     </div>
                     <div className="form-group">
-                      <label>分段最大长度（Token数）</label>
+                      <label htmlFor="kb-max-tokens">分段最大长度（Token）</label>
                       <input
+                        id="kb-max-tokens"
                         type="number"
-                        min={1}
-                        value={editingProcessRule.rules.segmentation.max_tokens}
-                        onChange={(e) =>
-                          updateProcessSegmentation('max_tokens', parseInt(e.target.value, 10) || 500)
-                        }
+                        min={50}
+                        value={Number.isNaN(maxTokens) ? '' : maxTokens}
+                        onChange={(e) => updateProcessSegmentation('max_tokens', e.target.valueAsNumber)}
                       />
                     </div>
                     <div className="form-group">
-                      <label>分段最小长度 / 重叠（Token数）</label>
+                      <label htmlFor="kb-chunk-overlap">相邻分段重叠长度（Token）</label>
                       <input
+                        id="kb-chunk-overlap"
                         type="number"
                         min={0}
-                        value={editingProcessRule.rules.segmentation.chunk_overlap}
-                        onChange={(e) =>
-                          updateProcessSegmentation('chunk_overlap', parseInt(e.target.value, 10) || 50)
-                        }
+                        max={maxTokens >= 50 ? maxTokens - 1 : undefined}
+                        value={Number.isNaN(chunkOverlap) ? '' : chunkOverlap}
+                        onChange={(e) => updateProcessSegmentation('chunk_overlap', e.target.valueAsNumber)}
                       />
                     </div>
+                    {ruleError && <div className="error-msg" role="alert">{ruleError}</div>}
                     <div className="kb-step2-checkboxes" style={{ marginBottom: 0 }}>
                       <label className="kb-step2-check">
                         <input
@@ -1330,7 +1279,7 @@ export default function DatasetDetail() {
                     <button
                       type="button"
                       className="btn btn-primary"
-                      disabled={processRuleSaving}
+                      disabled={!!ruleError || processRuleSaving}
                       onClick={saveProcessRule}
                     >
                       {processRuleSaving ? '保存中…' : '保存'}
@@ -1351,103 +1300,36 @@ export default function DatasetDetail() {
               <div
                 className="modal-backdrop"
                 onClick={() => !addSubmitLoading && setShowAddFileModal(false)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape' && !addSubmitLoading) setShowAddFileModal(false)
+                }}
               >
                 <div
                   className="modal doc-add-file-modal"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-labelledby="doc-add-title"
                   onClick={(e) => e.stopPropagation()}
                 >
-                <h3>上传文件</h3>
-                <p className="text-muted" style={{ marginBottom: '1rem' }}>
-                  上传后将添加为当前知识库的文档，仅支持 TXT 和 Word（.doc / .docx），单文件不超过 20 MB
-                </p>
-                <div className="kb-upload">
-                  <div
-                    className={`kb-upload-dropzone ${addDragOver ? 'drag-over' : ''}`}
-                    onDragOver={(e) => {
-                      e.preventDefault()
-                      setAddDragOver(true)
-                    }}
-                    onDragLeave={(e) => {
-                      e.preventDefault()
-                      setAddDragOver(false)
-                    }}
-                    onDrop={(e) => {
-                      e.preventDefault()
-                      setAddDragOver(false)
-                      const f = e.dataTransfer.files?.[0]
-                      if (f) setAddSelectedFile(f)
-                    }}
-                    onClick={() =>
-                      document.getElementById('doc-add-file-input')?.click()
-                    }
-                  >
-                    <input
-                      id="doc-add-file-input"
-                      type="file"
-                      accept=".txt,.doc,.docx"
-                      onChange={(e) =>
-                        setAddSelectedFile(e.target.files?.[0] ?? null)
-                      }
-                      disabled={addUploading}
-                      style={{ display: 'none' }}
+                  <h2 id="doc-add-title">添加文件</h2>
+                  <div className="modal-body">
+                    <DatasetFileUpload
+                      workspaceId={workspaceId}
+                      storage={addStorage}
+                      onChange={(next) => {
+                        setAddStorage(next)
+                        setAddError('')
+                      }}
+                      disabled={addSubmitLoading}
+                      autoFocus
                     />
-                    <div className="kb-upload-title-row">
-                      <span className="kb-upload-title">
-                        {addStorage
-                          ? addStorage.name
-                          : addFile
-                            ? addFile.name
-                            : '拖拽文件到此处，或点击选择文件'}
-                      </span>
-                      {addFile && (
-                        <button
-                          type="button"
-                          className="kb-upload-remove"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setAddFile(null)
-                            setAddStorage(null)
-                            setAddProgress(0)
-                            setAddError('')
-                            setAddSuccess('')
-                          }}
-                          aria-label="删除文件"
-                        >
-                          ×
-                        </button>
-                      )}
-                    </div>
-                    <span className="kb-upload-hint">
-                      仅支持 TXT 和 Word（.doc / .docx），单文件不超过 20 MB
-                    </span>
-                    {addStorage && (
-                      <div className="kb-upload-meta">
-                        <span>大小：{formatFileSize(addStorage.file_size)}</span>
-                        <span>类型：{addStorage.mime_type}</span>
-                      </div>
-                    )}
+                    {addError && <div className="error-msg" role="alert">{addError}</div>}
                   </div>
-                </div>
-                {addProgress > 0 && (
-                  <div className="kb-upload-progress">
-                    <div className="kb-upload-bar">
-                      <div
-                        className="kb-upload-bar-inner"
-                        style={{ width: `${addProgress}%` }}
-                      />
-                    </div>
-                    <span>{addProgress}%</span>
-                  </div>
-                )}
-                {addError && <div className="error-msg">{addError}</div>}
-                {addSuccess && !addError && (
-                  <p className="text-muted">{addSuccess}</p>
-                )}
-                {addStorage && !addUploading && (
-                  <div className="modal-actions" style={{ marginTop: '1.25rem' }}>
+                  <div className="modal-actions">
                     <button
                       type="button"
                       className="btn btn-secondary"
+                      disabled={addSubmitLoading}
                       onClick={() => setShowAddFileModal(false)}
                     >
                       取消
@@ -1455,22 +1337,21 @@ export default function DatasetDetail() {
                     <button
                       type="button"
                       className="btn btn-primary"
-                      disabled={addSubmitLoading}
+                      disabled={!addStorage || addSubmitLoading}
                       onClick={handleAddAsDocument}
                     >
-                      {addSubmitLoading ? '添加中…' : '添加为文档'}
+                      {addSubmitLoading ? '正在解析文档…' : '添加为文档'}
                     </button>
                   </div>
-                )}
-                <button
-                  type="button"
-                  className="modal-close"
-                  onClick={() =>
-                    !addSubmitLoading && setShowAddFileModal(false)
-                  }
-                >
-                  ×
-                </button>
+                  <button
+                    type="button"
+                    className="modal-close"
+                    aria-label="关闭"
+                    disabled={addSubmitLoading}
+                    onClick={() => setShowAddFileModal(false)}
+                  >
+                    ×
+                  </button>
                 </div>
               </div>
             )}

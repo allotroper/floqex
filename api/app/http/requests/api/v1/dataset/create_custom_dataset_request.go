@@ -11,7 +11,7 @@ import (
 )
 
 type CreateCustomDatasetRequest struct {
-	WorkspaceId     string          `valid:"workspace_id" uri:"workspace_id"`
+	WorkspaceId     string          `valid:"workspace_id" uri:"workspace_id" json:"-"`
 	SourceType      string          `json:"source_type" valid:"source_type"`
 	SourceId        string          `json:"source_id" valid:"source_id"`
 	EmbeddingModel  string          `json:"embedding_model"`

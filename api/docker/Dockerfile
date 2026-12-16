@@ -8,6 +8,6 @@ RUN go env -w GOPROXY=https://goproxy.io,direct
 COPY docker/entrypoint.sh /home/entrypoint.sh
 RUN chmod +x /home/entrypoint.sh
 
-RUN apk --no-cache add ffmpeg
+RUN apk --no-cache add ffmpeg antiword
 
 CMD ["sh", "-c", "/home/entrypoint.sh"]

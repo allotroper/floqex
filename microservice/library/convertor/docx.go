@@ -7,6 +7,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/allotroper/floqex/microservice/library/helpers"
+	"github.com/allotroper/floqex/microservice/library/storage"
 	"github.com/richardlehane/mscfb"
 	"io"
 	"mime"
@@ -16,8 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"github.com/allotroper/floqex/microservice/library/helpers"
-	"github.com/allotroper/floqex/microservice/library/storage"
 )
 
 type typeOverride struct {
@@ -79,6 +79,9 @@ func ConvertDocx(r io.Reader, disk storage.DiskInterface) (string, map[string]st
 	var textHeader, textBody, textFooter string
 	for _, override := range contentTypeDefinition.Overrides {
 		f := zipFiles[override.PartName]
+		if f == nil {
+			return "", nil, errors.New("invalid DOCX part reference")
+		}
 		switch {
 		case override.ContentType == "application/vnd.openxmlformats-package.core-properties+xml":
 			rc, err := f.Open()
@@ -123,7 +126,7 @@ func ConvertDocx(r io.Reader, disk storage.DiskInterface) (string, map[string]st
 		}
 	}
 
-	if fileSave {
+	if fileSave && zipFiles["word/_rels/document.xml.rels"] != nil {
 		embeddingCount := 1
 
 		zipRels := zipFiles["word/_rels/document.xml.rels"]
@@ -168,6 +171,9 @@ func ConvertDocx(r io.Reader, disk storage.DiskInterface) (string, map[string]st
 }
 
 func getContentTypeDefinition(zf *zip.File) (*contentTypeDefinition, error) {
+	if zf == nil {
+		return nil, errors.New("missing DOCX content types")
+	}
 	f, err := zf.Open()
 	if err != nil {
 		return nil, err

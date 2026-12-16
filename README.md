@@ -50,6 +50,35 @@ Floqex 的设计目标是把 AI 应用从“单点调用模型”升级为“可
   </tbody>
 </table>
 
+## 知识库文件导入
+
+在「知识库」中创建知识库，或进入已有知识库的「文档」页添加文件。一次上传一个文件，最大 20 MiB。创建时可先预览分段，保存后在文档列表查看处理状态。等索引完成后，用原稿中的独特编号做一次命中测试。
+
+| 文件 | 提取方式 |
+| --- | --- |
+| TXT、Markdown（.md / .markdown）、CSV | 直接读取 UTF-8 文本，CSV 保留原始行与分隔符 |
+| Word（.docx / .doc） | DOCX 沿用内置解析器，旧版二进制 DOC 使用 API 镜像中的 Antiword |
+| PDF、扫描 PDF、PNG、JPG / JPEG、TIF / TIFF、BMP、WebP | 自托管 [Docling Serve](https://github.com/docling-project/docling-serve) 提取正文、表格和图中文字，使用 RapidOCR |
+| PPTX、XLSX | Docling 提取幻灯片文字和电子表格，表格以 Markdown 表示 |
+
+知识库按提取的文字建立索引。没有文字的照片、图形的含义、音视频和以图搜图均不在此范围内。OCR 会受分辨率和排版影响，请在预览中核对编号、金额及表格行列。空结果、部分转换和转换超时都会报错，请检查文件、解除加密或拆分后重试。
+
+### 部署文档解析服务
+
+两套 Compose 都使用固定版本的 Docling CPU 镜像，容器名为 `floqex-docling`。首次拉取需为镜像与模型预留数 GB 磁盘。解析器只与 API 共享内部网络，不映射宿主端口。API 默认使用 `DOCLING_URL=http://docling:5001`，已有配置可沿用。单独运行 API 时，将它设为 API 可访问的受信任 Docling Serve v1 服务地址，另安装 `antiword` 处理 DOC。原始二进制文件将发送到配置的解析服务，请勿指定不受信任的地址。索引仍使用工作空间配置的 Embedding 服务。
+
+默认单个 Docling 任务最多 200 页、115 秒，API 接受的转换响应最多 16 MiB。大文件还受分段后 RPC 消息大小限制。API 会在首次预览或保存时转换，原件与成功转换的文本都存入 MinIO，预览与异步索引复用同一份转换结果。备份和清理时请一并处理派生文件，确保所有 API 和微服务实例访问相同的 MinIO 存储桶。
+
+已有部署请先备份 MinIO、数据库和环境配置，待在途索引任务结束后按下文升级。此次需要启动 `docling`、重建 API 镜像、更新微服务二进制并重新构建前台。默认部署需让一次性 `frontend` 服务完成静态文件复制。旧版未合并的上传分片需重新上传，已完成索引的文档可继续检索，无需重建。回退前暂停新导入并等待队列处理完成，恢复原有代码、镜像与 Compose 配置，保留原件和派生文件。此次导入功能无新增数据库迁移。
+
+若基础服务均已运行，可在维护窗口内从仓库根目录只更新以下服务。示例使用默认部署，开发环境将文件名换为 `docker-compose-dev.yaml`。命令会重建应用容器并中断现有连接。
+
+```bash
+MICROSERVICE_REBUILD=true docker compose --env-file docker/.env -f docker/docker-compose.yaml up -d --build --force-recreate --no-deps docling microservice api frontend nginx
+```
+
+容器启动后等待模型加载完成，再用含文字的图片验证预览与检索。可通过 `docker compose --env-file docker/.env -f docker/docker-compose.yaml logs --tail 30 docling` 查看解析服务启动状态。
+
 ## 快速开始
 
 ### 1. 克隆项目

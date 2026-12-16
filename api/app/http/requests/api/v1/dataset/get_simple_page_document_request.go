@@ -8,7 +8,7 @@ import (
 )
 
 type GetSimplePageDocumentRequest struct {
-	DatasetId string `valid:"dataset_id" uri:"dataset_id"`
+	DatasetId string `valid:"dataset_id" uri:"dataset_id" json:"-"`
 	Name      string `json:"name" valid:"name"`
 }
 

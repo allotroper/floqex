@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { checkDocs } from './docs.mjs'
-import { summarizeGo, validateApiPolicy } from './go.mjs'
+import { summarizeGo, validateGoPolicy } from './go.mjs'
 import { checkProto } from './proto.mjs'
 import { checkTestLayout } from './test-layout.mjs'
 
@@ -60,7 +60,8 @@ function main(args) {
   if (args.includes('--help')) return console.log(usage + '\n默认检查规则、协议和自测。可组合多个模块。')
   if (args.some(name => !targets.includes(name) && name !== 'all')) throw new Error(usage)
   const policy = JSON.parse(readFileSync(join(root, '.agents/harness.json'), 'utf8'))
-  validateApiPolicy(policy.api)
+  validateGoPolicy('api', policy.api)
+  validateGoPolicy('microservice', policy.microservice)
   const tests = checkTestLayout(root)
   checkDocs(root, policy.noteClasses)
   checkProto(root)
@@ -73,7 +74,7 @@ function main(args) {
         run('docker', 'docker', ['compose', '--env-file', '.env.example', '-f', file, 'config', '--no-env-resolution', '--quiet'])
       }
     } else if (dir === 'api' || dir === 'microservice') {
-      checkGo(dir, dir === 'api' ? policy.api : undefined)
+      checkGo(dir, policy[dir])
     } else {
       checkWeb(dir)
     }

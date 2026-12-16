@@ -1,7 +1,6 @@
 package dataset
 
 import (
-	"github.com/gin-gonic/gin"
 	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/http/controllers"
 	"github.com/allotroper/floqex/api/app/http/requests"
@@ -9,7 +8,7 @@ import (
 	"github.com/allotroper/floqex/api/app/http/response"
 	svc "github.com/allotroper/floqex/api/app/services/dataset"
 	"github.com/allotroper/floqex/api/library/auth"
-	"github.com/allotroper/floqex/api/library/deepcore/store"
+	"github.com/gin-gonic/gin"
 )
 
 type DocumentController struct {
@@ -30,6 +29,11 @@ func (con *DocumentController) Show(c *gin.Context) {
 	ds, err := svc.GetDataset(request.DatasetId)
 	if err != nil {
 		response.Error(c, err)
+		return
+	}
+
+	if ds.ID == "" || ds.WorkspaceId != c.Param("workspace_id") {
+		response.Abort404(c, exceptions.ErrCoreDatasetNotFound.Error())
 		return
 	}
 
@@ -74,15 +78,10 @@ func (con *DocumentController) Store(c *gin.Context) {
 		return
 	}
 
-	document, err := svc.CreateDocument(request.WorkspaceId, auth.CurrentUID(c),
-		ds, request.SourceType, request.SourceId,
-		ds.IndexingMethod, *ds.Model,
-		store.ProcessRule{
-			ID:   request.DatasetId,
-			Rule: processRule.ProcessRule,
-		},
-		*ds.RetrievalMethodStruct)
+	document, err := svc.CreateDocument(c.Request.Context(), request.WorkspaceId, auth.CurrentUID(c),
+		ds, request.SourceType, request.SourceId, processRule)
 	if err != nil {
+		response.Error(c, err)
 		return
 	}
 

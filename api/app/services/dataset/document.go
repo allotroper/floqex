@@ -1,8 +1,12 @@
 package dataset
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"time"
+
 	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/http/jobs/add_document_index"
 	"github.com/allotroper/floqex/api/app/http/jobs/delete_document_index"
@@ -12,122 +16,110 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_dataset_document"
 	"github.com/allotroper/floqex/api/app/models/core_dataset_document_segment"
 	"github.com/allotroper/floqex/api/app/models/core_dataset_process_rule"
-	"github.com/allotroper/floqex/api/app/models/upload_storage"
 	"github.com/allotroper/floqex/api/library/bus"
 	"github.com/allotroper/floqex/api/library/cache"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/document"
-	"github.com/allotroper/floqex/api/library/deepcore/extractor"
 	"github.com/allotroper/floqex/api/library/deepcore/index_processor"
 	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
 	"github.com/allotroper/floqex/api/library/deepcore/store"
 	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/allotroper/floqex/api/library/paginator"
+	"github.com/allotroper/floqex/api/library/queue"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
-	"time"
+	"gorm.io/gorm/clause"
 )
 
 func CreateDocument(
-	workspaceId string, userId string,
-	dataset core_dataset.CoreDataset,
-	sourceType string, sourceId string,
-	indexingMethod string, model string,
-	storeProcessRule store.ProcessRule,
-	retrievalMethod knowledge.RetrievalMethod,
-) (
-	doc core_dataset_document.CoreDatasetDocument,
-	err error,
-) {
-	if dataset.Source == "" {
-		dataset.Source = sourceType
+	ctx context.Context, workspaceId, userId string, dataset core_dataset.CoreDataset,
+	sourceType, sourceId string, rule core_dataset_process_rule.CoreDatasetProcessRule,
+) (core_dataset_document.CoreDatasetDocument, error) {
+	if rule.ID == "" || rule.DatasetId != dataset.ID {
+		return core_dataset_document.CoreDatasetDocument{}, exceptions.ErrCoreDatasetProcessRuleNotFound
+	}
+	return createDocument(ctx, workspaceId, userId, &dataset, sourceType, sourceId, store.ProcessRule{ID: rule.ID, Rule: rule.ProcessRule})
+}
+
+// A new dataset has no saved process rule yet. Appends always reference its existing rule.
+func createDocument(
+	ctx context.Context, workspaceId, userId string, dataset *core_dataset.CoreDataset,
+	sourceType, sourceId string, rule store.ProcessRule,
+) (doc core_dataset_document.CoreDatasetDocument, err error) {
+	if dataset.ID == "" || dataset.WorkspaceId != workspaceId || dataset.IndexingMethod != store.IndexingMethodExpensive ||
+		dataset.Model == nil || dataset.RetrievalMethod == nil {
+		return doc, exceptions.ErrInvalidArgument
+	}
+	var retrievalMethod knowledge.RetrievalMethod
+	if err := json.Unmarshal(*dataset.RetrievalMethod, &retrievalMethod); err != nil {
+		return doc, exceptions.ErrInvalidArgument
+	}
+	if err := normalizeProcessRule(&rule.Rule); err != nil {
+		return doc, err
 	}
 
-	if indexingMethod == "" {
-		indexingMethod = store.IndexingMethodExpensive
-	}
-
-	if dataset.IndexingMethod == "" {
-		dataset.IndexingMethod = indexingMethod
-	}
-
-	if dataset.IndexingMethod != store.IndexingMethodExpensive {
-		return
-	}
-
-	if dataset.Model == nil {
-		dataset.Model = &model
-	}
-
-	if dataset.RetrievalMethod != nil {
-		err = json.Unmarshal(*dataset.RetrievalMethod, &retrievalMethod)
-		if err != nil {
-			return core_dataset_document.CoreDatasetDocument{}, err
-		}
-	}
-
-	processRule := storeProcessRule.Rule
-	if processRule.Mode == knowledge.ModeAutomatic {
-		processRule.Rules = knowledge.AutomaticRules()
-	} else if processRule.Mode != knowledge.ModeHierarchical && processRule.Mode != knowledge.ModeManual {
-		err = exceptions.ErrInvalidArgument
-	}
-
+	file, err := PrepareUpload(ctx, workspaceId, userId, sourceType, sourceId)
 	if err != nil {
-		return core_dataset_document.CoreDatasetDocument{}, err
+		return doc, err
 	}
-
-	if storeProcessRule.ID == "" {
-		datasetProcessRule := core_dataset_process_rule.CoreDatasetProcessRule{
-			BaseModel: models.BaseModel{
-				ID: snowflake.GetStringID(),
-			},
-			UserId:      userId,
-			DatasetId:   dataset.ID,
-			Mode:        processRule.Mode,
-			ProcessRule: processRule,
-		}
-		datasetProcessRule.Create()
-		storeProcessRule.ID = datasetProcessRule.ID
+	if queue.Connector == nil || queue.Connector.Driver == nil {
+		return doc, errors.New("索引队列不可用，请稍后重试")
 	}
-
-	var f upload_storage.UploadStorage
-	if sourceType == extractor.StorageUploadStorage {
-		f = upload_storage.Get(sourceId)
-		if f.ID == "" || *f.Hash == "" || f.FileSize == 0 {
-			return core_dataset_document.CoreDatasetDocument{}, exceptions.ErrCoreUploadStorageNotReady
+	// Persist the dataset, rule and document before publishing. A fast worker
+	// may call back as soon as the message is visible.
+	sourceInfo, _ := json.Marshal(knowledge.DocumentSourceInfo{UploadStorageId: sourceId})
+	doc = core_dataset_document.CoreDatasetDocument{
+		BaseModel:   models.BaseModel{ID: snowflake.GetStringID()},
+		WorkspaceId: workspaceId,
+		UserId:      userId,
+		DatasetId:   dataset.ID,
+		Position:    1,
+		SourceType:  sourceType,
+		SourceInfo:  sourceInfo,
+		Name:        file.Name,
+		IndexStatus: document.IndexStatusWaiting,
+		Enable:      true,
+		Batch:       snowflake.GetStringID(),
+	}
+	err = database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if rule.ID == "" {
+			dataset.Name = file.Name
+			if err := tx.Create(dataset).Error; err != nil {
+				return err
+			}
+			saved := core_dataset_process_rule.CoreDatasetProcessRule{
+				UserId: userId, DatasetId: dataset.ID, Mode: rule.Rule.Mode, ProcessRule: rule.Rule,
+			}
+			if err := tx.Create(&saved).Error; err != nil {
+				return err
+			}
+			rule.ID = saved.ID
+		} else {
+			// Conversion can take a while. Recheck the parent and serialize new positions.
+			var parent core_dataset.CoreDataset
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").
+				Where("id = ? AND workspace_id = ?", dataset.ID, workspaceId).First(&parent).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&core_dataset_document.CoreDatasetDocument{}).Where("dataset_id = ?", dataset.ID).
+				Select("COALESCE(MAX(position), 0) + 1").Scan(&doc.Position).Error; err != nil {
+				return err
+			}
 		}
-		position := GetDocumentPosition(dataset.ID)
-		sourceInfo := knowledge.DocumentSourceInfo{
-			UploadStorageId: sourceId,
-		}
-		sourceInfoBytes, _ := json.Marshal(sourceInfo)
-
-		doc = core_dataset_document.CoreDatasetDocument{
-			BaseModel: models.BaseModel{
-				ID: snowflake.GetStringID(),
-			},
-			WorkspaceId:   workspaceId,
-			UserId:        userId,
-			DatasetId:     dataset.ID,
-			Position:      position,
-			SourceType:    sourceType,
-			SourceInfo:    json.RawMessage(sourceInfoBytes),
-			ProcessRuleId: storeProcessRule.ID,
-			Name:          f.Name,
-			IndexStatus:   document.IndexStatusWaiting,
-			Enable:        true,
-		}
-		doc.Create()
+		doc.ProcessRuleId = rule.ID
+		return tx.Create(&doc).Error
+	})
+	if err != nil {
+		return core_dataset_document.CoreDatasetDocument{}, exceptions.ErrUnexcepted
 	}
 
 	dispatcher := bus.Dispatcher{}
 	dsPayload := store.Dataset{
 		ID:              dataset.ID,
-		IndexingMethod:  indexingMethod,
+		IndexingMethod:  dataset.IndexingMethod,
 		RetrievalMethod: retrievalMethod,
-		Model:           model,
+		Model:           *dataset.Model,
 		Provider:        dataset.Provider,
 	}
 	attachEmbeddingProviderRuntime(workspaceId, &dsPayload, dsPayload.RetrievalMethod)
@@ -138,25 +130,23 @@ func CreateDocument(
 				SourceType: sourceType,
 				SourceId:   sourceId,
 			},
-			ProcessRule: store.ProcessRule{
-				ID:   storeProcessRule.ID,
-				Rule: processRule,
-			},
-			UploadFile: f.UploadFile,
+			ProcessRule: rule,
+			UploadFile:  file,
 		},
 		Dataset:     dsPayload,
 		WorkSpaceId: workspaceId,
 		UserId:      userId,
-	}, true).OnQueue(listen_document_indexing.ListenDocumentIndexingJobQueue))
-
-	doc.Batch = batch
-	doc.Save()
+	}, true).OnQueue(listen_document_indexing.ListenDocumentIndexingJobQueue).SetCorrelationId(doc.Batch))
+	if batch == "" {
+		result := database.DB.Model(&doc).Where("index_status = ?", document.IndexStatusWaiting).UpdateColumn("index_status", document.IndexStatusFailed)
+		if result.Error != nil || result.RowsAffected != 1 {
+			return doc, exceptions.ErrUnexcepted
+		}
+		doc.IndexStatus = document.IndexStatusFailed
+		return doc, errors.New("文档已保存，但索引任务派发失败")
+	}
 
 	return doc, nil
-}
-
-func GetDocumentPosition(datasetId string) int {
-	return core_dataset_document.GetLastPositionBy("dataset_id", datasetId).Position + 1
 }
 
 func GetDocument(datasetId string, documentId string) (core_dataset_document.CoreDatasetDocument, error) {

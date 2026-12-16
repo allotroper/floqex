@@ -5,6 +5,8 @@ import (
 
 	"github.com/allotroper/floqex/api/app/http/controllers/admin"
 	"github.com/allotroper/floqex/api/app/http/controllers/adminusers"
+	"github.com/allotroper/floqex/api/app/http/controllers/filepolicy"
+	"github.com/allotroper/floqex/api/app/http/controllers/files"
 	"github.com/allotroper/floqex/api/app/http/middlewares"
 	"github.com/gin-gonic/gin"
 )
@@ -30,5 +32,8 @@ func registerAdminRoutes(r *gin.Engine) {
 	group.Use(admin.RequireSetup)
 	group.PUT("/auth/username", admin.ChangeUsername)
 	group.PUT("/settings", admin.SaveSettings(false))
+	group.GET("/settings/files", filepolicy.System)
+	group.PUT("/settings/files", filepolicy.SaveSystem)
+	files.RegisterAdmin(group)
 	adminusers.Register(group)
 }

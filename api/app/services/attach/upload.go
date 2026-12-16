@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/allotroper/floqex/api/app/models/file_policy"
 	"github.com/allotroper/floqex/api/app/models/upload_storage"
 	"github.com/allotroper/floqex/api/library/app"
 	"github.com/allotroper/floqex/api/library/config"
@@ -47,62 +48,72 @@ func UploadImage(id string, file *multipart.File, ext string) (path string, err 
 	return path, nil
 }
 
-const minPart = 5 << 20 // S3 非末片最小长度
-
 var errAlreadyCompleted = fmt.Errorf("重复上传: %w", ErrDatasetChunk)
 
 // UploadChunk 仅在对象完整、类型验证通过且记录持久化后返回带 Hash 的上传记录。
-func UploadChunk(ctx context.Context, file *upload_storage.UploadStorage, chunk *multipart.FileHeader, index, total int) (err error) {
+func UploadChunk(ctx context.Context, file *upload_storage.UploadStorage, chunk *multipart.FileHeader, index, total int, limits file_policy.Limits) (reused bool, err error) {
 	if file == nil || file.Type != "datasets" || file.UserId == nil || *file.UserId == "" || file.WorkspaceId == "" ||
-		utf8.RuneCountInString(file.Name) > 255 || chunk == nil || index < 1 || index > total || total > MaxDatasetFileSize/minPart {
-		return ErrDatasetChunk
+		utf8.RuneCountInString(file.Name) > 255 || chunk == nil || index < 1 || index > total || !limits.Valid() {
+		return false, ErrDatasetChunk
 	}
-	if chunk.Size <= 0 || chunk.Size > MaxDatasetFileSize {
-		return ErrDatasetSize
+	if file.ContentSHA256 != nil && !validDigest(*file.ContentSHA256) {
+		return false, ErrUploadDigest
 	}
-	if index < total && chunk.Size < minPart {
-		return ErrDatasetChunk
+	maxBytes, partBytes := int64(limits.MaxFileSizeMB)<<20, int64(limits.ChunkSizeMB)<<20
+	if chunk.Size <= 0 || chunk.Size > maxBytes || int64(total) > (maxBytes+partBytes-1)/partBytes {
+		return false, ErrDatasetSize
+	}
+	if chunk.Size > partBytes || index < total && chunk.Size != partBytes {
+		return false, ErrDatasetChunk
 	}
 	ext, mime, err := DatasetFileType(file.Name)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	db := database.DB.WithContext(ctx)
 	if err = prepareUpload(db, file, ext, mime, index, total); err != nil {
-		return err
+		return false, err
 	}
 	part, err := chunk.Open()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer part.Close()
-	if total == 1 {
-		// ReadAt 不改变上传流的起点，避免探测文件类型时吞掉文件头。
-		data := make([]byte, chunk.Size)
-		if _, err = part.ReadAt(data, 0); err != nil {
-			return err
-		}
-		if err = ValidateDatasetFile(ext, data); err != nil {
-			return err
-		}
-	}
-
 	core := storage.Disk("minio").GetClient().(*minio.Core)
 	bucket := config.GetString("minio.bucket", "floqex")
+	if total == 1 {
+		digest, err := verifyContent(part, ext, chunk.Size, file.ContentSHA256)
+		if err != nil {
+			return false, err
+		}
+		file.ContentSHA256, file.FileSize = &digest, chunk.Size
+		// Older clients skip the preflight. Avoid writing a known object.
+		existing, err := lookupUpload(ctx, db, core, bucket, file)
+		if err != nil {
+			return false, err
+		}
+		if existing != nil {
+			*file = *existing
+			return true, nil
+		}
+		if _, err = part.Seek(0, io.SeekStart); err != nil {
+			return false, err
+		}
+	}
 	var parts []minio.CompletePart
 	size := chunk.Size
 	if index == 1 {
 		uploadID, err := core.NewMultipartUpload(ctx, bucket, file.Path, minio.PutObjectOptions{ContentType: mime})
 		if err != nil {
-			return err
+			return false, err
 		}
 		file.UploadId = &uploadID
 	} else {
 		var prior int64
-		parts, prior, err = uploadedParts(ctx, core, bucket, file, index, total)
+		parts, prior, err = uploadedParts(ctx, core, bucket, file, index, total, partBytes)
 		if err != nil {
-			return err
+			return false, err
 		}
 		size += prior
 	}
@@ -114,53 +125,73 @@ func UploadChunk(ctx context.Context, file *upload_storage.UploadStorage, chunk 
 		}
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if completed {
-			_ = core.RemoveObject(cleanup, bucket, file.Path, minio.RemoveObjectOptions{})
-		} else {
-			_ = core.AbortMultipartUpload(cleanup, bucket, file.Path, *file.UploadId)
+		if !completed {
+			_ = core.AbortMultipartUpload(cleanup, bucket, originalPath, *file.UploadId)
+			return
+		}
+		// A lost commit acknowledgement must not cause a referenced object
+		// to be deleted. Only retire the pending row for this exact upload.
+		cleanupDB := db.WithContext(cleanup)
+		if file.ID != "" {
+			var published int64
+			if e := cleanupDB.Model(&upload_storage.UploadStorage{}).
+				Where("id = ? AND hash IS NOT NULL", file.ID).Count(&published).Error; e != nil || published != 0 {
+				return
+			}
+		}
+		if e := core.RemoveObject(cleanup, bucket, originalPath, minio.RemoveObjectOptions{}); e == nil && file.ID != "" {
+			cleanupDB.Where("id = ? AND path = ? AND hash IS NULL AND file_size = 0", file.ID, originalPath).
+				Delete(&upload_storage.UploadStorage{})
 		}
 	}()
-	if size > MaxDatasetFileSize || index < total && size >= MaxDatasetFileSize {
-		return ErrDatasetSize
+	if size > maxBytes || index < total && size >= maxBytes {
+		return false, ErrDatasetSize
 	}
 	p, err := core.PutObjectPart(ctx, bucket, file.Path, *file.UploadId, index, part, chunk.Size, minio.PutObjectPartOptions{})
 	if err != nil {
-		return err
+		return false, err
 	}
 	if index == total {
 		parts = append(parts, minio.CompletePart{PartNumber: index, ETag: p.ETag})
 		info, err := core.CompleteMultipartUpload(ctx, bucket, file.Path, *file.UploadId, parts, minio.PutObjectOptions{})
 		if err != nil {
-			return err
+			return false, err
 		}
 		completed = true
 		if info.ETag == "" {
-			return errors.New("missing object ETag")
-		}
-		if total > 1 {
-			if err = verifyStoredFile(ctx, core, bucket, file, size); err != nil {
-				return err
-			}
+			return false, errors.New("missing object ETag")
 		}
 		file.Hash, file.FileSize = &info.ETag, size
-		if err = reuseUpload(ctx, core, bucket, db, file); err != nil {
-			return err
+		if total > 1 {
+			digest, err := verifyStoredFile(ctx, core, bucket, file, size)
+			if err != nil {
+				return false, err
+			}
+			file.ContentSHA256 = &digest
 		}
+		existing, err := publishUpload(ctx, db, core, bucket, file)
+		if err != nil {
+			return false, err
+		}
+		if existing != nil {
+			// Only the new, unreferenced staging object may be removed.
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			if existing.Path == file.Path {
+				return false, errAlreadyCompleted
+			}
+			if err := core.RemoveObject(cleanup, bucket, file.Path, minio.RemoveObjectOptions{}); err != nil {
+				return false, err
+			}
+			*file = *existing
+			return true, nil
+		}
+		return false, nil
 	}
 	if index == 1 {
-		return db.Create(file).Error
+		return false, db.Create(file).Error
 	}
-	if index == total {
-		result := db.Model(file).Where("hash IS NULL").Select("path", "hash", "file_size").Updates(file)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			// 另一个请求可能已完成入库，不能删除其使用的对象。
-			return errAlreadyCompleted
-		}
-	}
-	return nil
+	return false, nil
 }
 
 func prepareUpload(db *gorm.DB, file *upload_storage.UploadStorage, ext, mime string, index, total int) error {
@@ -188,13 +219,17 @@ func prepareUpload(db *gorm.DB, file *upload_storage.UploadStorage, ext, mime st
 		if err != nil {
 			return err
 		}
+		if (file.ContentSHA256 == nil) != (pending.ContentSHA256 == nil) ||
+			(file.ContentSHA256 != nil && *file.ContentSHA256 != *pending.ContentSHA256) {
+			return ErrUploadDigest
+		}
 		*file = pending
 	}
 
 	return nil
 }
 
-func uploadedParts(ctx context.Context, core *minio.Core, bucket string, file *upload_storage.UploadStorage, index, total int) ([]minio.CompletePart, int64, error) {
+func uploadedParts(ctx context.Context, core *minio.Core, bucket string, file *upload_storage.UploadStorage, index, total int, partBytes int64) ([]minio.CompletePart, int64, error) {
 	var parts []minio.CompletePart
 	var size int64
 	// 直接读取 MinIO 已接收的分片，避免依赖可能丢失或重复的缓存 ETag。
@@ -206,7 +241,7 @@ func uploadedParts(ctx context.Context, core *minio.Core, bucket string, file *u
 		return nil, 0, ErrDatasetChunk
 	}
 	for i, p := range prev.ObjectParts {
-		if p.PartNumber != i+1 || p.Size < minPart {
+		if p.PartNumber != i+1 || p.Size != partBytes {
 			return nil, 0, ErrDatasetChunk
 		}
 		size += p.Size
@@ -215,39 +250,18 @@ func uploadedParts(ctx context.Context, core *minio.Core, bucket string, file *u
 	return parts, size, nil
 }
 
-func verifyStoredFile(ctx context.Context, core *minio.Core, bucket string, file *upload_storage.UploadStorage, size int64) error {
-	body, info, _, err := core.GetObject(ctx, bucket, file.Path, minio.GetObjectOptions{})
+func verifyStoredFile(ctx context.Context, core *minio.Core, bucket string, file *upload_storage.UploadStorage, size int64) (string, error) {
+	body, err := core.Client.GetObject(ctx, bucket, file.Path, minio.GetObjectOptions{})
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer body.Close()
-	if info.Size != size {
-		return ErrDatasetSize
+	info, err := body.Stat()
+	if err != nil {
+		return "", err
 	}
-	data := make([]byte, size)
-	if _, err = io.ReadFull(body, data); err != nil {
-		return err
+	if info.Size != size || info.ETag != *file.Hash {
+		return "", ErrUploadDigest
 	}
-	return ValidateDatasetFile(file.Extension, data)
-}
-
-// 去重不跨空间或用户，保持私有文件路径的归属边界。
-func reuseUpload(ctx context.Context, core *minio.Core, bucket string, db *gorm.DB, file *upload_storage.UploadStorage) error {
-	var existing upload_storage.UploadStorage
-	err := db.Where("workspace_id = ? AND user_id = ? AND hash = ? AND extension = ? AND file_size = ?",
-		file.WorkspaceId, *file.UserId, *file.Hash, file.Extension, file.FileSize).First(&existing).Error
-	if err == nil && existing.Path != "" && existing.Path != file.Path {
-		info, err := core.StatObject(ctx, bucket, existing.Path, minio.StatObjectOptions{})
-		if err != nil || info.ETag != *file.Hash || info.Size != file.FileSize {
-			return nil
-		}
-		if err = core.RemoveObject(ctx, bucket, file.Path, minio.RemoveObjectOptions{}); err != nil {
-			return err
-		}
-
-		file.Path = existing.Path
-	} else if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
-	}
-	return nil
+	return verifyContent(body, file.Extension, size, file.ContentSHA256)
 }

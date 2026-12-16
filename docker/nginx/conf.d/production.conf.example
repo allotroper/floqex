@@ -6,6 +6,7 @@ server {
     location ^~ /api/admin/ { return 404; }
 
     location /api/ {
+      client_max_body_size 21M;  # 20 MiB chunk plus multipart fields
       proxy_pass http://api:3000/;
       include proxy.conf;
     }

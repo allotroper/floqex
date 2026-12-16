@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { LockKeyhole, Palette, UserRound } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
+import { FolderOpen, LockKeyhole, Palette, UserRound } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
 import { useTheme } from '@/contexts/ThemeContext'
 import { authApi } from '@/api/auth'
 import { showToast } from '@/utils/toast'
+import FileSettingsPanel from '@/components/FileSettings'
 import CaptchaField from '@/components/auth/CaptchaField'
 import { themes } from '@/layouts/navigation'
 import './resources.css'
@@ -13,6 +15,7 @@ const tabs = [
   { key: 'account', title: '账号', Icon: LockKeyhole },
   { key: 'profile', title: '个人信息', Icon: UserRound },
   { key: 'appearance', title: '主题', Icon: Palette },
+  { key: 'files', title: '文件管理', Icon: FolderOpen },
 ] as const
 
 type TabKey = typeof tabs[number]['key']
@@ -20,7 +23,11 @@ type TabKey = typeof tabs[number]['key']
 export default function Settings() {
   const { user, refreshUser, logout } = useAuth()
   const { theme, setTheme } = useTheme()
-  const [tab, setTab] = useState<TabKey>('account')
+  const [params, setParams] = useSearchParams()
+  const tab = tabs.find(item => item.key === params.get('tab'))?.key ?? 'account'
+  function setTab(key: TabKey) {
+    setParams(key === 'account' ? {} : { tab: key }, { replace: true })
+  }
 
   function handleTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const next = {
@@ -352,6 +359,10 @@ export default function Settings() {
               </label>
             ))}
           </div>
+        </section>
+
+        <section id="prefs-files" role="tabpanel" aria-labelledby="prefs-tab-files" hidden={tab !== 'files'}>
+          {tab === 'files' && <FileSettingsPanel />}
         </section>
       </div>
     </div>

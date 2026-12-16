@@ -2,6 +2,7 @@ package attach
 
 import (
 	"archive/zip"
+	"bufio"
 	"bytes"
 	"encoding/xml"
 	"errors"
@@ -11,15 +12,18 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/allotroper/floqex/api/app/models/file_policy"
 	"github.com/h2non/filetype/matchers"
 )
 
-const MaxDatasetFileSize = 20 << 20
+// The parser ceiling is independent of the current upload policy. Tightening
+// a workspace limit must not prevent use of previously accepted originals.
+const MaxDatasetFileSize = file_policy.MaxFileMB << 20
 
 var (
 	ErrDatasetFormat = errors.New("不支持的文件格式，或文件内容与扩展名不符")
-	ErrDatasetSize   = errors.New("文件不能为空，且不能超过 20 MB")
-	ErrDatasetChunk  = errors.New("上传分片无效，请重新上传")
+	ErrDatasetSize   = errors.New("文件为空或超过大小限制")
+	ErrDatasetChunk  = errors.New("上传分片无效或分块设置已变更，请重新上传")
 )
 
 var datasetMIMEs = map[string]string{
@@ -53,23 +57,31 @@ func DatasetFileType(name string) (extension, mime string, err error) {
 
 // ValidateDatasetFile 核验完整文件的类型和体积。能否提取有效内容由相应解析器判定。
 func ValidateDatasetFile(extension string, data []byte) error {
-	if len(data) == 0 || len(data) > MaxDatasetFileSize {
+	return validateDatasetReader(extension, bytes.NewReader(data), int64(len(data)))
+}
+
+type datasetReader interface {
+	io.Reader
+	io.ReaderAt
+}
+
+// 同时支持上传表单和 MinIO 原件，校验时不为整个文件分配副本。
+func validateDatasetReader(extension string, source datasetReader, size int64) error {
+	if size <= 0 || size > MaxDatasetFileSize {
 		return ErrDatasetSize
 	}
-
+	switch extension {
+	case "txt", "md", "markdown", "csv", "doc":
+		return validateStream(extension, source, size)
+	}
+	data := make([]byte, min(size, 512))
+	if _, err := source.ReadAt(data, 0); err != nil {
+		return err
+	}
 	var ok bool
 	switch extension {
-	case "txt", "md", "markdown", "csv":
-		// BMP 嗅探只看 BM 两个字节，不能据此拒绝以 BM 开头的 UTF-8 文本。
-		detected := http.DetectContentType(data)
-		ok = (strings.HasPrefix(detected, "text/") || detected == "image/bmp") &&
-			utf8.Valid(data) && !bytes.ContainsRune(data, 0) && len(bytes.TrimSpace(data)) > 0
-	case "doc":
-		// OLE 也可能是 Excel 或 PowerPoint，检查 UTF-16LE 的 WordDocument 流名。
-		ok = bytes.HasPrefix(data, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")) &&
-			bytes.Contains(data, []byte("W\x00o\x00r\x00d\x00D\x00o\x00c\x00u\x00m\x00e\x00n\x00t\x00\x00\x00"))
 	case "docx", "pptx", "xlsx":
-		ok = matchesOfficeArchive(data, extension)
+		ok = bytes.HasPrefix(data, []byte("PK\x03\x04")) && matchesOfficeArchive(source, size, extension)
 	case "tif", "tiff":
 		ok = matchers.Tiff(data)
 	case "bmp":
@@ -83,11 +95,67 @@ func ValidateDatasetFile(extension string, data []byte) error {
 	return nil
 }
 
-func matchesOfficeArchive(data []byte, ext string) bool {
-	if !bytes.HasPrefix(data, []byte("PK\x03\x04")) {
-		return false
+// 文本逐块检查 UTF-8 和空字符，旧版 Word 在 OLE 文件中查找流名。
+func validateStream(extension string, source io.Reader, remaining int64) error {
+	r := bufio.NewReaderSize(source, int(min(remaining, 64<<10)))
+	header, err := r.Peek(int(min(remaining, 512)))
+	if err != nil {
+		return err
 	}
-	reader, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	word := extension == "doc"
+	if word {
+		if !bytes.HasPrefix(header, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")) {
+			return ErrDatasetFormat
+		}
+	} else {
+		// BMP 嗅探只看 BM 两个字节，不能据此拒绝以 BM 开头的 UTF-8 文本。
+		detected := http.DetectContentType(header)
+		if !strings.HasPrefix(detected, "text/") && detected != "image/bmp" {
+			return ErrDatasetFormat
+		}
+	}
+
+	const streamName = "W\x00o\x00r\x00d\x00D\x00o\x00c\x00u\x00m\x00e\x00n\x00t\x00\x00\x00"
+	nonblank := false
+	for remaining > 0 {
+		block, err := r.Peek(int(min(remaining, int64(r.Size()))))
+		if err != nil {
+			return err
+		}
+		n := len(block)
+		if word {
+			if bytes.Contains(block, []byte(streamName)) {
+				return nil
+			}
+			if int64(n) < remaining {
+				n -= len(streamName) - 1
+			}
+		} else {
+			// 下一块从完整字符开始。非法序列和文件末尾的残缺字符必须报错。
+			if int64(n) < remaining && block[n-1] >= utf8.RuneSelf {
+				n--
+				for n > len(block)-utf8.UTFMax && !utf8.RuneStart(block[n]) {
+					n--
+				}
+			}
+			if !utf8.Valid(block[:n]) || bytes.IndexByte(block[:n], 0) >= 0 {
+				return ErrDatasetFormat
+			}
+			nonblank = nonblank || len(bytes.TrimSpace(block[:n])) > 0
+		}
+		if _, err := r.Discard(n); err != nil {
+			return err
+		}
+		remaining -= int64(n)
+	}
+	if !nonblank {
+		return ErrDatasetFormat
+	}
+	return nil
+}
+
+func matchesOfficeArchive(data io.ReaderAt, size int64, ext string) bool {
+	reader, err := zip.NewReader(data, size)
 	if err != nil {
 		return false
 	}

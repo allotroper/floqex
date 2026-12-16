@@ -104,6 +104,8 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	call("POST", "/v1/auth/login/password", "", nil, 403)
 	call("POST", "/v1/workspace", "", nil, 403)
 	call("GET", settings, "", nil, 401)
+	call("GET", "/admin/v1/files", "", nil, 401)
+	call("PUT", "/admin/v1/settings/files", "", nil, 401)
 	call("PUT", rename, "", gin.H{"username": "operator"}, 401)
 	first := login(initial, 200)
 	if first["must_change_password"] != true {
@@ -111,6 +113,8 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	}
 	oldToken := first["token"].(string)
 	call("GET", settings, oldToken, nil, 403)
+	call("GET", "/admin/v1/files", oldToken, nil, 403)
+	call("PUT", "/admin/v1/settings/files", oldToken, nil, 403)
 	call("POST", setup, oldToken, nil, 403)
 	call("PUT", rename, oldToken, gin.H{"username": "operator"}, 403)
 	changed := call("PUT", "/password", oldToken, gin.H{"password": initial, "new_password": "replacement", "new_password_confirm": "replacement"}, 200)
@@ -118,6 +122,8 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	call("GET", me, oldToken, nil, 401)
 	login(initial, 401)
 	call("GET", "/admin/v1/users", token, nil, 403)
+	call("GET", "/admin/v1/files", token, nil, 403)
+	call("GET", "/admin/v1/settings/files", token, nil, 403)
 	call("PUT", settings, token, nil, 403)
 	call("PUT", rename, token, gin.H{"username": "operator"}, 403)
 	payload := gin.H{"revision": 1, "registration_enabled": false, "email_verification_required": true, "mail": gin.H{"source": "database"}}

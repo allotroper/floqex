@@ -16,6 +16,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_dataset_document"
 	"github.com/allotroper/floqex/api/app/models/core_dataset_document_segment"
 	"github.com/allotroper/floqex/api/app/models/core_dataset_process_rule"
+	"github.com/allotroper/floqex/api/app/models/upload_storage"
 	"github.com/allotroper/floqex/api/library/bus"
 	"github.com/allotroper/floqex/api/library/cache"
 	"github.com/allotroper/floqex/api/library/database"
@@ -83,6 +84,18 @@ func createDocument(
 		Batch:       snowflake.GetStringID(),
 	}
 	err = database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// An owner may archive or rename the source while Docling is running.
+		var original upload_storage.UploadStorage
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "name").
+			Where("id = ? AND workspace_id = ? AND user_id = ? AND type = ? AND archived_at IS NULL AND hash <> ''",
+				sourceId, workspaceId, userId, "datasets").Take(&original).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return exceptions.ErrCoreUploadStorageNotReady
+		}
+		if err != nil {
+			return err
+		}
+		file.Name, doc.Name = original.Name, original.Name
 		if rule.ID == "" {
 			dataset.Name = file.Name
 			if err := tx.Create(dataset).Error; err != nil {
@@ -110,6 +123,9 @@ func createDocument(
 		doc.ProcessRuleId = rule.ID
 		return tx.Create(&doc).Error
 	})
+	if errors.Is(err, exceptions.ErrCoreUploadStorageNotReady) {
+		return core_dataset_document.CoreDatasetDocument{}, err
+	}
 	if err != nil {
 		return core_dataset_document.CoreDatasetDocument{}, exceptions.ErrUnexcepted
 	}

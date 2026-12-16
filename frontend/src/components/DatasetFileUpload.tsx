@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { isAxiosError } from 'axios'
 import { CloudUpload, FileText } from 'lucide-react'
 import { getApiErrorMessage } from '@/api/client'
+import { getFileSettings, type FileSettings } from '@/api/files'
+import { formatFileSize } from '@/utils/fileSize'
 import { datasetFileAccept, uploadDatasetFile, type UploadStorage } from '@/api/datasetUpload'
 
 interface Props {
@@ -11,40 +15,61 @@ interface Props {
   autoFocus?: boolean
 }
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
-}
-
 export default function DatasetFileUpload({ workspaceId, storage, onChange, disabled, autoFocus }: Props) {
   const [isDragOver, setIsDragOver] = useState(false)
   const [uploadingName, setUploadingName] = useState('')
-  const [progress, setProgress] = useState(0)
+  const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState('')
+  const [archived, setArchived] = useState(false)
+  const [settings, setSettings] = useState<FileSettings | null>()
+  const initialSettings = useRef<AbortController | null>(null)
   const upload = useRef<AbortController | null>(null)
   const busy = disabled || !!uploadingName
 
-  useEffect(() => () => upload.current?.abort(), [workspaceId])
+  useEffect(() => {
+    const controller = new AbortController()
+    initialSettings.current = controller
+    setUploadingName('')
+    setError('')
+    setSettings(undefined)
+    getFileSettings(workspaceId, controller.signal).then(
+      result => { if (!controller.signal.aborted) setSettings(result) },
+      () => { if (!controller.signal.aborted) setSettings(null) },
+    )
+    return () => {
+      controller.abort()
+      upload.current?.abort()
+      upload.current = null
+    }
+  }, [workspaceId])
 
   const select = async (file: File | null) => {
     if (disabled || upload.current) return
     onChange(null)
-    setProgress(0)
+    setProgress(null)
     setError('')
+    setArchived(false)
     if (!file) return
 
     const controller = new AbortController()
+    initialSettings.current?.abort()
     upload.current = controller
+    setSettings(undefined)
     setUploadingName(file.name)
     try {
-      const result = await uploadDatasetFile(workspaceId, file, setProgress, controller.signal)
+      const result = await uploadDatasetFile(workspaceId, file, setProgress, controller.signal, setSettings)
       if (!controller.signal.aborted) onChange(result)
     } catch (err) {
-      if (!controller.signal.aborted) setError(getApiErrorMessage(err, '上传失败，请重新上传。'))
+      if (!controller.signal.aborted) {
+        setSettings(latest => latest ?? null)
+        setArchived(isAxiosError(err) && err.response?.data?.code === 'UPLOAD_ARCHIVED')
+        setError(getApiErrorMessage(err, '上传失败，请重新上传。'))
+      }
     } finally {
-      upload.current = null
-      setUploadingName('')
+      if (upload.current === controller) {
+        upload.current = null
+        setUploadingName('')
+      }
     }
   }
 
@@ -102,30 +127,51 @@ export default function DatasetFileUpload({ workspaceId, storage, onChange, disa
           </div>
           {storage ? (
             <div className="kb-upload-meta" role="status">
-              <span>已上传 · {formatFileSize(storage.file_size)}</span>
+              <span>{storage.reused ? '内容相同，已复用原文件' : '已上传'} · {formatFileSize(storage.file_size)}</span>
               <span>{storage.extension.toUpperCase()}</span>
             </div>
           ) : (
             <span className="kb-upload-hint">
               PDF、DOC / DOCX、PPTX、XLSX、CSV、TXT、Markdown
               <br />
-              PNG、JPG / JPEG、TIF / TIFF、BMP、WebP · 单文件不超过 20 MB
+              PNG、JPG / JPEG、TIF / TIFF、BMP、WebP
+              <br />
+              {settings
+                ? `单文件不超过 ${settings.max_file_size_mb} MiB · 分块大小 ${settings.chunk_size_mb} MiB`
+                : settings === null ? '选择文件时将重新获取上传限制' : '正在获取上传限制…'}
             </span>
           )}
         </div>
       </div>
       {uploadingName && (
         <div className="kb-upload-progress" role="status">
-          <div className="kb-upload-bar">
-            <div className="kb-upload-bar-inner" style={{ width: `${progress}%` }} />
-          </div>
-          <span>上传中 {progress}%</span>
+          {progress === null ? (
+            <>
+              <span>正在检查重复文件…</span>
+              <button type="button" className="btn-link" onClick={() => {
+                upload.current?.abort()
+                setSettings(latest => latest ?? null)
+              }}>取消检查</button>
+            </>
+          ) : (
+            <>
+              <div className="kb-upload-bar">
+                <div className="kb-upload-bar-inner" style={{ width: `${progress}%` }} />
+              </div>
+              <span>上传中 {progress}%</span>
+            </>
+          )}
         </div>
       )}
       <p className="kb-upload-hint" id="kb-upload-hint">
         文档和表格将转为可检索文本。扫描版 PDF 和图片使用 OCR 识别文字，无可识别文字时无法导入。
       </p>
-      {error && <div className="error-msg" role="alert">{error}</div>}
+      {error && (
+        <div className="error-msg" role="alert">
+          {error}
+          {archived && <> <Link to="/files" state={{ showArchived: true }}>查看已归档文件</Link></>}
+        </div>
+      )}
     </>
   )
 }

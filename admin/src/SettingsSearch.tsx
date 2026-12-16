@@ -34,6 +34,18 @@ const settings = [
     keywords: '邮件测试 测试收件地址 测试发信 test email smtp',
   },
   {
+    label: '单文件大小上限',
+    category: '文件管理',
+    path: '/settings/files#max-file-size',
+    keywords: '上传文件大小限制 单个文件 知识库 文档 工作空间 file size limit upload',
+  },
+  {
+    label: '默认分块大小',
+    category: '文件管理',
+    path: '/settings/files#chunk-size',
+    keywords: '文件上传 分片大小 切片 工作空间 chunk size upload',
+  },
+  {
     label: '后台用户名',
     category: '后台用户',
     path: '/settings/account#admin-username-settings',

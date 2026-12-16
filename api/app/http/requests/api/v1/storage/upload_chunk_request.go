@@ -16,13 +16,14 @@ type UploadChunkRequest struct {
 	Total       int                   `form:"total" valid:"total"`
 	Type        string                `form:"type" valid:"type"`
 	Name        string                `form:"name" valid:"name"`
+	SHA256      *string               `form:"sha256"`
 	Key         *string               `form:"key" valid:"key"`
 	UploadId    *string               `form:"upload_id" valid:"upload_id"`
 }
 
 func UploadChunk(data interface{}, c *gin.Context) map[string][]string {
 	rules := govalidator.MapData{
-		"file:chunk": []string{"size:20971520", "required"},
+		"file:chunk": []string{"required"},
 		"type":       []string{"required", "in:datasets"},
 		"name":       []string{"required"},
 		"index":      []string{"required", "numeric"},

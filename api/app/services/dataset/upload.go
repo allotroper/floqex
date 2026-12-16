@@ -22,7 +22,7 @@ func readyUpload(ctx context.Context, workspaceID, userID, sourceType, sourceID 
 	if sourceType != extractor.StorageUploadStorage || workspaceID == "" || userID == "" || sourceID == "" {
 		return upload_storage.UploadStorage{}, exceptions.ErrInvalidArgument
 	}
-	err := database.DB.WithContext(ctx).Where("id = ? AND workspace_id = ? AND user_id = ? AND type = ?",
+	err := database.DB.WithContext(ctx).Where("id = ? AND workspace_id = ? AND user_id = ? AND type = ? AND archived_at IS NULL",
 		sourceID, workspaceID, userID, "datasets").First(&f).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return upload_storage.UploadStorage{}, exceptions.ErrUnexcepted

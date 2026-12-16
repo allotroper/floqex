@@ -1,0 +1,171 @@
+.files-page { container-type: inline-size; }
+.files-page .resource-empty :is(.form-group, select) { max-width: 100%; }
+.files-page .resource-header p a {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+
+.files-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 250px) minmax(200px, 1fr) 142px;
+  gap: 10px;
+  margin-bottom: 16px;
+}
+
+.files-control {
+  display: flex;
+  position: relative;
+  align-items: center;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  color: var(--color-text-muted);
+}
+
+.files-control:focus-within {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-glow);
+}
+
+.files-control svg { pointer-events: none; position: absolute; left: 12px; }
+.files-control svg:last-child { left: auto; right: 12px; }
+.files-control input,
+.files-control select {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  color: var(--color-text);
+  font-size: 14px;
+  background: transparent;
+  text-overflow: ellipsis;
+  outline: 0;
+  border: 0;
+}
+.files-control svg + * { padding-left: 38px; }
+.files-control select { appearance: none; padding-right: 32px; cursor: pointer; }
+.files-control option { background: var(--color-surface); }
+.files-control input::placeholder { color: var(--color-text-muted); }
+
+.files-panel {
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  overflow: hidden;
+  box-shadow: var(--shadow-sm);
+}
+.files-panel .resource-empty { border: 0; box-shadow: none; }
+.files-tabs {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  padding-inline: 20px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.files-tabs button {
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 17px 0 15px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--color-text-secondary);
+}
+.files-tabs button[aria-pressed=true] { color: var(--color-accent-light); border-bottom-color: var(--color-accent); }
+.files-tabs button:hover { color: var(--color-accent-light); }
+.files-tabs span { margin-left: auto; font-size: 13px; color: var(--color-text-muted); }
+
+.files-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.files-table th,
+.files-table td {
+  font-size: 14px;
+  text-align: left;
+  padding: 14px 12px;
+  white-space: nowrap;
+  color: var(--color-text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.files-table th { padding-block: 10px; font-size: 13px; font-weight: 500; background: var(--color-surface-hover); }
+.files-table th:nth-child(2) { width: 118px; }
+.files-table th:nth-child(3) { width: 16%; }
+.files-table th:nth-child(4) { width: 172px; }
+.files-table th:last-child { width: 180px; text-align: right; padding-right: 28px; }
+.files-table :is(th, td):first-child { padding-left: 20px; }
+.files-table td:last-child { padding-right: 16px; }
+.files-table tbody tr + tr { border-top: 1px solid var(--color-border); }
+.files-table tbody tr:hover { background: var(--color-surface-hover); }
+.files-name { display: flex; gap: 12px; align-items: center; font-weight: 550; color: var(--color-text); }
+.files-name span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.files-name .resource-icon { width: 35px; height: 35px; border-radius: var(--radius-md); }
+.files-name [data-format=pdf] { color: var(--color-error); }
+.files-name :is([data-format=xlsx], [data-format=csv]) { color: var(--color-success); }
+.files-name :is([data-format=doc], [data-format=docx]) { color: #4085df; }
+.files-name [data-format=pptx] { color: #db7e2a; }
+.files-actions { display: flex; gap: 3px; justify-content: flex-end; }
+.files-actions .icon-btn { width: 34px; height: 34px; border-radius: var(--radius-sm); }
+.files-actions .icon-btn:is(:hover, :focus-visible) { background: var(--accent-soft); color: var(--color-accent-light); }
+.files-actions .icon-btn:disabled { opacity: .6; cursor: wait; }
+.files-actions .btn { padding: 6px 12px; font-size: 13px; }
+.files-dialog form { overflow-wrap: anywhere; }
+.files-dialog .kb-upload-dropzone { min-height: 192px; }
+.files-dialog .form-group { margin-top: 16px; }
+.files-rename { display: flex; align-items: center; gap: 10px; color: var(--color-text-muted); }
+.files-rename input { min-width: 0; }
+
+@container (max-width: 820px) {
+  .files-table,
+  .files-table tbody { display: block; }
+  .files-table thead { display: none; }
+  .files-table tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 10px;
+    padding: 14px 16px;
+  }
+  .files-table tr td,
+  .files-table tr td:first-child,
+  .files-table tr td:last-child { padding: 0; font-size: 13px; }
+  .files-table td:first-child { grid-column: 1 / -1; }
+  .files-table td:nth-child(2) { grid-column: 1; }
+  .files-table td:nth-child(3) { grid-column: 1; }
+  .files-table td:nth-child(3)::before { content: '上传人 '; }
+  .files-table td:nth-child(4) { grid-row: 2; grid-column: 2; justify-self: end; }
+  .files-table td:last-child { grid-row: 3; grid-column: 2; overflow: visible; }
+  .files-name { font-size: 14px; gap: 9px; margin-bottom: 6px; }
+  .files-name span:last-child { white-space: normal; overflow-wrap: anywhere; }
+}
+@container (max-width: 650px) {
+  .files-filters { grid-template-columns: minmax(0, 1fr) minmax(108px, 38%); }
+  .files-search { grid-column: 1 / -1; grid-row: 2; }
+  .files-control input { font-size: 16px; }
+  .files-tabs { padding-inline: 14px; gap: 18px; }
+}
+@container (max-width: 460px) {
+  .files-tabs { flex-wrap: wrap; row-gap: 0; }
+  .files-tabs span { width: 100%; padding-block: 10px; font-size: 12px; }
+  .files-tabs button { padding-block: 12px; }
+  .files-table tr { padding: 12px 14px; }
+  .files-table tr td { font-size: 12px; }
+  .files-table td:last-child { grid-row: 4; grid-column: 1 / -1; }
+  .files-table td:nth-child(3) { grid-column: 1 / -1; }
+  .files-actions { gap: 4px; }
+  .files-actions .icon-btn {
+    flex-direction: column;
+    height: 48px;
+    width: auto;
+    min-width: 48px;
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .files-actions .icon-btn::after { content: attr(title); font-size: 12px; }
+}

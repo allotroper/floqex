@@ -157,6 +157,18 @@ func TestPreviewRangesAndCache(t *testing.T) {
 			t.Fatal("cached content accessible outside the authorized scope")
 		}
 	}
+	if err := db.Model(&upload_storage.UploadStorage{}).Where("id = ?", "1").UpdateColumn("archived_at", time.Now()).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dataset.IndexingPreview(t.Context(), "10", "11", extractor.StorageUploadStorage, "1", rule, store.IndexingMethodExpensive); !errors.Is(err, exceptions.ErrCoreUploadStorageNotReady) {
+		t.Fatal("archived file served from preview cache")
+	}
+	if _, err := dataset.PrepareUpload(t.Context(), "10", "11", extractor.StorageUploadStorage, "1"); !errors.Is(err, exceptions.ErrCoreUploadStorageNotReady) {
+		t.Fatal("archived file can be imported")
+	}
+	if err := db.Model(&upload_storage.UploadStorage{}).Where("id = ?", "1").UpdateColumn("archived_at", nil).Error; err != nil {
+		t.Fatal(err)
+	}
 	changed := rule
 	changed.Rules.Segmentation.ChunkOverlap = 1
 	request(changed)

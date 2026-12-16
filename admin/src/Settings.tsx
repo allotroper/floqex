@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { ArrowLeft, ArrowRight, Check, Mail as MailIcon, Send, SlidersHorizontal, UserRound, UserRoundPlus } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, FolderOpen, Mail as MailIcon, Send, SlidersHorizontal, UserRound, UserRoundPlus } from 'lucide-react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { ApiError, errorText, request, type Mail, type Settings } from './api'
 import { LoadState, Message, Password, Toggle, useNotice } from './ui'
@@ -41,6 +41,7 @@ export function SettingsLayout() {
       <nav className="settings-nav" aria-label="设置分类">
         <NavLink to="/settings" end><SlidersHorizontal size={17} aria-hidden="true" />策略规则</NavLink>
         <NavLink to="/settings/mail"><MailIcon size={17} aria-hidden="true" />邮件服务</NavLink>
+        <NavLink to="/settings/files"><FolderOpen size={17} aria-hidden="true" />文件管理</NavLink>
         <NavLink to="/settings/account"><UserRound size={17} aria-hidden="true" />后台用户</NavLink>
       </nav>
       <div className="settings-details" ref={details}><Outlet /></div>

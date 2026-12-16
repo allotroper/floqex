@@ -1,8 +1,9 @@
 import { useState, useRef, useEffect } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
+import type { WorkspaceFile } from '@/api/files'
 import type { UploadStorage } from '@/api/datasetUpload'
 import DatasetFileUpload from '@/components/DatasetFileUpload'
 import { workspaceApi, type Provider } from '@/api/workspace'
@@ -59,8 +60,16 @@ const DEFAULT_RETRIEVAL_METHOD: RetrievalMethodPayload = {
 
 export default function DatasetCreate() {
   const { user } = useAuth()
-  const { currentId } = useWorkspace()
-  if (!currentId) {
+  const { currentId, workspaces } = useWorkspace()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const file: Omit<WorkspaceFile, 'workspace_name' | 'user_name' | 'created_at'> | undefined = location.state?.file
+  // The file manager passes only metadata. Discard it from the history
+  // entry after the form consumes it, including on a scope mismatch.
+  useEffect(() => {
+    if (file) navigate(location.pathname, { replace: true, state: null })
+  }, [file, location.pathname, navigate])
+  if (!currentId || !workspaces.some(space => space.id === currentId)) {
     return (
       <div className="page">
         <h1>创建知识库</h1>
@@ -68,14 +77,17 @@ export default function DatasetCreate() {
       </div>
     )
   }
-  return <DatasetCreateForm key={`${user?.id}:${currentId}`} currentId={currentId} />
+  const selected = user && file?.user_id === user.id && file.workspace_id === currentId && file.archived === false &&
+    typeof file.id === 'string' && file.id && typeof file.name === 'string' && typeof file.extension === 'string' &&
+    Number.isFinite(file.file_size) && file.file_size > 0 ? file : null
+  return <DatasetCreateForm key={`${user?.id}:${currentId}`} currentId={currentId} initialFile={selected} />
 }
 
-function DatasetCreateForm({ currentId }: { currentId: string }) {
+function DatasetCreateForm({ currentId, initialFile }: { currentId: string; initialFile: UploadStorage | null }) {
   const navigate = useNavigate()
-  const [step, setStep] = useState<1 | 2 | 3>(1)
+  const [step, setStep] = useState<1 | 2 | 3>(initialFile ? 2 : 1)
   const [error, setError] = useState('')
-  const [storage, setStorage] = useState<UploadStorage | null>(null)
+  const [storage, setStorage] = useState<UploadStorage | null>(initialFile)
 
   // Step 2 表单状态（与 process_rule / retrieval 一致）
   const [processRule, setProcessRule] = useState<ProcessRulePayload>(DEFAULT_PROCESS_RULE)

@@ -3,6 +3,8 @@ package migrations_test
 import (
 	"testing"
 
+	"github.com/allotroper/floqex/api/app/models/file_policy"
+	"github.com/allotroper/floqex/api/app/models/upload_storage"
 	"github.com/allotroper/floqex/api/database/migrations"
 	"github.com/allotroper/floqex/api/library/migrate"
 	"github.com/allotroper/floqex/api/library/site"
@@ -38,9 +40,22 @@ func TestInstallOriginAndRepeatMigration(t *testing.T) {
 				}
 			}
 			m := migrate.Migrator{Folder: "../../../database/migrations", DB: db, Migrator: db.Migrator()}
-			for range 2 {
+			for pass := range 2 {
 				if err := m.Up(); err != nil {
 					t.Fatal(err)
+				}
+				if !db.Migrator().HasColumn(&upload_storage.UploadStorage{}, "ContentSHA256") ||
+					!db.Migrator().HasIndex(&upload_storage.UploadStorage{}, "idx_upload_content") {
+					t.Fatal("missing scoped upload digest index or column")
+				}
+				var upload file_policy.Policy
+				if err := db.Where("scope = ?", file_policy.System).Take(&upload).Error; err != nil || upload.MaxFileSizeMB != 20+pass || upload.ChunkSizeMB != 5 || !db.Migrator().HasColumn(&upload_storage.UploadStorage{}, "ArchivedAt") {
+					t.Fatalf("upload policy missing or overwritten on migration pass %d: %v", pass, err)
+				}
+				if pass == 0 {
+					if err := db.Model(&upload).Update("max_file_size_mb", 21).Error; err != nil {
+						t.Fatal(err)
+					}
 				}
 				s, err := site.Load(db)
 				if err != nil {

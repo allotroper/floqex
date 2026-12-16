@@ -10,6 +10,8 @@ import (
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/storage"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/workflow"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/workspace"
+	"github.com/allotroper/floqex/api/app/http/controllers/filepolicy"
+	"github.com/allotroper/floqex/api/app/http/controllers/files"
 	"github.com/allotroper/floqex/api/app/http/middlewares"
 
 	"github.com/gin-gonic/gin"
@@ -159,7 +161,11 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		storageRoutes := workspaceWithIdRoutes.Group("/storage")
 		{
 			storageController := new(storage.StorageController)
+			storageRoutes.POST("/check-upload", storageController.CheckUpload)
 			storageRoutes.POST("/upload-chunk", storageController.UploadChunk)
+			storageRoutes.GET("/settings", filepolicy.Workspace)
+			storageRoutes.PUT("/settings", filepolicy.SaveWorkspace)
+			files.RegisterWorkspace(storageRoutes)
 		}
 	}
 

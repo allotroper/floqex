@@ -32,6 +32,36 @@ export interface User {
   must_change_password: boolean
 }
 
+export interface FilePolicy {
+  revision: number
+  max_file_size_mb: number
+  chunk_size_mb: number
+}
+
+export interface ManagedFile {
+  id: string
+  name: string
+  extension: string
+  file_size: number
+  workspace_id: string
+  workspace_name: string
+  user_id: string
+  user_name: string
+  created_at: string
+  archived: boolean
+}
+
+export interface FileWorkspace {
+  id: string
+  name: string
+}
+
+export interface FileList {
+  items: ManagedFile[]
+  total: number
+  total_bytes: number
+}
+
 export const sessionKey = 'floqex.admin.session'
 export const expiredEvent = 'floqex-admin-expired'
 
@@ -45,7 +75,7 @@ export function errorText(error: unknown) {
   return error instanceof ApiError ? error.message : '暂时无法连接管理服务，请稍后重试。'
 }
 
-export async function request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+async function send(path: string, method: string, body?: unknown, signal?: AbortSignal) {
   const token = sessionStorage.getItem(sessionKey)
   const response = await fetch('/api/admin/v1' + path, {
     method,
@@ -55,14 +85,41 @@ export async function request<T>(path: string, method = 'GET', body?: unknown): 
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
     cache: 'no-store',
+    signal,
   })
   if (response.status === 401 && token && token === sessionStorage.getItem(sessionKey)) {
     sessionStorage.removeItem(sessionKey)
     window.dispatchEvent(new Event(expiredEvent))
   }
+  return response
+}
+
+export async function request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await send(path, method, body, signal)
   const result = await response.json()
   if (!response.ok || result.status !== 0) {
     throw new ApiError(result.message || '操作失败，请重试。', result.code, response.status)
   }
   return result.data
+}
+
+export const filesApi = {
+  list: (params: URLSearchParams, signal: AbortSignal) =>
+    request<FileList>('/files?' + params, 'GET', undefined, signal),
+  workspaces: (keyword: string, page: number, pageSize: number, signal: AbortSignal) =>
+    request<{ items: FileWorkspace[]; total: number }>('/files/workspaces?' + new URLSearchParams({
+      keyword, page: String(page), per_page: String(pageSize),
+    }), 'GET', undefined, signal),
+  rename: (id: string, name: string) => request('/files/' + encodeURIComponent(id) + '/name', 'PUT', { name }),
+  archive: (id: string, archived: boolean) => request('/files/' + encodeURIComponent(id) + '/archive', 'PUT', { archived }),
+  async download(id: string, signal: AbortSignal) {
+    const response = await send('/files/' + encodeURIComponent(id) + '/download', 'GET', undefined, signal)
+    if (!response.ok || !/^attachment\b/i.test(response.headers.get('Content-Disposition') ?? '')) {
+      const result = await response.json().catch(() => null)
+      throw new ApiError(result?.message || '下载失败，请稍后重试。', result?.code, response.status)
+    }
+    return response.blob()
+  },
+  settings: (signal: AbortSignal) => request<FilePolicy>('/settings/files', 'GET', undefined, signal),
+  saveSettings: (policy: FilePolicy) => request<FilePolicy>('/settings/files', 'PUT', policy),
 }

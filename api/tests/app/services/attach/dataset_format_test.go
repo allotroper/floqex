@@ -84,3 +84,32 @@ func TestDatasetUploadFormats(t *testing.T) {
 		}
 	}
 }
+
+func TestDatasetUploadStreamBoundaries(t *testing.T) {
+	const block = 64 << 10
+	for _, marker := range []string{"é", "中", "📄", "\uFFFD"} {
+		for split := 1; split <= len(marker); split++ {
+			content := strings.Repeat(" ", block-split) + marker + strings.Repeat(" ", block)
+			if err := attach.ValidateDatasetFile("txt", []byte(content)); err != nil {
+				t.Fatalf("valid text split at byte %d of %q: %v", split, marker, err)
+			}
+		}
+	}
+	for _, invalid := range []string{"\x00", "\xff", "\xe6\x96", "\x80\x80\x80\x80", "\xe6a"} {
+		if err := attach.ValidateDatasetFile("csv", []byte(strings.Repeat("x", block-1)+invalid)); err == nil {
+			t.Fatalf("accepted invalid text ending in %q", invalid)
+		}
+	}
+	if err := attach.ValidateDatasetFile("md", []byte(strings.Repeat("　", block))); err == nil {
+		t.Fatal("accepted all whitespace")
+	}
+	const signature = "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+	const marker = "W\x00o\x00r\x00d\x00D\x00o\x00c\x00u\x00m\x00e\x00n\x00t\x00\x00\x00"
+	prefix := signature + strings.Repeat("\x00", block-len(signature)-5)
+	if err := attach.ValidateDatasetFile("doc", []byte(prefix+marker)); err != nil {
+		t.Fatal("missed WordDocument marker across read boundary")
+	}
+	if err := attach.ValidateDatasetFile("doc", []byte(prefix+marker[:len(marker)-1])); err == nil {
+		t.Fatal("accepted incomplete WordDocument marker")
+	}
+}

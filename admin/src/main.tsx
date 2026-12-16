@@ -1,11 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, NavLink, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom'
-import { ArrowRight, KeyRound, LogOut, Settings2, ShieldCheck, UsersRound } from 'lucide-react'
+import { ArrowRight, FolderOpen, KeyRound, LogOut, Settings2, ShieldCheck, UsersRound } from 'lucide-react'
 import { errorText, expiredEvent, request, sessionKey, type Account, type LoginResult } from './api'
 import { Brand, LoadState, Message, Password, useNotice } from './ui'
 import SettingsPage, { SettingsLayout } from './Settings'
 import UsersPage from './Users'
+import FilesPage from './Files'
+import FileSettings from './FileSettings'
 import './style.css'
 
 function Credentials({ account, accept, message, inSettings = false }: {
@@ -130,6 +132,7 @@ function AdminLayout() {
         <section className="sidebar-group" aria-labelledby="sidebar-public-title">
           <h2 id="sidebar-public-title">前台系统</h2>
           <NavLink to="/users" title="用户管理"><UsersRound aria-hidden="true" /><span>用户管理</span></NavLink>
+          <NavLink to="/files" title="文件管理"><FolderOpen aria-hidden="true" /><span>文件管理</span></NavLink>
         </section>
         <section className="sidebar-group" aria-labelledby="sidebar-admin-title">
           <h2 id="sidebar-admin-title">管理后台</h2>
@@ -229,10 +232,12 @@ function App() {
           <Route path="/settings" element={<SettingsLayout />}>
             <Route index element={<SettingsPage key="policy" section="policy" refresh={refresh} />} />
             <Route path="mail" element={<SettingsPage key="mail" section="mail" refresh={refresh} />} />
+            <Route path="files" element={<FileSettings />} />
             <Route path="account" element={<AdminUserSettings account={account} saveUsername={saveUsername} acceptPassword={accept} />} />
             <Route path="password" element={<Navigate replace to="/settings/account" />} />
           </Route>
           <Route path="/users" element={<UsersPage />} />
+          <Route path="/files" element={<FilesPage />} />
           <Route path="/change-password" element={<Navigate replace to="/settings/account" />} />
         </Route>
         <Route path="*" element={<Navigate replace to="/settings" />} />

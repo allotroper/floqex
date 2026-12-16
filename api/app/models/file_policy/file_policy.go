@@ -1,0 +1,35 @@
+package file_policy
+
+import "time"
+
+const (
+	System     = "system"
+	MaxFileMB  = 100
+	MinChunkMB = 5
+	MaxChunkMB = 20
+)
+
+// All persisted settings are whole MiB. A smaller file is a single final part.
+type Limits struct {
+	MaxFileSizeMB int `gorm:"column:max_file_size_mb;not null" json:"max_file_size_mb"`
+	ChunkSizeMB   int `gorm:"column:chunk_size_mb;not null" json:"chunk_size_mb"`
+}
+
+func (l Limits) Valid() bool {
+	return l.MaxFileSizeMB >= 1 && l.MaxFileSizeMB <= MaxFileMB &&
+		l.ChunkSizeMB >= MinChunkMB && l.ChunkSizeMB <= MaxChunkMB
+}
+
+type Policy struct {
+	Scope    string `gorm:"primaryKey;size:64" json:"-"`
+	Revision int64  `gorm:"not null" json:"revision"`
+	Inherit  bool   `gorm:"not null" json:"inherit"`
+	Limits
+	UpdatedAt time.Time `json:"-"`
+}
+
+func (Policy) TableName() string { return "file_upload_policies" }
+
+func Default() Policy {
+	return Policy{Scope: System, Revision: 1, Limits: Limits{MaxFileSizeMB: 20, ChunkSizeMB: 5}}
+}

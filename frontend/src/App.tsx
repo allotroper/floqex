@@ -12,6 +12,7 @@ import Dashboard from '@/pages/Dashboard'
 import Apps from '@/pages/Apps'
 import Plaza from '@/pages/Plaza'
 import Datasets from '@/pages/Datasets'
+import Files from '@/pages/Files'
 import Providers from '@/pages/Providers'
 import Workspace from '@/pages/Workspace'
 import AppDetail from '@/pages/AppDetail'
@@ -52,6 +53,7 @@ function AppRoutes({ settings, refresh }: { settings: Bootstrap; refresh: () => 
         <Route path="plaza/apps/:appId/chat" element={<PlazaChat />} />
         <Route path="apps" element={<Apps />} />
         <Route path="datasets" element={<Datasets />} />
+        <Route path="files" element={<Files />} />
         <Route path="providers" element={<Providers />} />
         <Route path="workspace" element={<Workspace />} />
         <Route path="settings" element={<Settings />} />

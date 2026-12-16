@@ -77,6 +77,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			workspaceProviderRoutes.POST("/:provider_id/models", providerController.AddModel)
 			workspaceProviderRoutes.PUT("/:provider_id/models/:model_id", providerController.UpdateModel)
 			workspaceProviderRoutes.DELETE("/:provider_id/models/:model_id", providerController.RemoveModel)
+			workspaceProviderRoutes.POST("/:provider_id/models/:model_id/test", providerController.TestConnection)
 		}
 
 		appRoutes := workspaceWithIdRoutes.Group("/apps")

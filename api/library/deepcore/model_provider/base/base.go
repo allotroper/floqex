@@ -1,102 +1,69 @@
 package base
 
-import (
-	"encoding/json"
-	"reflect"
-
-	"github.com/allotroper/floqex/api/library/deepcore/model_provider/constant"
-)
+import "encoding/json"
 
 type Credential struct {
-	Host      string `json:"host" type:"url" base:"credential"`
-	SecretKey string `json:"secret_key" type:"string" base:"credential"`
+	Host      string `json:"host"`
+	SecretKey string `json:"secret_key"`
 }
 
 type Model struct {
-	Name string `json:"model_name" type:"string" base:"model"`
-	Type string `json:"model_type" type:"provider_type" base:"model"`
+	Name string `json:"model_name"`
+	Type string `json:"model_type"`
 }
 
 type BaseProvider struct {
-	Credential `base:"credential"`
-	Model      `base:"model"`
+	Credential
+	Model
 }
 
-func FlatMap(data interface{}, args ...string) map[string]interface{} {
-	result := make(map[string]interface{})
-	v := reflect.ValueOf(data)
-
-	if v.Kind() == reflect.Ptr {
-		v = v.Elem()
-	}
-	t := v.Type()
-
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-		val := v.Field(i)
-
-		if field.Anonymous && val.Kind() == reflect.Struct {
-			subMap := FlatMap(val.Interface(), args...)
-			for k, v := range subMap {
-				result[k] = v
-			}
-			continue
-		}
-
-		if len(args) > 0 {
-			baseTag := field.Tag.Get("base")
-			if baseTag != args[0] {
-				continue
-			}
-		}
-
-		jsonTag := field.Tag.Get("json")
-		if jsonTag != "" && jsonTag != "-" {
-			result[jsonTag] = val.Interface()
-		}
-	}
-	return result
+func (p *BaseProvider) GetConfig() map[string]any {
+	cfg := p.GetCredential()
+	cfg["model_name"], cfg["model_type"] = p.Name, p.Type
+	return cfg
 }
 
-func (p *BaseProvider) GetConfig() map[string]interface{} {
-	return FlatMap(p)
+func (p *BaseProvider) GetCredential() map[string]any {
+	return map[string]any{"host": p.Host, "secret_key": p.SecretKey}
 }
 
-func (p *BaseProvider) GetCredential() map[string]interface{} {
-	return FlatMap(p, constant.CREDENTIAL)
+func (p *BaseProvider) GetModel() map[string]any {
+	return map[string]any{"model_name": p.Name, "model_type": p.Type}
 }
 
-func (p *BaseProvider) GetModel() map[string]interface{} {
-	return FlatMap(p, constant.MODEL)
+// ChatParams keeps omitted sampling options distinct from explicit zeroes
+// across graph persistence, cloning, and RPC dispatch.
+type ChatParams struct {
+	Temperature    *float32 `json:"temperature,omitempty"`
+	MaxTokens      int      `json:"max_tokens,omitempty"`
+	TopP           *float32 `json:"top_p,omitempty"`
+	EnableThinking bool     `json:"enable_thinking"`
 }
 
-// MergeModelConfigs merges common runtime model params into model configs JSON.
-// It keeps original configs when JSON parsing/marshalling fails.
-func MergeModelConfigs(modelConfigs string, temperature float32, maxTokens int, topP float32, enableThinking bool) string {
-	var cfgMap map[string]any
-	if modelConfigs != "" && modelConfigs != "null" {
-		if err := json.Unmarshal([]byte(modelConfigs), &cfgMap); err != nil {
-			return modelConfigs
+func DefaultChatParams() ChatParams {
+	return ChatParams{Temperature: new(float32(0.7)), MaxTokens: 4096, TopP: new(float32(1))}
+}
+
+func MergeModelConfigs(configs json.RawMessage, params ChatParams) (string, error) {
+	var cfg map[string]any
+	if len(configs) > 0 {
+		if err := json.Unmarshal(configs, &cfg); err != nil {
+			return "", err
 		}
 	}
-	if cfgMap == nil {
-		cfgMap = make(map[string]any)
+	if cfg == nil {
+		cfg = make(map[string]any)
 	}
-	if maxTokens > 0 {
-		cfgMap["max_tokens"] = maxTokens
+	if params.MaxTokens != 0 {
+		cfg["max_tokens"] = params.MaxTokens
 	}
-	if temperature > 0 {
-		cfgMap["temperature"] = temperature
+	if params.Temperature != nil {
+		cfg["temperature"] = *params.Temperature
 	}
-	if topP > 0 {
-		cfgMap["top_p"] = topP
+	if params.TopP != nil {
+		cfg["top_p"] = *params.TopP
 	}
-
-	cfgMap["enable_thinking"] = enableThinking
-
-	data, err := json.Marshal(cfgMap)
-	if err != nil {
-		return modelConfigs
-	}
-	return string(data)
+	cfg["enable_thinking"] = params.EnableThinking
+	data, err := json.Marshal(cfg)
+	return string(data), err
 }

@@ -19,7 +19,7 @@ func attachEmbeddingProviderRuntime(workspaceId string, ds *store.Dataset, retri
 		err    error
 	)
 	if providerId != "" {
-		host, secret, err = providerSvc.ResolveWorkspaceProviderRuntimeByID(workspaceId, providerId)
+		host, secret, err = providerSvc.ResolveWorkspaceProviderRuntimeByID(workspaceId, providerId, constant.TextEmbedding)
 	} else {
 		if ds.Provider == "" || ds.Model == "" {
 			return

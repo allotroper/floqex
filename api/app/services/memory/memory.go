@@ -11,6 +11,7 @@ import (
 	datasetSvc "github.com/allotroper/floqex/api/app/services/dataset"
 	"github.com/allotroper/floqex/api/library/database"
 	deepmemory "github.com/allotroper/floqex/api/library/deepcore/memory"
+	modelbase "github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 
 	"gorm.io/gorm"
 )
@@ -37,12 +38,9 @@ type ShortTermWriteResult struct {
 }
 
 type SummaryModelConfig struct {
-	ProviderID     string
-	ModelID        string
-	Temperature    float32
-	MaxTokens      int
-	TopP           float32
-	EnableThinking bool
+	ProviderID string
+	ModelID    string
+	Params     modelbase.ChatParams
 }
 
 func WriteShortTermMemory(

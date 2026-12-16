@@ -6,6 +6,7 @@ import { getApiErrorMessage } from '@/api/client'
 import type { WorkspaceFile } from '@/api/files'
 import type { UploadStorage } from '@/api/datasetUpload'
 import DatasetFileUpload from '@/components/DatasetFileUpload'
+import { providerLabel } from '@/api/provider'
 import { workspaceApi, type Provider } from '@/api/workspace'
 import GroupedSelect, { type GroupedSelectGroup } from '@/components/GroupedSelect'
 import KnowledgeBaseRetrievalForm from '@/components/KnowledgeBaseRetrievalForm'
@@ -160,7 +161,7 @@ function DatasetCreateForm({ currentId, initialFile }: { currentId: string; init
                   })) ?? []
               return {
                 key: p.id,
-                title: p.provider_name,
+                title: providerLabel(p.provider_name),
                 subtitle: p.remark || undefined,
                 options: opts,
               }
@@ -214,7 +215,7 @@ function DatasetCreateForm({ currentId, initialFile }: { currentId: string; init
                   })) ?? []
               return {
                 key: p.id,
-                title: p.provider_name,
+                title: providerLabel(p.provider_name),
                 subtitle: p.remark || undefined,
                 options: opts,
               }

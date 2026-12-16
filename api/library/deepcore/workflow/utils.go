@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"fmt"
 	"reflect"
 	"regexp"
@@ -134,111 +135,74 @@ func pickStringOutput(outs *base.Outputs, name string) string {
 	}
 	for i := range outs.Data {
 		if outs.Data[i].Name == name && outs.Data[i].Value != nil {
-			if s, ok := (*outs.Data[i].Value).(string); ok {
-				return s
-			}
+			return fmt.Sprint(*outs.Data[i].Value)
 		}
 	}
 	return ""
 }
 
-// CollapseMirroredDuplicateAssistantText 若整段文本（按 rune）由完全相同的前后两半拼接而成，则反复折叠为一半。
-// 用于修复单个 output_message 已将同一答复拼接两遍、或上游把整段复制两次等情况。
-func CollapseMirroredDuplicateAssistantText(s string) string {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return s
-	}
-	for {
-		r := []rune(s)
-		n := len(r)
-		if n < 2 || n%2 != 0 {
-			break
-		}
-		h := n / 2
-		first := string(r[:h])
-		second := string(r[h:])
-		if first != second {
-			break
-		}
-		s = strings.TrimSpace(first)
-		if s == "" {
-			break
-		}
-	}
-	return s
-}
-
-func dedupeAssistantOutputFragments(frags []string) []string {
-	if len(frags) <= 1 {
-		return frags
-	}
-	seen := make(map[string]struct{}, len(frags))
-	out := make([]string, 0, len(frags))
-	for _, f := range frags {
-		k := strings.TrimSpace(f)
-		if k == "" {
+// Keep the final SSE payload and plaza history in graph order. Multiple output
+// nodes can mirror a result, but repetitions inside a model answer are data.
+func assistantOutputFragments(g Graph, results map[string]base.FinalResult) []string {
+	seen := make(map[string]bool)
+	var fragments []string
+	for _, n := range g.Nodes {
+		if nodeSlug(n) != "output_message" {
 			continue
 		}
-		if _, ok := seen[k]; ok {
+		id, ok := getNodeID(n)
+		if !ok {
 			continue
 		}
-		seen[k] = struct{}{}
-		out = append(out, f)
+		outs := results[id].Outputs
+		text := pickStringOutput(outs, "output")
+		if text == "" {
+			text = pickStringOutput(outs, "answer")
+		}
+		text = strings.TrimSpace(text)
+		if text != "" && !seen[text] {
+			seen[text] = true
+			fragments = append(fragments, text)
+		}
 	}
-	return out
+	return fragments
 }
 
 func AssistantOutputText(g Graph, r RunResult) string {
 	if r.Err != nil || len(r.ByNode) == 0 {
 		return ""
 	}
-	id2node := map[string]base.WorkflowNode{}
-	for _, n := range g.Nodes {
-		if id, ok := getNodeID(n); ok {
-			id2node[id] = n
-		}
-	}
-	var outFragments []string
-	for id, res := range r.ByNode {
-		n, ok := id2node[id]
-		if !ok || nodeSlug(n) != "output_message" {
-			continue
-		}
-		a := pickStringOutput(res.Outputs, "output")
-		if a == "" {
-			a = pickStringOutput(res.Outputs, "answer")
-		}
-		if a != "" {
-			outFragments = append(outFragments, a)
-		}
-	}
-	for i := range outFragments {
-		outFragments[i] = CollapseMirroredDuplicateAssistantText(outFragments[i])
-	}
-	outFragments = dedupeAssistantOutputFragments(outFragments)
-	if len(outFragments) == 0 {
-		return ""
-	}
-	var out string
-	if len(outFragments) == 1 {
-		out = outFragments[0]
-	} else {
-		out = strings.Join(outFragments, "\n")
-	}
-	return CollapseMirroredDuplicateAssistantText(out)
+	return strings.Join(assistantOutputFragments(g, r.ByNode), "\n")
 }
 
-func sendMessageEvent(ch chan<- any, text string, fromSel []string) {
-	_ = emitSSELine(ch, map[string]any{
+type eventStream struct {
+	ctx context.Context
+	ch  chan<- any
+}
+
+// Deliver a cancellation notice if the consumer is still connected, but never
+// wait on a full or abandoned channel after the request has ended.
+func (s eventStream) emit(payload any) {
+	select {
+	case s.ch <- payload:
+	case <-s.ctx.Done():
+		select {
+		case s.ch <- payload:
+		default:
+		}
+	}
+}
+
+func (s eventStream) sendMessageEvent(text string, fromSel []string) {
+	s.emit(map[string]any{
 		"event":                  "message",
 		"output":                 text,
 		"from_variable_selector": fromSel,
 	})
 }
 
-func sendNodeStartedEvent(ch chan<- any, nodeID, nodeType, title string, extra any) {
-	_ = emitSSELine(ch, map[string]any{
+func (s eventStream) sendNodeStartedEvent(nodeID, nodeType, title string, extra any) {
+	s.emit(map[string]any{
 		"event": "node_started",
 		"data": map[string]any{
 			"node_id": nodeID, "node_type": nodeType, "title": title,
@@ -246,12 +210,12 @@ func sendNodeStartedEvent(ch chan<- any, nodeID, nodeType, title string, extra a
 	})
 }
 
-func sendNodeFinishedEvent(ch chan<- any, nodeID, nodeType, title string, res base.FinalResult, elapsed float64) {
+func (s eventStream) sendNodeFinishedEvent(nodeID, nodeType, title string, res base.FinalResult, elapsed float64) {
 	status := "succeeded"
 	if res.Status != base.RunStatusSuccess {
 		status = "failed"
 	}
-	_ = emitSSELine(ch, map[string]any{
+	s.emit(map[string]any{
 		"event": "node_finished",
 		"data": map[string]any{
 			"node_id": nodeID, "node_type": nodeType, "title": title,
@@ -263,14 +227,14 @@ func sendNodeFinishedEvent(ch chan<- any, nodeID, nodeType, title string, res ba
 	})
 }
 
-func sendWorkflowStartedEvent(ch chan<- any, runID, wfID string, inputs any) {
-	_ = emitSSELine(ch, map[string]any{
+func (s eventStream) sendWorkflowStartedEvent(runID, wfID string, inputs any) {
+	s.emit(map[string]any{
 		"event": "workflow_started",
 		"data":  map[string]any{"id": runID, "workflow_id": wfID, "inputs": inputs},
 	})
 }
 
-func sendWorkflowFinishedEvent(ch chan<- any, runID, workflowID, status, errMsg string, results map[string]base.FinalResult, outputs map[string]any) {
+func (s eventStream) sendWorkflowFinishedEvent(runID, workflowID, status, errMsg string, results map[string]base.FinalResult, outputs map[string]any) {
 	if strings.TrimSpace(status) == "" {
 		status = "succeeded"
 	}
@@ -289,14 +253,14 @@ func sendWorkflowFinishedEvent(ch chan<- any, runID, workflowID, status, errMsg 
 		"exceptions_count": 0,
 		"files":            []any{},
 	}
-	_ = emitSSELine(ch, map[string]any{
+	s.emit(map[string]any{
 		"event": "workflow_finished",
 		"data":  data,
 	})
 }
 
-func sendMessageEndEvent(ch chan<- any, meta any) {
-	_ = emitSSELine(ch, map[string]any{
+func (s eventStream) sendMessageEndEvent(meta any) {
+	s.emit(map[string]any{
 		"event":    "message_end",
 		"metadata": meta,
 	})
@@ -313,16 +277,6 @@ func outputsToMap(outs *base.Outputs) map[string]any {
 		}
 	}
 	return m
-}
-
-func emitSSELine(ch chan<- any, payload any) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("emit sse failed: %v", r)
-		}
-	}()
-	ch <- payload
-	return nil
 }
 
 var re = regexp.MustCompile(`\{\{\s*([a-zA-Z0-9_-]+)\.([a-zA-Z0-9_-]+)\s*\}\}`)

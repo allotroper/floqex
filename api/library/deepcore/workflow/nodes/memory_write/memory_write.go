@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/allotroper/floqex/api/app/services/memory"
+	modelbase "github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/icons"
@@ -27,12 +28,7 @@ type SummaryModelConfig struct {
 	ModelName    string `json:"model_name,omitempty"`
 }
 
-type SummaryModelParams struct {
-	Temperature    float32 `json:"temperature"`
-	MaxTokens      int     `json:"max_tokens,omitempty"`
-	TopP           float32 `json:"top_p,omitempty"`
-	EnableThinking bool    `json:"enable_thinking,omitempty"`
-}
+type SummaryModelParams = modelbase.ChatParams
 
 func Create() *Node {
 	node := new(Node)
@@ -104,6 +100,11 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 			return
 		}
 
+		summaryModel := memory.SummaryModelConfig{
+			ProviderID: node.SummaryModel.ProviderID,
+			ModelID:    node.SummaryModel.ModelID,
+			Params:     node.SummaryModelParams,
+		}
 		if node.EnableShortTerm {
 			result, err := memory.WriteShortTermMemory(
 				ctx,
@@ -112,14 +113,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 					CompressRoundThreshold: 20,
 					CompressTokenThreshold: 3000,
 					CompressHourThreshold:  24,
-					SummaryModel: memory.SummaryModelConfig{
-						ProviderID:     node.SummaryModel.ProviderID,
-						ModelID:        node.SummaryModel.ModelID,
-						Temperature:    node.SummaryModelParams.Temperature,
-						MaxTokens:      node.SummaryModelParams.MaxTokens,
-						TopP:           node.SummaryModelParams.TopP,
-						EnableThinking: node.SummaryModelParams.EnableThinking,
-					},
+					SummaryModel:           summaryModel,
 				},
 			)
 			if err != nil {
@@ -137,14 +131,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 				ctx,
 				workspaceID, appID, userID, content,
 				memory.LongTermWriteOption{
-					SummaryModel: memory.SummaryModelConfig{
-						ProviderID:     node.SummaryModel.ProviderID,
-						ModelID:        node.SummaryModel.ModelID,
-						Temperature:    node.SummaryModelParams.Temperature,
-						MaxTokens:      node.SummaryModelParams.MaxTokens,
-						TopP:           node.SummaryModelParams.TopP,
-						EnableThinking: node.SummaryModelParams.EnableThinking,
-					},
+					SummaryModel: summaryModel,
 				},
 			)
 			if err != nil {

@@ -7,10 +7,12 @@ const (
 	Reranker      = "reranker"
 )
 
-// Provider Model Name
+// Provider protocol
 const (
-	OPENAI = "openai"
-	OLLAMA = "ollama"
+	OPENAI           = "openai"
+	OPENAI_RESPONSES = "openai-responses"
+	ANTHROPIC        = "anthropic"
+	GEMINI           = "gemini"
 )
 
 // Provider Field Type

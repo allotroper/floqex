@@ -9,8 +9,8 @@ import (
 )
 
 type RunReleasedAppRequest struct {
-	WorkspaceId    string          `valid:"workspace_id" uri:"workspace_id"`
-	AppId          string          `valid:"app_id" uri:"app_id"`
+	WorkspaceId    string          `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	AppId          string          `valid:"app_id" uri:"app_id" json:"-"`
 	Query          string          `valid:"query" json:"query"`
 	ConversationID string          `valid:"conversation_id" json:"conversation_id"`
 	Inputs         json.RawMessage `json:"inputs"`

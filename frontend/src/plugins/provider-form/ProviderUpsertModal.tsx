@@ -1,48 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { providerApi } from '@/api/provider'
+import { useId, useState } from 'react'
+import { KEEP_PROVIDER_KEY, providerApi, type ProviderModelType } from '@/api/provider'
 import { getApiErrorMessage } from '@/api/client'
-import { showToast } from '@/utils/toast'
 import type { Provider } from '@/api/workspace'
-import Select from '@/components/Select'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
-import { validateCredentialForm } from './plateValidation'
-
-function TrashIcon() {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M3 6h18" />
-      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
-      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-      <path d="M10 11v6" />
-      <path d="M14 11v6" />
-    </svg>
-  )
-}
-
-const PROVIDER_TYPE_OPTIONS = [
-  { value: 'llm', label: getModelTypeLabel('llm') },
-  { value: 'text-embedding', label: getModelTypeLabel('text-embedding') },
-  { value: 'reranker', label: getModelTypeLabel('reranker') },
-]
-
-type PlateMap = Record<string, Record<string, string[]>>
-
-function renderFieldLabel(key: string) {
-  if (key === 'host') return 'Host'
-  if (key === 'secret_key') return 'Secret Key'
-  if (key === 'model_name') return '模型名称'
-  if (key === 'model_type') return '模型类型'
-  return key
-}
+import { showToast } from '@/utils/toast'
+import ModelEditor, { type ModelRow } from './ModelEditor'
+import ProviderDialog from './ProviderDialog'
+import { normalizeHost, validateHost, validateKey, validateModels } from './plateValidation'
+import { useProviderProtocols } from './useProviderProtocols'
 
 export type ProviderUpsertMode = 'create' | 'edit'
 
@@ -58,527 +23,201 @@ export interface ProviderUpsertModalProps {
   editingProvider?: Provider | null
   onClose: () => void
   onSuccess?: (result: { createdModels: CreatedProviderModelRef[] }) => void
-  defaultModelTypeForNew?: 'llm' | 'text-embedding' | 'reranker'
-  omitModelSection?: boolean
+  defaultModelTypeForNew?: ProviderModelType
 }
 
-export default function ProviderUpsertModal({
-  workspaceId,
-  open,
-  mode,
-  editingProvider = null,
-  onClose,
-  onSuccess,
-  defaultModelTypeForNew,
-  omitModelSection = false,
+export default function ProviderUpsertModal(props: ProviderUpsertModalProps) {
+  if (!props.open || !props.workspaceId) return null
+  if (props.mode === 'edit' && props.editingProvider?.workspace_id !== props.workspaceId) return null
+  // 关闭或切换工作空间时销毁表单，避免在下一次打开时保留凭证。
+  return <ProviderForm key={`${props.workspaceId}:${props.editingProvider?.id ?? 'new'}`} {...props} />
+}
+
+function ProviderForm({
+  workspaceId, mode, editingProvider, onClose, onSuccess, defaultModelTypeForNew,
 }: ProviderUpsertModalProps) {
-  const skipModelSection = Boolean(omitModelSection) && mode === 'edit'
-
-  const [platesLoading, setPlatesLoading] = useState(false)
-  const [createError, setCreateError] = useState('')
-  const [creating, setCreating] = useState(false)
-  const [plateCredentialMap, setPlateCredentialMap] = useState<PlateMap>({})
-  const [plateModelMap, setPlateModelMap] = useState<PlateMap>({})
-  const [providerName, setProviderName] = useState('')
-  const [remark, setRemark] = useState('')
-  const [credentialFields, setCredentialFields] = useState<string[]>([])
-  const [credentialPlateTypes, setCredentialPlateTypes] = useState<Record<string, string[]>>({})
-  const [modelFields, setModelFields] = useState<string[]>([])
-  const [credentialForm, setCredentialForm] = useState<Record<string, string>>({})
-  const [credentialDirty, setCredentialDirty] = useState<Set<string>>(new Set())
-  const [credentialErrors, setCredentialErrors] = useState<Record<string, string>>({})
-  const [remarkError, setRemarkError] = useState('')
-  const [modelForms, setModelForms] = useState<Array<Record<string, string> & { id?: string }>>([])
-  const remarkGroupRef = useRef<HTMLDivElement>(null)
-  const remarkInputRef = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    if (!open || !remarkError) return
-    const id = requestAnimationFrame(() => {
-      remarkGroupRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      remarkInputRef.current?.focus()
-    })
-    return () => cancelAnimationFrame(id)
-  }, [open, remarkError])
-
-  useEffect(() => {
-    if (!open) return
-    const first = credentialFields.find((f) => credentialErrors[f])
-    if (!first) return
-    const id = requestAnimationFrame(() => {
-      document.getElementById(`provider-upsert-cred-${first}`)?.scrollIntoView({
-        behavior: 'smooth',
-        block: 'center',
-      })
-    })
-    return () => cancelAnimationFrame(id)
-  }, [open, credentialErrors, credentialFields])
-
-  useEffect(() => {
-    if (!open || !workspaceId) return
-    let cancelled = false
-    const load = async () => {
-      setCreateError('')
-      setRemark(editingProvider?.remark ?? '')
-      setCredentialForm({})
-      setCredentialDirty(new Set())
-      setModelForms([])
-      setCredentialFields([])
-      setCredentialPlateTypes({})
-      setCredentialErrors({})
-      setRemarkError('')
-      setModelFields([])
-      setPlateCredentialMap({})
-      setPlateModelMap({})
-      setPlatesLoading(true)
-      try {
-        const credRes = await providerApi.getPlates('credential')
-        if (cancelled) return
-        const credData = credRes.data.data
-        setPlateCredentialMap(credData)
-
-        let modelData: PlateMap = {}
-        if (!skipModelSection) {
-          const modelRes = await providerApi.getPlates('model')
-          if (cancelled) return
-          modelData = modelRes.data.data
-        }
-        setPlateModelMap(modelData)
-
-        const protocolKeys = Object.keys(credData)
-        const fromEdit =
-          mode === 'edit' &&
-          editingProvider?.provider_name &&
-          protocolKeys.includes(editingProvider.provider_name)
-        const providerKey = fromEdit
-          ? editingProvider!.provider_name
-          : (protocolKeys[0] ?? 'openai')
-        setProviderName(providerKey)
-        const credFieldsMap = credData[providerKey] ?? {}
-        const modelFieldsMap = modelData[providerKey] ?? {}
-        const credKeys = Object.keys(credFieldsMap)
-        const modelKeys = Object.keys(modelFieldsMap)
-        setCredentialFields(credKeys)
-        setCredentialPlateTypes(
-          credKeys.reduce<Record<string, string[]>>((acc, key) => {
-            const spec = credFieldsMap[key]
-            acc[key] = Array.isArray(spec) ? spec : ['string']
-            return acc
-          }, {}),
-        )
-        setModelFields(modelKeys)
-
-        const secret = editingProvider?.secret_config as Record<string, string> | undefined
-        setCredentialForm(
-          credKeys.reduce<Record<string, string>>((acc, key) => {
-            const v = secret && typeof secret[key] === 'string' ? secret[key] : ''
-            acc[key] = v
-            return acc
-          }, {}),
-        )
-        if (skipModelSection) {
-          setModelForms([])
-        } else {
-          const models = editingProvider?.models ?? []
-          if (mode === 'edit' && editingProvider) {
-            if (models.length > 0) {
-              setModelForms(
-                models.map((m) => ({
-                  id: m.id,
-                  ...modelKeys.reduce<Record<string, string>>((acc, key) => {
-                    if (key === 'model_name') acc[key] = m.model_name ?? ''
-                    else if (key === 'model_type') acc[key] = m.model_type ?? ''
-                    else
-                      acc[key] =
-                        (m.configs && typeof (m.configs as Record<string, unknown>)[key] === 'string'
-                          ? (m.configs as Record<string, string>)[key]
-                          : '') ?? ''
-                    return acc
-                  }, {}),
-                })),
-              )
-            } else {
-              setModelForms([
-                modelKeys.reduce<Record<string, string>>((acc, key) => {
-                  acc[key] = ''
-                  return acc
-                }, {}),
-              ])
-            }
-          } else {
-            setModelForms([
-              modelKeys.reduce<Record<string, string>>((acc, key) => {
-                if (key === 'model_type' && defaultModelTypeForNew) acc[key] = defaultModelTypeForNew
-                else acc[key] = ''
-                return acc
-              }, {}),
-            ])
-          }
-        }
-      } catch (err) {
-        if (!cancelled) setCreateError(getApiErrorMessage(err, '加载规则失败'))
-      } finally {
-        if (!cancelled) setPlatesLoading(false)
-      }
-    }
-    void load()
-    return () => {
-      cancelled = true
-    }
-  }, [
-    open,
-    workspaceId,
-    mode,
-    editingProvider?.id,
-    editingProvider?.provider_name,
-    defaultModelTypeForNew,
-    skipModelSection,
+  const id = useId()
+  const existing = mode === 'edit' ? editingProvider : null
+  const originalHost = existing?.secret_config?.host
+  const { protocols, active, loadError } = useProviderProtocols()
+  const [selected, setSelected] = useState(existing?.provider_name ?? '')
+  const [host, setHost] = useState(typeof originalHost === 'string' ? originalHost : '')
+  const [key, setKey] = useState('')
+  const [remark, setRemark] = useState(existing?.remark ?? '')
+  const [rows, setRows] = useState<ModelRow[]>([
+    { model_name: '', model_type: defaultModelTypeForNew ?? 'llm' },
   ])
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [submitted, setSubmitted] = useState(false)
 
-  const protocolOptions = useMemo(
-    () => Object.keys(plateCredentialMap).map((k) => ({ value: k, label: k })),
-    [plateCredentialMap],
+  const options = protocols?.filter((p) =>
+    (!defaultModelTypeForNew || p.modelTypes.includes(defaultModelTypeForNew)) &&
+    (existing?.models ?? rows).every((model) => p.modelTypes.some((t) => t === model.model_type)),
   )
+  const protocol = selected ? options?.find((p) => p.value === selected) : options?.[0]
+  const canReuse = !!existing && protocol?.value === existing.provider_name &&
+    typeof originalHost === 'string' && normalizeHost(host) === normalizeHost(originalHost)
+  const hostError = submitted && validateHost(host)
+  const keyError = submitted && validateKey(key, canReuse)
+  const remarkError = submitted && !remark.trim()
+  const setupError = loadError || (protocols && !protocol ? '当前供应没有可用的协议规范' : '')
 
-  const handleProtocolChange = useCallback(
-    (nextKey: string) => {
-      if (!nextKey || nextKey === providerName) return
-      setProviderName(nextKey)
-      setCredentialDirty(new Set())
-      setCredentialErrors({})
-      setCreateError('')
-      const credFieldsMap = plateCredentialMap[nextKey] ?? {}
-      const credKeys = Object.keys(credFieldsMap)
-      setCredentialFields(credKeys)
-      setCredentialPlateTypes(
-        credKeys.reduce<Record<string, string[]>>((acc, key) => {
-          const spec = credFieldsMap[key]
-          acc[key] = Array.isArray(spec) ? spec : ['string']
-          return acc
-        }, {}),
-      )
-      setCredentialForm(
-        credKeys.reduce<Record<string, string>>((acc, key) => {
-          acc[key] = ''
-          return acc
-        }, {}),
-      )
-      if (skipModelSection) {
-        setModelFields([])
-        setModelForms([])
-        return
-      }
-      const modelFieldsMap = plateModelMap[nextKey] ?? {}
-      const modelKeys = Object.keys(modelFieldsMap)
-      setModelFields(modelKeys)
-      setModelForms([
-        modelKeys.reduce<Record<string, string>>((acc, key) => {
-          if (key === 'model_type' && defaultModelTypeForNew) acc[key] = defaultModelTypeForNew
-          else acc[key] = ''
-          return acc
-        }, {}),
-      ])
-    },
-    [defaultModelTypeForNew, skipModelSection, plateCredentialMap, plateModelMap, providerName],
-  )
-
-  const addModelCard = () => {
-    setModelForms((prev) => [
-      ...prev,
-      modelFields.reduce<Record<string, string>>((acc, key) => {
-        acc[key] = ''
-        return acc
-      }, {}),
-    ])
+  function changeProtocol(value: string) {
+    if (!options?.some((p) => p.value === value)) return
+    setSelected(value)
+    setHost(value === existing?.provider_name && typeof originalHost === 'string' ? originalHost : '')
+    setKey('')
+    setSubmitted(false)
+    setError('')
   }
 
-  const removeModelCard = (index: number) => {
-    setModelForms((prev) => prev.filter((_, i) => i !== index))
-  }
-
-  const setModelFormAt = (index: number, key: string, value: string) => {
-    setModelForms((prev) => {
-      const next = [...prev]
-      const card = { ...next[index], [key]: value }
-      next[index] = card
-      return next
-    })
-  }
-
-  const handleSubmit = async () => {
-    if (!workspaceId) return
-    setCreateError('')
-    setRemarkError('')
-    setCredentialErrors({})
-
-    if (!remark.trim()) {
-      const msg = '请填写备注（必填，最多 50 字）'
-      setRemarkError(msg)
-      setCreateError(msg)
+  async function save() {
+    if (saving || !protocol) return
+    setSubmitted(true)
+    setError('')
+    if (validateHost(host) || validateKey(key, canReuse) || !remark.trim()) {
+      requestAnimationFrame(() => document.getElementById(id)?.querySelector<HTMLInputElement>('[aria-invalid="true"]')?.focus())
       return
     }
 
-    const credErrs = validateCredentialForm(credentialForm, credentialFields, credentialPlateTypes, {
-      mode,
-      credentialDirty,
-    })
-    if (Object.keys(credErrs).length > 0) {
-      setCredentialErrors(credErrs)
-      const credSummary = credentialFields
-        .filter((f) => credErrs[f])
-        .map((f) => `${renderFieldLabel(f)}：${credErrs[f]}`)
-        .join('；')
-      setCreateError(credSummary)
+    const models = rows.length === 1 && !rows[0].model_name.trim() && !defaultModelTypeForNew
+      ? []
+      : rows.map(({ model_name, model_type }) => ({ model_name: model_name.trim(), model_type }))
+    const invalid = validateModels(existing?.models ?? models, protocol)
+    if (invalid) {
+      setError(invalid)
+      return
+    }
+    if (defaultModelTypeForNew && !models.some((m) => m.model_type === defaultModelTypeForNew)) {
+      setError(`请至少添加一个${getModelTypeLabel(defaultModelTypeForNew)}模型`)
       return
     }
 
-    setCreating(true)
-    const createdModels: CreatedProviderModelRef[] = []
+    const payload = {
+      provider: protocol.value,
+      settings: { host: normalizeHost(host), secret_key: key.trim() || KEEP_PROVIDER_KEY },
+      remark: remark.trim(),
+    }
+    setSaving(true)
     try {
-      if (mode === 'edit' && editingProvider) {
-        const settings = Object.fromEntries(
-          Object.entries(credentialForm).map(([k, v]) => [
-            k,
-            k === 'secret_key' && !credentialDirty.has(k) ? '#HIDDEN#' : v,
-          ]),
-        )
-        await providerApi.updateProvider(workspaceId, editingProvider.id, {
-          provider: providerName,
-          settings,
-          remark: remark.trim(),
-          is_available: editingProvider.is_available,
+      let createdModels: CreatedProviderModelRef[] = []
+      if (existing) {
+        await providerApi.updateProvider(workspaceId, existing.id, {
+          ...payload, is_available: existing.is_available,
         })
-        if (!skipModelSection) {
-          for (const form of modelForms) {
-            const modelPayload = Object.fromEntries(
-              Object.entries(form).filter(([k]) => k !== 'id'),
-            ) as Record<string, string>
-            if (form.id) {
-              await providerApi.updateProviderModel(workspaceId, editingProvider.id, form.id, {
-                model: modelPayload,
-                is_available: true,
-              })
-            } else if (modelPayload.model_name?.trim()) {
-              const res = await providerApi.addProviderModel(workspaceId, editingProvider.id, {
-                model: modelPayload,
-              })
-              const m = res.data.data
-              if (m?.id && m?.model_type) {
-                createdModels.push({ id: m.id, model_type: m.model_type })
-              }
-            }
-          }
-        }
       } else {
-        const providerRes = await providerApi.createProvider(workspaceId, {
-          provider: providerName,
-          settings: credentialForm,
-          remark: remark.trim(),
-        })
-        const created = providerRes.data.data
-        if (created?.id && !skipModelSection) {
-          for (const form of modelForms) {
-            const modelPayload = Object.fromEntries(
-              Object.entries(form).filter(([k]) => k !== 'id'),
-            ) as Record<string, string>
-            if (modelPayload.model_name?.trim()) {
-              const res = await providerApi.addProviderModel(workspaceId, created.id, {
-                model: modelPayload,
-              })
-              const m = res.data.data
-              if (m?.id && m?.model_type) {
-                createdModels.push({ id: m.id, model_type: m.model_type })
-              }
-            }
-          }
-        }
+        const { data } = await providerApi.createProvider(workspaceId, { ...payload, models })
+        if (data.status !== 0 || !data.data?.id) throw new Error('未收到供应 ID，请刷新后核对')
+        createdModels = (data.data.models ?? []).map(({ id, model_type }) => ({ id, model_type }))
       }
-      showToast(mode === 'edit' ? '保存成功' : '创建成功', 'success')
+      if (!active.current) return
+      if (!existing && createdModels.length !== models.length) {
+        showToast('供应已创建，请在「管理模型」中核对模型配置', 'error')
+      } else {
+        showToast(existing ? '保存成功' : '创建成功', 'success')
+      }
       onSuccess?.({ createdModels })
       onClose()
     } catch (err) {
-      setCreateError(getApiErrorMessage(err, mode === 'edit' ? '更新失败' : '创建失败'))
+      if (active.current) setError(getApiErrorMessage(err, '保存失败'))
     } finally {
-      setCreating(false)
+      if (active.current) setSaving(false)
     }
   }
 
-  if (!open) return null
-
   return (
-    <div className="modal-backdrop" onClick={() => !creating && onClose()}>
-      <div className="modal" onClick={(e) => e.stopPropagation()}>
-        <h2>{mode === 'edit' ? '编辑模型供应' : '创建模型供应'}</h2>
-        <div className="modal-body">
-          <p className="text-muted">
-            {skipModelSection
-              ? '协议规范决定凭证字段，请按实际对接方式选择。模型请在保存供应后通过「管理模型」单独配置。'
-              : '协议规范决定凭证与模型配置字段，请按实际对接方式选择。'}
-          </p>
-          {createError ? (
-            <div className="error-msg provider-modal-summary-error" role="alert">
-              {createError}
-            </div>
-          ) : null}
-
+    <ProviderDialog
+      title={existing ? '编辑模型供应' : '创建模型供应'}
+      submitLabel={existing ? '保存' : '创建'}
+      busy={saving}
+      ready={!!protocol}
+      error={setupError || error}
+      onClose={onClose}
+      onSave={() => void save()}
+    >
+      {!protocols && !loadError && <p role="status">正在加载协议规范…</p>}
+      {protocol && (
+        <div id={id} onChange={() => setError('')}>
           <div className="form-group">
-            <label>协议规范</label>
-            <Select
-              value={providerName}
-              options={protocolOptions}
-              placeholder={platesLoading ? '加载中…' : '请选择协议'}
-              disabled={platesLoading || protocolOptions.length === 0}
-              onChange={handleProtocolChange}
-            />
+            <label htmlFor={`${id}-protocol`}>协议规范</label>
+            <select
+              id={`${id}-protocol`}
+              value={protocol.value}
+              onChange={(event) => changeProtocol(event.target.value)}
+            >
+              {options?.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
+            </select>
+            {options?.length !== protocols?.length && (
+              <span className="provider-hint">仅显示支持当前模型类型的协议</span>
+            )}
           </div>
-
-          <h3>凭证配置</h3>
-          {platesLoading ? (
-            <p>加载规则中...</p>
-          ) : (
-            credentialFields.map((field) => {
-              const hints = credentialPlateTypes[field] ?? []
-              const useUrlInput = hints.some((h) => String(h).toLowerCase() === 'url')
-              const err = credentialErrors[field]
-              return (
-                <div
-                  key={field}
-                  id={`provider-upsert-cred-${field}`}
-                  className={`form-group${err ? ' form-group--error' : ''}`}
-                >
-                  <label>{renderFieldLabel(field)}</label>
-                  <input
-                    type={field === 'secret_key' ? 'password' : useUrlInput ? 'url' : 'text'}
-                    value={credentialForm[field] ?? ''}
-                    onChange={(e) => {
-                      const val = e.target.value
-                      setCredentialForm((prev) => ({ ...prev, [field]: val }))
-                      setCredentialErrors((prev) => {
-                        if (!prev[field]) return prev
-                        const next = { ...prev }
-                        delete next[field]
-                        return next
-                      })
-                      setCreateError('')
-                      if (mode === 'edit') {
-                        setCredentialDirty((prev) => new Set(prev).add(field))
-                      }
-                    }}
-                    aria-invalid={Boolean(err)}
-                    autoComplete={field === 'secret_key' ? 'off' : undefined}
-                  />
-                  {err ? <span className="form-field-error">{err}</span> : null}
-                </div>
-              )
-            })
-          )}
-
-          {!skipModelSection ? (
-            <>
-              <div className="model-config-header">
-                <h3>模型配置</h3>
-                <button
-                  type="button"
-                  className="btn-add-model"
-                  onClick={addModelCard}
-                  title="增加模型"
-                  aria-label="增加模型"
-                >
-                  +
-                </button>
-              </div>
-              {platesLoading ? (
-                <p>加载规则中...</p>
-              ) : (
-                <div className="model-config-cards">
-                  {modelForms.map((form, index) => (
-                    <div key={form.id ?? index} className="model-config-card">
-                      <div className="model-config-card-head">
-                        <span className="model-config-card-title">模型 {index + 1}</span>
-                        {modelForms.length > 1 && (
-                          <button
-                            type="button"
-                            className="icon-btn icon-btn--danger model-config-card-remove"
-                            onClick={() => removeModelCard(index)}
-                            aria-label="移除该模型"
-                            title="移除该模型"
-                          >
-                            <TrashIcon />
-                          </button>
-                        )}
-                      </div>
-                      {modelFields.map((field) => (
-                        <div key={field} className="form-group">
-                          <label>{renderFieldLabel(field)}</label>
-                          {field === 'model_type' ? (
-                            <Select
-                              value={form[field] ?? ''}
-                              options={[{ value: '', label: '请选择类型' }, ...PROVIDER_TYPE_OPTIONS]}
-                              placeholder="请选择类型"
-                              onChange={(v) => setModelFormAt(index, field, v)}
-                            />
-                          ) : (
-                            <input
-                              type="text"
-                              value={form[field] ?? ''}
-                              onChange={(e) => setModelFormAt(index, field, e.target.value)}
-                            />
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </>
-          ) : null}
-
-          <div
-            ref={remarkGroupRef}
-            className={`form-group${remarkError ? ' form-group--error' : ''}`}
-          >
-            <label>
-              备注
-              <span className="form-label-required" aria-hidden="true">
-                *
-              </span>
-            </label>
+          <div className={`form-group${hostError ? ' form-group--error' : ''}`}>
+            <label htmlFor={`${id}-host`}>API 地址（Base URL）</label>
             <input
-              ref={remarkInputRef}
+              id={`${id}-host`}
+              type="url"
+              value={host}
+              placeholder={protocol.baseUrl}
+              autoComplete="off"
+              spellCheck={false}
+              required
+              aria-invalid={!!hostError}
+              aria-describedby={`${id}-host-hint`}
+              onChange={(event) => {
+                if (normalizeHost(host) !== normalizeHost(event.target.value)) setKey('')
+                setHost(event.target.value)
+              }}
+            />
+            <span id={`${id}-host-hint`} className="provider-hint">
+              可填写兼容网关地址。对话请求会自动追加 <code>{protocol.endpoint}</code>
+              {protocol.value === 'gemini' && '，流式请求使用 :streamGenerateContent'}
+            </span>
+            {hostError && <span className="form-field-error">{hostError}</span>}
+          </div>
+          <div className={`form-group${keyError ? ' form-group--error' : ''}`}>
+            <label htmlFor={`${id}-key`}>API 密钥</label>
+            <input
+              id={`${id}-key`}
+              type="password"
+              autoComplete="off"
+              value={key}
+              required={!canReuse}
+              placeholder={canReuse ? '已配置，留空保留原密钥' : '填写供应商提供的密钥'}
+              aria-invalid={!!keyError}
+              onChange={(event) => setKey(event.target.value)}
+            />
+            {existing && !canReuse && <span className="provider-hint">更改协议或地址后，请重新填写密钥</span>}
+            {keyError && <span className="form-field-error">{keyError}</span>}
+          </div>
+          <div className={`form-group${remarkError ? ' form-group--error' : ''}`}>
+            <label htmlFor={`${id}-remark`}>备注</label>
+            <input
+              id={`${id}-remark`}
               type="text"
-              value={remark}
+              placeholder="用于区分不同供应，最多 50 字"
               maxLength={50}
               required
-              aria-required="true"
-              aria-invalid={Boolean(remarkError)}
-              onChange={(e) => {
-                setRemark(e.target.value)
-                setRemarkError('')
-                setCreateError('')
-              }}
-              placeholder="用于区分不同的模型供应，例如：本地模型、在线模型（必填）"
+              value={remark}
+              aria-invalid={remarkError}
+              onChange={(event) => setRemark(event.target.value)}
             />
-            {remarkError ? <span className="form-field-error">{remarkError}</span> : null}
+            {remarkError && <span className="form-field-error">请填写备注</span>}
           </div>
+          {!existing && (
+            <ModelEditor
+              protocol={protocol}
+              rows={rows}
+              initialType={defaultModelTypeForNew}
+              optional={!defaultModelTypeForNew}
+              onChange={(next) => {
+                setRows(next)
+                setError('')
+              }}
+            />
+          )}
         </div>
-
-        <div className="modal-actions">
-          <button type="button" className="btn btn-secondary" onClick={onClose} disabled={creating}>
-            取消
-          </button>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => void handleSubmit()}
-            disabled={creating || platesLoading}
-          >
-            {creating ? '处理中…' : mode === 'edit' ? '保存' : '创建'}
-          </button>
-        </div>
-        <button type="button" className="modal-close" onClick={onClose} aria-label="关闭" disabled={creating}>
-          ×
-        </button>
-      </div>
-    </div>
+      )}
+    </ProviderDialog>
   )
 }

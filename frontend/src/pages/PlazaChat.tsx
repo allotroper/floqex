@@ -2,6 +2,7 @@ import { FormEvent, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, 
 import { Link, useParams } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import { consumeWorkflowStream, type WorkflowRunNode } from '@/api/workflow'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import {
   workspaceApi,
@@ -20,16 +21,8 @@ type ChatMessage = {
   content: string
   /** ISO 8601，来自服务端 created_at 或本地发送时刻 */
   sentAt?: string
-  nodeEvents?: RunNodeEvent[]
-}
-
-type RunNodeEvent = {
-  node_id: string
-  node_type: string
-  title: string
-  status: 'running' | 'succeeded' | 'failed'
-  elapsed_time?: number
-  error?: string
+  nodeEvents?: WorkflowRunNode[]
+  runError?: string
 }
 
 type StartInputField = {
@@ -81,7 +74,7 @@ function isVideoUrl(url: string): boolean {
   return u.endsWith('.mp4') || u.endsWith('.webm') || u.endsWith('.ogg') || u.endsWith('.mov')
 }
 
-function PlazaAssistantMessageBody({ content }: { content: string }) {
+function PlazaAssistantMessageBody({ content, failed }: { content: string; failed: boolean }) {
   const [thinkExpanded, setThinkExpanded] = useState(true)
   const parsed = useMemo(() => parseRedactedThinking(content), [content])
   const hasThink = Boolean(parsed.thinking)
@@ -141,8 +134,8 @@ function PlazaAssistantMessageBody({ content }: { content: string }) {
               <path d="M12 2a7 7 0 0 1 7 7c0 2.38-1.19 4.47-3 5.74V17a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-2.26C6.19 13.47 5 11.38 5 9a7 7 0 0 1 7-7z" />
               <line x1="9" y1="21" x2="15" y2="21" />
             </svg>
-            <span className="wf-run-think-title">{parsed.isThinking ? '思考中…' : '思考过程'}</span>
-            {parsed.isThinking && <span className="wf-run-think-dot" />}
+            <span className="wf-run-think-title">{!failed && parsed.isThinking ? '思考中…' : '思考过程'}</span>
+            {!failed && parsed.isThinking && <span className="wf-run-think-dot" />}
             <span className={`wf-run-node-chevron ${thinkExpanded ? 'wf-run-node-chevron--open' : ''}`}>
               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <polyline points="9 18 15 12 9 6" />
@@ -612,116 +605,28 @@ export default function PlazaChat() {
         conversation_id: conversationId || undefined,
         inputs: extraInputs,
       })
-      if (!response.ok || !response.body) {
-        throw new Error('运行失败')
-      }
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() ?? ''
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed.startsWith('data: ')) continue
-          const payload = trimmed.slice(6)
-          try {
-            const obj = JSON.parse(payload)
-            if (obj.event === 'node_started') {
-              const d = obj.data as { node_id?: string; title?: string; node_type?: string } | undefined
-              const nodeID = (d?.node_id || '').toString()
-              const title = (d?.title || d?.node_type || '未知节点').toString()
-              const nodeType = (d?.node_type || 'unknown').toString()
-              setMessages((prev) =>
-                prev.map((m) => {
-                  if (m.id !== assistantId) return m
-                  const events = m.nodeEvents ?? []
-                  if (events.some((n) => n.node_id === nodeID)) return m
-                  return {
-                    ...m,
-                    nodeEvents: [...events, { node_id: nodeID, node_type: nodeType, title, status: 'running' }],
-                  }
-                }),
-              )
-              continue
-            }
-            if (obj.event === 'message') {
-              const answerChunk = typeof obj.answer === 'string' ? obj.answer : ''
-              const outputChunk = typeof obj.output === 'string' ? obj.output : ''
-              const chunk = answerChunk || outputChunk
-              if (!chunk) continue
-              setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, content: `${m.content}${chunk}` } : m)),
-              )
-              continue
-            }
-            if (obj.event === 'node_finished' && obj.data) {
-              const d = obj.data as {
-                node_id?: string
-                title?: string
-                node_type?: string
-                status?: string
-                elapsed_time?: number
-                error?: string
-                outputs?: { conversation_id?: string }
-              }
-              const nodeID = (d.node_id || '').toString()
-              const ok = d.status === 'succeeded'
-              setMessages((prev) =>
-                prev.map((m) => {
-                  if (m.id !== assistantId) return m
-                  return {
-                    ...m,
-                    nodeEvents: (m.nodeEvents ?? []).map((n) =>
-                      n.node_id === nodeID
-                        ? {
-                            ...n,
-                            status: ok ? 'succeeded' : 'failed',
-                            elapsed_time: d.elapsed_time,
-                            error: d.error || undefined,
-                          }
-                        : n,
-                    ),
-                  }
-                }),
-              )
-              if (d.node_type === 'start' && typeof d.outputs?.conversation_id === 'string') {
-                setConversationId(d.outputs.conversation_id)
-              }
-              continue
-            }
-            if (obj.error) {
-              // ignore raw error message display, keep node status cards only
-            }
-          } catch {
-            // ignore non-JSON payload
-          }
-        }
-      }
-      setMessages((prev) =>
-        prev.map((m) => (m.id === assistantId ? { ...m, content: m.content || '（未返回内容）' } : m)),
-      )
-    } catch (err) {
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id === assistantId
-            ? {
-                ...m,
-                nodeEvents: [
-                  ...(m.nodeEvents ?? []),
-                  {
-                    node_id: `${assistantId}-failed`,
-                    node_type: 'workflow',
-                    title: getApiErrorMessage(err, '运行失败'),
-                    status: 'failed',
-                  },
-                ],
-              }
-            : m,
+      const result = await consumeWorkflowStream(response, {
+        onConversation: setConversationId,
+        onNodes: (nodes) => {
+          const nodeEvents = nodes.map(({ node_id, node_type, title, status, elapsed_time }) =>
+            ({ node_id, node_type, title, status, elapsed_time }),
+          )
+          setMessages((prev) => prev.map((m) => m.id === assistantId ? { ...m, nodeEvents } : m))
+        },
+        onMessage: (chunk) => setMessages((prev) =>
+          prev.map((m) => m.id === assistantId ? { ...m, content: m.content + chunk } : m),
         ),
+      })
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== assistantId) return m
+          if (result.status === 'succeeded') return { ...m, content: m.content || '（未返回内容）' }
+          return { ...m, runError: result.message }
+        }),
+      )
+    } catch {
+      setMessages((prev) =>
+        prev.map((m) => m.id === assistantId ? { ...m, runError: '无法连接工作流服务，请重试' } : m),
       )
     } finally {
       setRunning(false)
@@ -925,7 +830,8 @@ export default function PlazaChat() {
                 </div>
                 </div>
               )}
-              {msg.role === 'assistant' ? <PlazaAssistantMessageBody content={msg.content} /> : msg.content}
+              {msg.role === 'assistant' ? <PlazaAssistantMessageBody content={msg.content} failed={!!msg.runError} /> : msg.content}
+              {msg.runError && <div className="wf-run-error-msg" role="alert">{msg.runError}</div>}
             </div>
             {timeLabel ? (
               <time className="plaza-chat-msg-time" dateTime={msg.sentAt}>

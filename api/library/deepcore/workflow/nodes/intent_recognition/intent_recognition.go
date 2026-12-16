@@ -2,20 +2,17 @@ package intent_recognition
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
 
-	"github.com/allotroper/floqex/api/app/models/core_provider"
-	"github.com/allotroper/floqex/api/app/models/core_provider_model"
-	inferencePb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	modelbase "github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/icons"
 	nodeutils "github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/utils"
-	"github.com/allotroper/floqex/api/library/grpc"
 )
 
 type IntentMatchingItem struct {
@@ -23,12 +20,7 @@ type IntentMatchingItem struct {
 	NodeID string `json:"node_id"`
 }
 
-type ModelParams struct {
-	Temperature    float32 `json:"temperature"`
-	MaxTokens      int     `json:"max_tokens,omitempty"`
-	TopP           float32 `json:"top_p,omitempty"`
-	EnableThinking bool    `json:"enable_thinking,omitempty"`
-}
+type ModelParams = modelbase.ChatParams
 
 type Node struct {
 	base.Node
@@ -43,8 +35,6 @@ type Node struct {
 		Type  string `json:"type"`
 		Value string `json:"value"`
 	}
-
-	accum string
 }
 
 const builtInSystemPrompt = `你是一个意图识别助手。你的任务是根据用户输入，从预定义的意图列表中选出最匹配的意图，并返回该意图对应的节点 ID（node_id）。
@@ -71,11 +61,7 @@ func Create() (node *Node) {
 	node.Description = "基于大模型识别用户意图，将 query 分类到预设的意图之一"
 	node.IconSvg = icons.IntentRecognition
 	node.Slug = constant.NodeObjectSlugIntentRecognition
-	node.ModelParams = ModelParams{
-		Temperature: 0.7,
-		MaxTokens:   4096,
-		TopP:        1,
-	}
+	node.ModelParams = modelbase.DefaultChatParams()
 	node.Inputs = &base.Inputs{Data: []base.Input{
 		{Name: "query", Type: constant.ParameterTypeString},
 	}}
@@ -88,54 +74,6 @@ func Create() (node *Node) {
 func (node *Node) Convert() base.WorkflowNode {
 	node.Node.Convert()
 	return node
-}
-
-func loadProviderRuntime(providerID, modelID string) (providerName, host, secretKey, modelName, modelConfigs string, err error) {
-	provider := core_provider.Get(providerID)
-	if provider.ID == "" {
-		err = fmt.Errorf("provider not found: %s", providerID)
-		return
-	}
-	if !provider.IsAvailable {
-		err = fmt.Errorf("provider is unavailable: %s", providerID)
-		return
-	}
-
-	model := core_provider_model.Get(modelID)
-	if model.ID == "" {
-		err = fmt.Errorf("provider model not found: %s", modelID)
-		return
-	}
-	if model.ProviderId != provider.ID {
-		err = fmt.Errorf("provider and model mismatch: provider=%s model=%s", providerID, modelID)
-		return
-	}
-	if !model.IsAvailable {
-		err = fmt.Errorf("provider model is unavailable: %s", modelID)
-		return
-	}
-
-	providerName = provider.ProviderName
-	modelName = model.ModelName
-	host = fmt.Sprint(provider.SecretConfigData["host"])
-	modelConfigs = string(model.Configs)
-	if strings.TrimSpace(modelConfigs) == "" || modelConfigs == "null" {
-		if data, marshalErr := json.Marshal(model.ConfigsData); marshalErr == nil {
-			modelConfigs = string(data)
-		}
-	}
-
-	var secretCfg map[string]any
-	if unmarshalErr := json.Unmarshal(provider.SecretConfig, &secretCfg); unmarshalErr != nil {
-		err = fmt.Errorf("decode provider secret config failed: %w", unmarshalErr)
-		return
-	}
-	secretKey = fmt.Sprint(secretCfg["secret_key"])
-	if strings.TrimSpace(secretKey) == "" {
-		err = fmt.Errorf("provider secret_key is empty")
-		return
-	}
-	return
 }
 
 func (node *Node) buildIntentPrompt() string {
@@ -198,161 +136,52 @@ func (node *Node) normalizeMatchedNodeID(raw string) string {
 }
 
 func (node *Node) Run(ctx context.Context) base.NodeRunResult {
-	events := make(chan base.Event, 32)
+	ctx, cancel := context.WithCancel(ctx)
+	events := make(chan base.Event, 1)
 	finalCh := make(chan base.FinalResult, 1)
-	childCtx, childCancel := context.WithCancel(context.Background())
 	go func() {
-		select {
-		case <-ctx.Done():
-			childCancel()
-		case <-childCtx.Done():
+		defer cancel()
+		defer close(events)
+		out := node.Outputs
+		if out == nil {
+			out = &base.Outputs{}
 		}
-	}()
-
-	out := node.Outputs
-	if out == nil {
-		out = &base.Outputs{}
-	}
-
-	safeSend := func(ev base.Event) bool {
-		defer func() {
-			if r := recover(); r != nil {
-			}
-		}()
-		select {
-		case <-childCtx.Done():
-			return false
-		case events <- ev:
-			return true
-		}
-	}
-
-	go func() {
-		defer func() {
-			defer func() { _ = recover() }()
-			close(events)
-			childCancel()
-		}()
-
-		var accum strings.Builder
-
-		query := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "query"))
-		if query == "" {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "missing required parameter: query",
-			}
-			return
-		}
-
-		if len(node.IntentMatching) == 0 {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "intent_matching is required and must not be empty",
-			}
-			return
-		}
-		for i, item := range node.IntentMatching {
-			if strings.TrimSpace(item.Intent) == "" || strings.TrimSpace(item.NodeID) == "" {
-				finalCh <- base.FinalResult{
-					Status:  base.RunStatusFailed,
-					Inputs:  node.Inputs,
-					Outputs: out,
-					Error:   fmt.Sprintf("intent_matching[%d] must have both intent and node_id", i),
-				}
-				return
-			}
-		}
-
-		providerName, host, secretKey, modelName, modelConfigs, err := loadProviderRuntime(node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID)
+		answer, err := node.recognize(ctx)
 		if err != nil {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   err.Error(),
-			}
+			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
 			return
 		}
-
-		systemPrompt := node.buildIntentPrompt()
-
-		temperature := node.ModelParams.Temperature
-
-		modelConfigs = modelbase.MergeModelConfigs(
-			modelConfigs,
-			temperature,
-			node.ModelParams.MaxTokens,
-			node.ModelParams.TopP,
-			node.ModelParams.EnableThinking,
-		)
-
-		client := inferencePb.NewInferenceServiceClient(grpc.Connection)
-		req := &inferencePb.ChatGenerateWorkerRequest{
-			Provider:     providerName,
-			Host:         host,
-			SecretKey:    secretKey,
-			Model:        modelName,
-			SystemPrompt: systemPrompt,
-			UserPrompt:   query,
-			ModelConfigs: modelConfigs,
+		if strings.TrimSpace(answer) != "" {
+			events <- base.Event{OutputName: "matched_node_id", Append: answer}
 		}
-
-		resp, err := client.ChatGenerateWorker(childCtx, req)
-		if err != nil {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   err.Error(),
-			}
-			return
-		}
-
-		if strings.TrimSpace(resp.GetError()) != "" {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   resp.GetError(),
-			}
-			return
-		}
-
-		ans := resp.GetAnswer()
-		accum.WriteString(ans)
-		if strings.TrimSpace(ans) != "" {
-			_ = safeSend(base.Event{
-				OutputName: "matched_node_id",
-				Append:     ans,
-			})
-		}
-
-		matchedNodeID := node.normalizeMatchedNodeID(accum.String())
-		v := any(matchedNodeID)
-		if o := nodeutils.FindOutput(out, "matched_node_id"); o != nil {
-			nodeutils.SetOutputValue(o, v)
-		} else {
-			out.Data = append(out.Data, base.Output{
-				Name:  "matched_node_id",
-				Type:  constant.ParameterTypeString,
-				Value: &v,
-			})
-		}
-
-		finalCh <- base.FinalResult{
-			Status:  base.RunStatusSuccess,
-			Inputs:  node.Inputs,
-			Outputs: out,
-		}
+		nodeutils.SetStringOutput(out, "matched_node_id", node.normalizeMatchedNodeID(answer))
+		finalCh <- base.FinalResult{Status: base.RunStatusSuccess, Inputs: node.Inputs, Outputs: out}
 	}()
+	return base.NodeRunResult{Events: events, Final: func() base.FinalResult { return <-finalCh }, Cancel: cancel}
+}
 
-	return base.NodeRunResult{
-		Events: events,
-		Final:  func() base.FinalResult { return <-finalCh },
+func (node *Node) recognize(ctx context.Context) (string, error) {
+	query := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "query"))
+	if query == "" {
+		return "", errors.New("missing required parameter: query")
 	}
+	if len(node.IntentMatching) == 0 {
+		return "", errors.New("intent_matching is required and must not be empty")
+	}
+	for i, item := range node.IntentMatching {
+		if strings.TrimSpace(item.Intent) == "" || strings.TrimSpace(item.NodeID) == "" {
+			return "", fmt.Errorf("intent_matching[%d] must have both intent and node_id", i)
+		}
+	}
+	req, err := providerSvc.NewChatRequest(ctx, node.WorkspaceID, node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID, node.ModelParams)
+	if err != nil {
+		return "", err
+	}
+	req.SystemPrompt = node.buildIntentPrompt()
+	req.UserPrompt = query
+	resp, err := providerSvc.GenerateChat(ctx, req)
+	if err != nil {
+		return "", err
+	}
+	return resp.GetAnswer(), nil
 }

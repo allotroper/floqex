@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Box, Cpu, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { workspaceApi, type Provider } from '@/api/workspace'
-import { providerApi } from '@/api/provider'
+import { KEEP_PROVIDER_KEY, providerApi, providerLabel } from '@/api/provider'
 import { getApiErrorMessage } from '@/api/client'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
@@ -12,19 +12,12 @@ import { showToast } from '@/utils/toast'
 import './resources.css'
 import './management.css'
 
-/** 与 api/app/define/define.go VisibleHidden 一致，列表侧更新供应时占位密钥需传 #HIDDEN# */
-const MASKED_SECRET_PLACEHOLDER = '******************'
-
-function credentialSettingsForUpdate(p: Provider): Record<string, unknown> {
-  const raw = { ...(p.secret_config as Record<string, unknown> | undefined) }
-  const sk = raw.secret_key
-  if (typeof sk === 'string' && sk === MASKED_SECRET_PLACEHOLDER) {
-    raw.secret_key = '#HIDDEN#'
-  }
-  return raw
+export default function Providers() {
+  const { currentId } = useWorkspace()
+  return <ProviderList key={currentId} />
 }
 
-export default function Providers() {
+function ProviderList() {
   const { currentId, workspaces } = useWorkspace()
   const [providers, setProviders] = useState<Provider[]>([])
   const [loading, setLoading] = useState(true)
@@ -47,40 +40,27 @@ export default function Providers() {
     }
   }, [modelsModalProviderId, modelsModalProvider])
 
-  useEffect(() => {
-    if (!currentId) {
-      setLoading(false)
-      return
-    }
-    const load = async () => {
-      setLoading(true)
-      setError('')
-      try {
-        const { data } = await workspaceApi.getProviders(currentId)
-        if (data.status === 0 && data.data) {
-          setProviders(data.data ?? [])
-        }
-      } catch {
-        setError('加载失败')
-      } finally {
-        setLoading(false)
-      }
-    }
-    load()
-  }, [currentId])
-
-  const refreshProviders = async () => {
+  const requestVersion = useRef(0)
+  const refreshProviders = useCallback(async () => {
     if (!currentId) return
+    const version = ++requestVersion.current
     try {
       const { data } = await workspaceApi.getProviders(currentId)
-      if (data.status === 0 && data.data) {
-        setError('')
-        setProviders(data.data ?? [])
-      }
+      if (version !== requestVersion.current) return
+      setError('')
+      if (data.status !== 0 || (data.data != null && !Array.isArray(data.data))) throw new Error('供应列表无效')
+      setProviders(data.data ?? [])
     } catch {
-      setError('加载失败')
+      if (version === requestVersion.current) setError('加载失败')
+    } finally {
+      if (version === requestVersion.current) setLoading(false)
     }
-  }
+  }, [currentId])
+
+  useEffect(() => {
+    void refreshProviders()
+    return () => { requestVersion.current++ }
+  }, [refreshProviders])
 
   const openCreateModal = () => {
     if (!currentId) return
@@ -100,14 +80,17 @@ export default function Providers() {
   }
 
   const handleToggleProvider = async (p: Provider) => {
-    if (!currentId || togglingProviderId === p.id) return
+    if (!currentId || togglingProviderId) return
     const next = !p.is_available
     setTogglingProviderId(p.id)
     setProviders((prev) => prev.map((x) => (x.id === p.id ? { ...x, is_available: next } : x)))
     try {
       await providerApi.updateProvider(currentId, p.id, {
         provider: p.provider_name,
-        settings: credentialSettingsForUpdate(p),
+        settings: {
+          host: typeof p.secret_config?.host === 'string' ? p.secret_config.host : '',
+          secret_key: KEEP_PROVIDER_KEY,
+        },
         remark: p.remark,
         is_available: next,
       })
@@ -115,9 +98,7 @@ export default function Providers() {
       setProviders((prev) =>
         prev.map((x) => (x.id === p.id ? { ...x, is_available: p.is_available } : x)),
       )
-      const msg = getApiErrorMessage(err, '更新失败')
-      setError(msg)
-      showToast(msg, 'error')
+      showToast(getApiErrorMessage(err, '更新失败'), 'error')
     } finally {
       setTogglingProviderId(null)
     }
@@ -161,7 +142,9 @@ export default function Providers() {
       ) : loading ? (
         <p className="text-muted" role="status">加载中…</p>
       ) : error ? (
-        <div className="error-msg" role="alert">{error}</div>
+        <div className="error-msg" role="alert">
+          {error} <button type="button" className="btn-link" onClick={() => void refreshProviders()}>重试</button>
+        </div>
       ) : providers.length === 0 ? (
         <div className="resource-empty">
           <span className="resource-icon"><Cpu size={30} strokeWidth={1.7} aria-hidden /></span>
@@ -196,8 +179,8 @@ export default function Providers() {
                 return (
                   <tr key={p.id}>
                     <td>
-                      <span className="providers-table__name" title={p.provider_name}>
-                        {p.provider_name}
+                      <span className="providers-table__name" title={providerLabel(p.provider_name)}>
+                        {providerLabel(p.provider_name)}
                       </span>
                     </td>
                     <td>
@@ -262,8 +245,8 @@ export default function Providers() {
                           type="button"
                           role="switch"
                           aria-checked={p.is_available}
-                          aria-label={`启用供应 ${p.remark || p.provider_name}`}
-                          disabled={togglingProviderId === p.id}
+                          aria-label={`启用供应 ${p.remark || providerLabel(p.provider_name)}`}
+                          disabled={!!togglingProviderId}
                           className={`kb-step2-switch kb-step2-switch--sm ${p.is_available ? 'kb-step2-switch--on' : ''}`}
                           onClick={() => void handleToggleProvider(p)}
                         >
@@ -276,6 +259,7 @@ export default function Providers() {
                         <button
                           type="button"
                           className="icon-btn"
+                          disabled={togglingProviderId === p.id}
                           onClick={() => openEditModal(p)}
                           aria-label="编辑"
                           title="编辑"
@@ -285,6 +269,7 @@ export default function Providers() {
                         <button
                           type="button"
                           className="icon-btn"
+                          disabled={togglingProviderId === p.id}
                           onClick={() => setModelsModalProviderId(p.id)}
                           aria-label="管理模型"
                           title="管理模型"
@@ -294,6 +279,7 @@ export default function Providers() {
                         <button
                           type="button"
                           className="icon-btn icon-btn--danger"
+                          disabled={togglingProviderId === p.id}
                           onClick={() => setShowDeleteId(p.id)}
                           aria-label="删除"
                           title="删除"
@@ -316,7 +302,6 @@ export default function Providers() {
           open={showUpsertModal}
           mode={editingProvider ? 'edit' : 'create'}
           editingProvider={editingProvider}
-          omitModelSection
           onClose={closeUpsertModal}
           onSuccess={() => void refreshProviders()}
         />

@@ -14,6 +14,7 @@ import {
   type ProcessRulePayload,
   type RetrievalMethodPayload,
 } from '@/api/dataset'
+import { providerLabel } from '@/api/provider'
 import { workspaceApi, type Provider } from '@/api/workspace'
 import GroupedSelect, { type GroupedSelectGroup } from '@/components/GroupedSelect'
 import ConfirmDialog from '@/components/ConfirmDialog'
@@ -337,7 +338,7 @@ function DatasetView({ workspaceId, datasetId }: { workspaceId: string; datasetI
                   })) ?? []
               return {
                 key: p.id,
-                title: p.provider_name,
+                title: providerLabel(p.provider_name),
                 subtitle: p.remark || undefined,
                 options: opts,
               }
@@ -389,7 +390,7 @@ function DatasetView({ workspaceId, datasetId }: { workspaceId: string; datasetI
                   })) ?? []
               return {
                 key: p.id,
-                title: p.provider_name,
+                title: providerLabel(p.provider_name),
                 subtitle: p.remark || undefined,
                 options: opts,
               }

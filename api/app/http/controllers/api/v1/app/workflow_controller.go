@@ -130,7 +130,6 @@ func (con *WorkflowController) Run(c *gin.Context) {
 	assigned := workflow.AssignStartNodeInputs(graphToRun, startInputs)
 	logger.DebugString("RunAppWorkflow", "start_inputs_assigned", fmt.Sprintf("count=%d", assigned))
 	logger.DebugString("RunAppWorkflow", "run_context_assigned", fmt.Sprintf("count=%d", assignedCtx))
-	logger.DebugJSON("RunAppWorkflow", "start_inputs", startInputs)
 
 	runID := uuid.NewString()
 	runStreamWorkflow(c, appWorkflow, graphToRun, runID)
@@ -181,42 +180,15 @@ func runStreamWorkflow(c *gin.Context, appWorkflow core_app_workflow.CoreAppWork
 		logger.WarnString(moduleName, "graph_stats", "graph_data is nil")
 	}
 
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
 	go func() {
 		logger.DebugString(moduleName, "status", "workflow execution started")
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		svc.RegisterRunCancel(runID, cancel)
 		defer svc.UnregisterRunCancel(runID)
-		go func() {
-			<-c.Request.Context().Done()
-			cancel()
-		}()
 		result := workflow.RunGraph(ctx, *graphToRun, runOption, streamChan)
 		logger.DebugString(moduleName, "status", "workflow execution finished")
 		logger.DebugString(moduleName, "summary", fmt.Sprintf("result_nodes=%d has_error=%t", len(result.ByNode), result.Err != nil))
-		for nodeID, nodeResult := range result.ByNode {
-			logger.DebugJSON(moduleName, "node_result", map[string]any{
-				"node_id": nodeID,
-				"status":  nodeResult.Status,
-				"error":   nodeResult.Error,
-				"inputs":  nodeResult.Inputs,
-				"outputs": nodeResult.Outputs,
-			})
-		}
-		if result.Err != nil && ctx.Err() == nil {
-			go func() {
-				defer func() {
-					if r := recover(); r != nil {
-						return
-					}
-				}()
-				select {
-				case streamChan <- map[string]any{"error": result.Err.Error()}:
-					logger.ErrorString(moduleName, "error", fmt.Sprintf("Error running workflow: %v", result.Err))
-				default:
-				}
-			}()
-		}
 	}()
 
 	c.Stream(func(w io.Writer) bool {

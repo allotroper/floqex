@@ -25,6 +25,9 @@ func NewEntity(provider string, model string, modelType string) (*Entity, error)
 		return nil, errors.New("modelType is empty")
 	}
 
+	if !model_provider.SupportsModelType(provider, modelType) {
+		return nil, errors.New("unsupported model type for provider")
+	}
 	p, err := model_provider.Register(provider, nil)
 	if err != nil {
 		return nil, err

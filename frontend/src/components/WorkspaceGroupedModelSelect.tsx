@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { providerLabel, type ProviderModelType } from '@/api/provider'
 import { workspaceApi, type Provider } from '@/api/workspace'
 import GroupedSelect, { type GroupedSelectGroup } from '@/components/GroupedSelect'
 import { ProviderUpsertModal, type CreatedProviderModelRef } from '@/plugins/provider-form'
@@ -10,7 +11,7 @@ export type ProviderModelSelection = {
   model_name?: string
 }
 
-export type WorkspaceModelType = 'llm' | 'text-embedding' | 'reranker'
+export type WorkspaceModelType = ProviderModelType
 
 function buildGroupsAndMeta(
   providers: Provider[],
@@ -45,7 +46,7 @@ function buildGroupsAndMeta(
           })) ?? []
       return {
         key: p.id,
-        title: p.provider_name,
+        title: providerLabel(p.provider_name),
         subtitle: p.remark || undefined,
         options: opts,
       }
@@ -90,6 +91,13 @@ export default function WorkspaceGroupedModelSelect({
 
   const [providerUpsertOpen, setProviderUpsertOpen] = useState(false)
   const pendingModelIdRef = useRef<string | null>(null)
+  const requestVersion = useRef(0)
+
+  useEffect(() => {
+    pendingModelIdRef.current = null
+    setProviderUpsertOpen(false)
+    return () => { requestVersion.current++ }
+  }, [workspaceId, modelType])
 
   useEffect(() => {
     const id = pendingModelIdRef.current
@@ -106,11 +114,12 @@ export default function WorkspaceGroupedModelSelect({
   }, [modelMeta, onChange])
 
   const handleCreated = async ({ createdModels }: { createdModels: CreatedProviderModelRef[] }) => {
+    const version = ++requestVersion.current
     const m = createdModels.find((x) => x.model_type === modelType)
     if (m) pendingModelIdRef.current = m.id
     try {
       const { data } = await workspaceApi.getProviders(workspaceId, { model_type: modelType })
-      if (Array.isArray(data.data)) {
+      if (version === requestVersion.current && Array.isArray(data.data)) {
         onProvidersUpdated(data.data)
       }
     } catch {

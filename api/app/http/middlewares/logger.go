@@ -29,7 +29,9 @@ func Logger() gin.HandlerFunc {
 		// Credentials and tokens must never be buffered in the access log.
 		path := c.Request.URL.Path
 		sensitive := strings.HasPrefix(path, "/admin/") || strings.HasPrefix(path, "/v1/auth/") ||
-			path == "/v1/user" || strings.HasPrefix(path, "/v1/user/")
+			path == "/v1/user" || strings.HasPrefix(path, "/v1/user/") ||
+			strings.HasPrefix(path, "/v1/plaza/") ||
+			strings.HasPrefix(path, "/v1/workspace/") && (strings.Contains(path, "/providers") || strings.Contains(path, "/workflows/"))
 		// 获取 response 内容
 		w := &responseBodyWriter{body: &bytes.Buffer{}, ResponseWriter: c.Writer}
 		if !sensitive {

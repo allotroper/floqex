@@ -50,6 +50,25 @@ Floqex 的设计目标是把 AI 应用从“单点调用模型”升级为“可
   </tbody>
 </table>
 
+## 配置模型供应
+
+在工作空间打开「模型供应 → 创建模型供应」，按服务端提供的接口选择「协议规范」。输入框中的示例地址仅作提示，请手动填写实际 API 地址、密钥和备注。可以一次添加多个模型 ID。供应与首批模型一起保存，任何一项失败都不会留下半条配置。
+
+| 协议规范 | API 地址示例（Base URL） | 对话时自动追加的路径 | 鉴权 |
+| --- | --- | --- | --- |
+| [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create/) | `https://api.openai.com/v1` | `/chat/completions` | Bearer |
+| [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create/) | `https://api.openai.com/v1` | `/responses` | Bearer |
+| [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `https://api.anthropic.com/v1` | `/messages` | `x-api-key`，版本 `2023-06-01` |
+| [Gemini API](https://ai.google.dev/api/generate-content) | `https://generativelanguage.googleapis.com/v1beta` | `/models/{模型ID}:generateContent`，流式使用 `:streamGenerateContent?alt=sse` | `x-goog-api-key` |
+
+- 使用兼容网关时，请填写推理微服务可以访问的受信任基址，保留网关前缀与版本路径。地址中不要填写完整的对话端点、密钥、查询参数或片段。Gemini 模型 ID 可以带一个 `models/` 前缀。
+- 四种协议都支持文本生成，可用于工作流 LLM、意图识别和记忆总结。Embedding 和 Reranker 仍在原有的 OpenAI Chat Completions 兼容供应下配置，实际能力取决于网关。
+- 在「管理模型」里，对已保存且启用的语言模型点击「测试连接」。系统会发送一次固定的简短请求，最多等待 30 秒，收到完整的非空文本后显示耗时。这次请求可能产生费用。要核对流式输出和思考模式，可在工作流中选择该模型调试。
+- 思考模式取决于模型能力。Responses 请求推理摘要，Gemini 请求返回思考摘要。Claude 4.6 及更新系列使用自适应思考，手动思考模式预留 1024 个 token，最大输出需大于 1024。关闭开关时工作流隐藏独立的思考内容，模型仍可能在内部推理。
+- 编辑时保留协议与地址可留空密钥。更换协议或地址必须重新输入密钥，若已有模型类型不兼容，请另建供应。修改供应会影响引用同一供应 ID 的已发布工作流。
+
+本次协议扩展无需迁移数据库。原有 `openai` 保持 Chat Completions，另外三种协议的标识为 `openai-responses`、`anthropic`、`gemini`。已有实例请先更新并重建推理微服务，再更新 API，最后发布前台。默认 Compose 更新微服务时需设置 `MICROSERVICE_REBUILD=true`，前台需重新构建并完成静态文件复制。回退旧版前请先将使用新协议的工作流切换到兼容的供应并重新发布，保留原配置备份。
+
 ## 知识库文件导入
 
 在「知识库」中创建知识库，或进入已有知识库的「文档」页添加文件。一次上传一个文件，默认上限为 20 MiB。创建时可先预览分段，保存后在文档列表查看处理状态。等索引完成后，用原稿中的独特编号做一次命中测试。

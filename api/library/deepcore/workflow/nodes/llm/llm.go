@@ -2,21 +2,17 @@ package llm
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"io"
+	"errors"
 	"strings"
 
-	"github.com/allotroper/floqex/api/app/models/core_provider"
-	"github.com/allotroper/floqex/api/app/models/core_provider_model"
 	inferencePb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	modelbase "github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"github.com/allotroper/floqex/api/library/deepcore/prompt"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/icons"
 	nodeutils "github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/utils"
-	"github.com/allotroper/floqex/api/library/grpc"
 )
 
 type Node struct {
@@ -56,12 +52,7 @@ type ProviderConfig struct {
 	ModelType    string `json:"model_type,omitempty"`
 }
 
-type ModelParams struct {
-	Temperature    float32 `json:"temperature"`
-	MaxTokens      int     `json:"max_tokens,omitempty"`
-	TopP           float32 `json:"top_p,omitempty"`
-	EnableThinking bool    `json:"enable_thinking,omitempty"`
-}
+type ModelParams = modelbase.ChatParams
 
 func Create() (node *Node) {
 	node = new(Node)
@@ -70,11 +61,7 @@ func Create() (node *Node) {
 	node.Description = "大模型"
 	node.IconSvg = icons.LLM
 	node.Slug = constant.NodeObjectSlugLLM
-	node.ModelParams = ModelParams{
-		Temperature: 0.7,
-		MaxTokens:   4096,
-		TopP:        1,
-	}
+	node.ModelParams = modelbase.DefaultChatParams()
 	node.Inputs = &base.Inputs{
 		Data: []base.Input{
 			{Name: "input", Type: constant.ParameterTypeString},
@@ -93,338 +80,116 @@ func (node *Node) Convert() base.WorkflowNode {
 	return node
 }
 
-func loadProviderRuntime(providerID, modelID string) (providerName, host, secretKey, modelName, modelConfigs string, err error) {
-	provider := core_provider.Get(providerID)
-	if provider.ID == "" {
-		err = fmt.Errorf("provider not found: %s", providerID)
-		return
-	}
-	if !provider.IsAvailable {
-		err = fmt.Errorf("provider is unavailable: %s", providerID)
-		return
-	}
-
-	model := core_provider_model.Get(modelID)
-	if model.ID == "" {
-		err = fmt.Errorf("provider model not found: %s", modelID)
-		return
-	}
-	if model.ProviderId != provider.ID {
-		err = fmt.Errorf("provider and model mismatch: provider=%s model=%s", providerID, modelID)
-		return
-	}
-	if !model.IsAvailable {
-		err = fmt.Errorf("provider model is unavailable: %s", modelID)
-		return
-	}
-
-	providerName = provider.ProviderName
-	modelName = model.ModelName
-	host = fmt.Sprint(provider.SecretConfigData["host"])
-	modelConfigs = string(model.Configs)
-	if strings.TrimSpace(modelConfigs) == "" || modelConfigs == "null" {
-		if data, marshalErr := json.Marshal(model.ConfigsData); marshalErr == nil {
-			modelConfigs = string(data)
-		}
-	}
-
-	var secretCfg map[string]any
-	if unmarshalErr := json.Unmarshal(provider.SecretConfig, &secretCfg); unmarshalErr != nil {
-		err = fmt.Errorf("decode provider secret config failed: %w", unmarshalErr)
-		return
-	}
-	secretKey = fmt.Sprint(secretCfg["secret_key"])
-	if strings.TrimSpace(secretKey) == "" {
-		err = fmt.Errorf("provider secret_key is empty")
-		return
-	}
-	return
-}
-
 func (node *Node) Run(ctx context.Context) base.NodeRunResult {
+	ctx, cancel := context.WithCancel(ctx)
 	events := make(chan base.Event, 32)
 	finalCh := make(chan base.FinalResult, 1)
-	childCtx, childCancel := context.WithCancel(context.Background())
 	go func() {
+		defer cancel()
+		defer close(events)
+		out := node.Outputs
+		if out == nil {
+			out = &base.Outputs{}
+		}
+		answer, err := node.generate(ctx, events)
+		if err != nil {
+			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
+			return
+		}
+		nodeutils.SetStringOutput(out, "answer", answer)
+		finalCh <- base.FinalResult{Status: base.RunStatusSuccess, Inputs: node.Inputs, Outputs: out}
+	}()
+	return base.NodeRunResult{Events: events, Final: func() base.FinalResult { return <-finalCh }, Cancel: cancel}
+}
+
+func (node *Node) generate(ctx context.Context, events chan<- base.Event) (string, error) {
+	userPrompt := strings.TrimSpace(node.UserPrompt)
+	input := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "input"))
+	legacyPrompt := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "prompt"))
+	switch {
+	case userPrompt != "" && input != "":
+		userPrompt += "\n" + input
+	case userPrompt == "" && legacyPrompt != "":
+		userPrompt = legacyPrompt
+	case userPrompt == "":
+		userPrompt = input
+	}
+	if userPrompt == "" {
+		return "", errors.New("missing user prompt")
+	}
+
+	params := node.ModelParams
+	if params.Temperature == nil {
+		if _, ok := nodeutils.GetInputValue(node.Inputs, "temperature"); ok {
+			params.Temperature = new(nodeutils.GetInputFloat(node.Inputs, "temperature", 0))
+		}
+	}
+	req, err := providerSvc.NewChatRequest(ctx, node.WorkspaceID, node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID, params)
+	if err != nil {
+		return "", err
+	}
+	req.SystemPrompt = node.SystemPrompt
+	req.UserPrompt = userPrompt
+	req.Prompt = legacyPrompt
+
+	emit := func(name, text string) error {
 		select {
 		case <-ctx.Done():
-			childCancel()
-		case <-childCtx.Done():
-		}
-	}()
-
-	out := node.Outputs
-	if out == nil {
-		out = &base.Outputs{}
-	}
-
-	safeSend := func(ev base.Event) bool {
-		defer func() {
-			if r := recover(); r != nil {
-			}
-		}()
-		select {
-		case <-childCtx.Done():
-			return false
-		case events <- ev:
-			return true
+			return ctx.Err()
+		case events <- base.Event{OutputName: name, Append: text}:
+			return nil
 		}
 	}
-
-	go func() {
-		defer func() {
-			defer func() { _ = recover() }()
-			close(events)
-			childCancel()
-		}()
-
-		var accum strings.Builder
-		thinkingEnabled := node.ModelParams.EnableThinking
-		thinkTagOpened := false
-		thinkTagClosed := false
-		emittedEvent := false
-		providerName, host, secretKey, modelName, modelConfigs, err := loadProviderRuntime(node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID)
-		if err != nil {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   err.Error(),
+	var answer strings.Builder
+	thinking, thoughtSent := false, false
+	consume := func(resp *inferencePb.ChatGenerateWorkerResponse) error {
+		done := resp.GetDone()
+		thought, chunk := resp.GetThinkAppend(), resp.GetAppend()
+		if done {
+			if thought == "" && !thoughtSent {
+				thought = resp.GetThink()
 			}
-			return
-		}
-
-		baseUserPrompt := strings.TrimSpace(node.UserPrompt)
-		inputText := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "input"))
-		legacyPrompt := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "prompt"))
-
-		userPrompt := ""
-		switch {
-		case baseUserPrompt != "" && inputText != "":
-			userPrompt = baseUserPrompt + "\n" + inputText
-		case baseUserPrompt != "":
-			userPrompt = baseUserPrompt
-		case legacyPrompt != "":
-			userPrompt = legacyPrompt
-		case inputText != "":
-			userPrompt = inputText
-		}
-		if userPrompt == "" {
-			finalCh <- base.FinalResult{
-				Status:  base.RunStatusFailed,
-				Inputs:  node.Inputs,
-				Outputs: out,
-				Error:   "missing user prompt",
-			}
-			return
-		}
-
-		temperature := node.ModelParams.Temperature
-		if temperature == 0 {
-			if _, ok := nodeutils.GetInputValue(node.Inputs, "temperature"); ok {
-				temperature = nodeutils.GetInputFloat(node.Inputs, "temperature", 0)
+			if chunk == "" && answer.Len() == 0 {
+				chunk = resp.GetAnswer()
 			}
 		}
-
-		modelConfigs = modelbase.MergeModelConfigs(
-			modelConfigs,
-			temperature,
-			node.ModelParams.MaxTokens,
-			node.ModelParams.TopP,
-			node.ModelParams.EnableThinking,
-		)
-
-		client := inferencePb.NewInferenceServiceClient(grpc.Connection)
-		req := &inferencePb.ChatGenerateWorkerRequest{
-			Provider:     providerName,
-			Host:         host,
-			SecretKey:    secretKey,
-			Model:        modelName,
-			SystemPrompt: node.SystemPrompt,
-			UserPrompt:   userPrompt,
-			Prompt:       legacyPrompt,
-			ModelConfigs: modelConfigs,
+		if params.EnableThinking && thought != "" {
+			if !thinking {
+				if err := emit("think", "<think>"); err != nil {
+					return err
+				}
+				thinking = true
+			}
+			if err := emit("think", thought); err != nil {
+				return err
+			}
+			thoughtSent = true
 		}
-
-		streamClient, err := client.ChatGenerateStreamWorker(childCtx, req)
-
-		emitStream := func(outputName string, text string, includeInAnswerAccum bool) bool {
-			if text == "" {
-				return true
+		if thinking && (chunk != "" || done) {
+			if err := emit("think", "</think>\n"); err != nil {
+				return err
 			}
-			if !safeSend(base.Event{
-				OutputName: outputName,
-				Append:     text,
-			}) {
-				return false
-			}
-			if includeInAnswerAccum {
-				accum.WriteString(text)
-			}
-			emittedEvent = true
-			return true
+			thinking = false
 		}
-		emitAnswerAppend := func(text string) bool {
-			return emitStream("answer", text, true)
+		if chunk != "" {
+			if err := emit("answer", chunk); err != nil {
+				return err
+			}
+			answer.WriteString(chunk)
 		}
-		emitThinkAppend := func(text string) bool {
-			return emitStream("think", text, false)
+		if done && resp.GetAnswer() != "" && resp.GetAnswer() != answer.String() {
+			return errors.New("inference final answer differs from its stream")
 		}
-		openThinkTagIfNeeded := func() bool {
-			if !thinkingEnabled || thinkTagOpened {
-				return true
-			}
-			if !emitThinkAppend("<think>") {
-				return false
-			}
-			thinkTagOpened = true
-			return true
-		}
-		closeThinkTagIfNeeded := func() bool {
-			if !thinkTagOpened || thinkTagClosed {
-				return true
-			}
-			if !emitThinkAppend("</think>\n") {
-				return false
-			}
-			thinkTagClosed = true
-			return true
-		}
-
-		if err != nil {
-			resp, unaryErr := client.ChatGenerateWorker(childCtx, req)
-			if unaryErr != nil {
-				finalCh <- base.FinalResult{
-					Status:  base.RunStatusFailed,
-					Inputs:  node.Inputs,
-					Outputs: out,
-					Error:   unaryErr.Error(),
-				}
-				return
-			}
-
-			if strings.TrimSpace(resp.GetError()) != "" {
-				finalCh <- base.FinalResult{
-					Status:  base.RunStatusFailed,
-					Inputs:  node.Inputs,
-					Outputs: out,
-					Error:   resp.GetError(),
-				}
-				return
-			}
-			think := strings.TrimSpace(resp.GetThink())
-			if think != "" {
-				if !openThinkTagIfNeeded() {
-					return
-				}
-				if !emitThinkAppend(think) {
-					return
-				}
-			}
-			ans := resp.GetAnswer()
-			if strings.TrimSpace(ans) != "" {
-				if !closeThinkTagIfNeeded() {
-					return
-				}
-				if !emitAnswerAppend(ans) {
-					return
-				}
-			}
-		} else {
-			streamAnswerAppended := false
-			streamThinkAppended := false
-			for {
-				resp, recvErr := streamClient.Recv()
-				if recvErr == io.EOF {
-					break
-				}
-				if recvErr != nil {
-					finalCh <- base.FinalResult{
-						Status:  base.RunStatusFailed,
-						Inputs:  node.Inputs,
-						Outputs: out,
-						Error:   recvErr.Error(),
-					}
-					return
-				}
-
-				if strings.TrimSpace(resp.GetError()) != "" {
-					finalCh <- base.FinalResult{
-						Status:  base.RunStatusFailed,
-						Inputs:  node.Inputs,
-						Outputs: out,
-						Error:   resp.GetError(),
-					}
-					return
-				}
-
-				appendText := resp.GetAppend()
-				if appendText != "" {
-					streamAnswerAppended = true
-				}
-				thinkChunk := resp.GetThinkAppend()
-				if thinkChunk != "" {
-					streamThinkAppended = true
-				}
-
-				if thinkChunk == "" && resp.GetDone() && resp.GetThink() != "" && !streamThinkAppended {
-					thinkChunk = resp.GetThink()
-				}
-
-				if thinkChunk != "" {
-					if !openThinkTagIfNeeded() {
-						return
-					}
-					if !emitThinkAppend(thinkChunk) {
-						return
-					}
-				}
-				if appendText == "" && resp.GetDone() && resp.GetAnswer() != "" && !streamAnswerAppended {
-					appendText = resp.GetAnswer()
-				}
-				if appendText == "" {
-					continue
-				}
-
-				if !closeThinkTagIfNeeded() {
-					return
-				}
-				if !emitAnswerAppend(appendText) {
-					return
-				}
-			}
-		}
-		if !closeThinkTagIfNeeded() {
-			return
-		}
-
-		if !emittedEvent {
-			fallback := accum.String()
-			if strings.TrimSpace(fallback) != "" {
-				_ = emitStream("answer", fallback, false)
-			}
-		}
-
-		v := any(accum.String())
-		if o := nodeutils.FindOutput(out, "answer"); o != nil {
-			nodeutils.SetOutputValue(o, v)
-		} else {
-			out.Data = append(out.Data, base.Output{
-				Name:  "answer",
-				Type:  constant.ParameterTypeString,
-				Value: &v,
-			})
-		}
-
-		finalCh <- base.FinalResult{
-			Status:  base.RunStatusSuccess,
-			Inputs:  node.Inputs,
-			Outputs: out,
-		}
-	}()
-
-	return base.NodeRunResult{
-		Events: events,
-		Final:  func() base.FinalResult { return <-finalCh },
+		return nil
 	}
+	if err := providerSvc.StreamChat(ctx, req, consume); err != nil {
+		return "", err
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if strings.TrimSpace(answer.String()) == "" {
+		return "", errors.New("inference returned an empty answer")
+	}
+	return answer.String(), nil
 }

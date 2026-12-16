@@ -1,0 +1,57 @@
+.provider-dialog {
+  width: min(560px, 100% - 2rem);
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  overflow: visible;
+}
+
+.provider-dialog::backdrop { background: rgb(17 15 43 / 42%); }
+.provider-dialog > .modal { width: 100%; max-width: none; }
+.provider-dialog .modal-body { padding-top: 4px; }
+.provider-dialog fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.provider-dialog h3 { font-size: 16px; }
+.provider-dialog .form-group { min-width: 0; margin-bottom: 14px; }
+.provider-dialog .form-group:last-child { margin-bottom: 0; }
+.provider-dialog .form-group select { min-width: 0; }
+.provider-dialog .modal-actions { flex-direction: row; justify-content: flex-end; }
+.provider-dialog .modal-subtitle, .provider-dialog .text-muted { overflow-wrap: anywhere; }
+.provider-dialog .error-msg { margin: 12px 0 0; overflow-wrap: anywhere; max-height: 20vh; overflow: auto; }
+.provider-dialog .model-config-card-head { flex-wrap: wrap; }
+.provider-dialog .provider-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 600px) {
+  .provider-dialog .model-config-card { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; }
+  .provider-dialog .model-config-card-head { grid-column: 1 / -1; margin-bottom: 0; }
+  .provider-dialog .model-config-card .form-group { margin-bottom: 0; }
+}
+
+@media (max-width: 599px) {
+  .provider-dialog .modal { padding: 16px; }
+  .provider-dialog .form-group input, .provider-dialog .form-group select { font-size: 16px; }
+}
+
+.provider-connection-test {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+  overflow-wrap: anywhere;
+}
+.provider-connection-test .btn { padding: 6px 10px; font-size: inherit; }
+.provider-connection-test [data-state='error'] { color: var(--color-error); }
+.provider-connection-test [data-state='success'] { color: var(--color-success); }

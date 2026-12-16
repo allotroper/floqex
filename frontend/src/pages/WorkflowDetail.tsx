@@ -3,6 +3,8 @@ import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import {
   workflowApi,
+  consumeWorkflowStream,
+  type WorkflowRunNode,
   migrateLegacyStartNodeFields,
   workflowNodeIconSrc,
   type WorkflowReleaseInfo,
@@ -12,6 +14,7 @@ import {
   type WorkflowGraph,
   type WorkflowEdge,
 } from '@/api/workflow'
+import { providerLabel } from '@/api/provider'
 import { workspaceApi, type App, type Provider, type Dataset, type Pager } from '@/api/workspace'
 import {
   datasetApi,
@@ -844,7 +847,7 @@ function NodeEditorPanel({
           .filter((p) => p?.is_available !== false)
           .map((p) => ({
             key: p.id,
-            title: p.provider_name,
+            title: providerLabel(p.provider_name),
             subtitle: p.remark || undefined,
             options:
               (p.models ?? [])
@@ -1473,16 +1476,6 @@ function NodeEditorPanel({
 /*  运行日志事件                                                        */
 /* ------------------------------------------------------------------ */
 
-interface RunNodeEvent {
-  node_id: string
-  node_type: string
-  title: string
-  status: 'running' | 'succeeded' | 'failed' | 'canceled'
-  elapsed_time?: number
-  error?: string
-  outputs?: Record<string, unknown>
-}
-
 function isVideoUrl(url: string): boolean {
   const u = url.split('?')[0].toLowerCase()
   return u.endsWith('.mp4') || u.endsWith('.webm') || u.endsWith('.ogg') || u.endsWith('.mov')
@@ -1501,14 +1494,6 @@ function parseStreamContent(text: string): { thinking: string | null; content: s
   const t = text.slice(afterTag, endIdx).trim()
   const after = text.slice(endIdx + 8).trimStart()
   return { thinking: t || null, content: before + after, isThinking: false }
-}
-
-function mergeStreamAnswer(prev: string, incoming: string): string {
-  if (!incoming) return prev
-  if (!prev) return incoming
-  if (incoming === prev) return prev
-  if (incoming.startsWith(prev)) return incoming
-  return prev + incoming
 }
 
 export default function WorkflowDetail() {
@@ -1541,7 +1526,7 @@ export default function WorkflowDetail() {
   const [running, setRunning] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [currentRunId, setCurrentRunId] = useState('')
-  const [runNodeEvents, setRunNodeEvents] = useState<RunNodeEvent[]>([])
+  const [runNodeEvents, setRunNodeEvents] = useState<WorkflowRunNode[]>([])
   const [runStreamText, setRunStreamText] = useState('')
   const [runFinished, setRunFinished] = useState(false)
   const [runErrors, setRunErrors] = useState<string[]>([])
@@ -1720,7 +1705,7 @@ export default function WorkflowDetail() {
   useEffect(() => {
     const el = logsBodyRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [runNodeEvents, runStreamText])
+  }, [runNodeEvents, runStreamText, runErrors, runFinished])
 
   const selectedNode = graph?.nodes.find((n) => n.id === selectedNodeId) ?? null
 
@@ -1985,93 +1970,29 @@ export default function WorkflowDetail() {
     setShowRunPanel(true)
     try {
       const response = await workflowApi.runWorkflow(workspaceId, appId, startInputs)
-      if (!response.body) {
-        setRunErrors((prev) => [...prev, '无法读取响应流'])
-        setRunning(false)
-        return
-      }
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ''
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        buffer += decoder.decode(value, { stream: true })
-        const lines = buffer.split('\n')
-        buffer = lines.pop() ?? ''
-        for (const line of lines) {
-          const trimmed = line.trim()
-          if (!trimmed.startsWith('data: ')) continue
-          const payload = trimmed.slice(6)
-          try {
-            const obj = JSON.parse(payload)
-            const evt = obj.event as string
-            if (evt === 'node_started') {
-              const d = obj.data
-              setRunNodeEvents((prev) => {
-                if (prev.some((n) => n.node_id === d.node_id)) return prev
-                return [...prev, { node_id: d.node_id, node_type: d.node_type, title: d.title, status: 'running' as const }]
-              })
-            } else if (evt === 'workflow_started') {
-              const d = obj.data as { id?: string } | undefined
-              if (d?.id) setCurrentRunId(d.id)
-            } else if (evt === 'workflow_finished') {
-              const d = obj.data as { status?: string; error?: string } | undefined
-              if (d?.status === 'canceled') {
-                setRunNodeEvents((prev) =>
-                  prev.map((n) =>
-                    n.status === 'running'
-                      ? { ...n, status: 'canceled' as const, error: n.error || '运行已结束' }
-                      : n,
-                  ),
-                )
-              }
-              if (d?.error) {
-                setRunErrors((prev) => [...prev, d.error!])
-              }
-              setRunFinished(true)
-            } else if (evt === 'node_finished') {
-              const d = obj.data
-              if (
-                d.node_type === 'start' &&
-                d.outputs &&
-                typeof (d.outputs as Record<string, unknown>).conversation_id === 'string'
-              ) {
-                const cid = (d.outputs as Record<string, string>).conversation_id
-                if (cid) {
-                  setStartInputs((prev) => ({ ...prev, conversation_id: cid }))
-                  if (wfConvStorageKey) {
-                    try {
-                      localStorage.setItem(wfConvStorageKey, cid)
-                    } catch {
-                      /* ignore */
-                    }
-                  }
-                }
-              }
-              setRunNodeEvents((prev) =>
-                prev.map((n) =>
-                  n.node_id === d.node_id
-                    ? { ...n, status: d.status === 'succeeded' ? 'succeeded' as const : 'failed' as const, elapsed_time: d.elapsed_time, error: d.error || undefined, outputs: d.outputs }
-                    : n,
-                ),
-              )
-            } else if (evt === 'message') {
-              const answerChunk = typeof obj.answer === 'string' ? obj.answer : ''
-              const outputChunk = typeof obj.output === 'string' ? obj.output : ''
-              const chunk = answerChunk || outputChunk
-              if (chunk) setRunStreamText((prev) => mergeStreamAnswer(prev, chunk))
-            } else if (obj.error) {
-              setRunErrors((prev) => [...prev, obj.error])
+      const result = await consumeWorkflowStream(response, {
+        onStart: setCurrentRunId,
+        onNodes: setRunNodeEvents,
+        onMessage: (chunk) => setRunStreamText((prev) => prev + chunk),
+        onConversation: (cid) => {
+          setStartInputs((prev) => ({ ...prev, conversation_id: cid }))
+          if (wfConvStorageKey) {
+            try {
+              localStorage.setItem(wfConvStorageKey, cid)
+            } catch {
+              /* 本地存储不可用时仍保留当前对话。 */
             }
-          } catch {
-            /* non-JSON payload */
           }
-        }
+        },
+      })
+      if (result.status === 'succeeded') {
+        setRunFinished(true)
+      } else {
+        const message = result.detail ? `${result.message}（${result.detail}）` : result.message
+        setRunErrors((prev) => [...prev, message])
       }
-      setRunFinished(true)
-    } catch (err) {
-      setRunErrors((prev) => [...prev, getApiErrorMessage(err, '运行失败')])
+    } catch {
+      setRunErrors((prev) => [...prev, '无法连接工作流服务，请重试'])
     } finally {
       setRunning(false)
       setStopping(false)
@@ -2736,7 +2657,7 @@ export default function WorkflowDetail() {
                         </div>
                         {expandedNodes.has(nd.node_id) && nd.status !== 'running' && (
                           <div className="wf-run-node-body">
-                            {nd.error && <div className="wf-run-node-error">{nd.error}</div>}
+                            {nd.error && !runErrors.some((msg) => msg.includes(nd.error!)) && <div className="wf-run-node-error">{nd.error}</div>}
                             {nd.outputs && Object.keys(nd.outputs).length > 0 && (
                               <pre className="wf-run-node-outputs">
                                 {JSON.stringify(nd.outputs, (_k, v) =>
@@ -2761,9 +2682,9 @@ export default function WorkflowDetail() {
                                 <line x1="9" y1="21" x2="15" y2="21" />
                               </svg>
                               <span className="wf-run-think-title">
-                                {streamParsed.isThinking ? '思考中…' : '思考过程'}
+                                {running && streamParsed.isThinking ? '思考中…' : '思考过程'}
                               </span>
-                              {streamParsed.isThinking && <span className="wf-run-think-dot" />}
+                              {running && streamParsed.isThinking && <span className="wf-run-think-dot" />}
                               <span className={`wf-run-node-chevron ${thinkExpanded ? 'wf-run-node-chevron--open' : ''}`}>
                                 <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                   <polyline points="9 18 15 12 9 6" />
@@ -2797,7 +2718,7 @@ export default function WorkflowDetail() {
                       </div>
                     )}
                     {runErrors.map((err, i) => (
-                      <div key={i} className="wf-run-error-msg">{err}</div>
+                      <div key={i} className="wf-run-error-msg" role="alert">{err}</div>
                     ))}
                     {runFinished && <div className="wf-run-finished">运行结束</div>}
                   </>

@@ -42,7 +42,7 @@ func SearchMemorySegments(ctx context.Context, workspaceID, appID string, collec
 	if err != nil {
 		return nil, err
 	}
-	host, secret, err := providerSvc.ResolveWorkspaceProviderRuntimeByID(workspaceID, cfg.EmbeddingProviderId)
+	host, secret, err := providerSvc.ResolveWorkspaceProviderRuntimeByID(workspaceID, cfg.EmbeddingProviderId, constant.TextEmbedding)
 	if err != nil {
 		return nil, err
 	}

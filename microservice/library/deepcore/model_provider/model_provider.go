@@ -1,9 +1,8 @@
 package model_provider
 
 import (
-	"fmt"
-	"strings"
 	"github.com/allotroper/floqex/microservice/library/deepcore/model_provider/base"
+	"github.com/allotroper/floqex/microservice/library/deepcore/model_provider/chat"
 	"github.com/allotroper/floqex/microservice/library/deepcore/model_provider/openai"
 )
 
@@ -37,12 +36,7 @@ func Make(name string, model string, runtime ...RuntimeConfig) ModelProviderInte
 }
 
 func MakeChatProvider(name string) (base.ChatProviderInterface, error) {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case OPENAI:
-		return &openai.Provider{}, nil
-	default:
-		return nil, fmt.Errorf("unsupported provider: %s", name)
-	}
+	return chat.New(name)
 }
 
 func ProviderToName(provider ModelProviderInterface) string {

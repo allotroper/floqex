@@ -54,7 +54,7 @@ func WriteSegment(ctx context.Context, workspaceID, appID string, ds store.Datas
 	if err != nil {
 		return WriteSegmentPayload{}, err
 	}
-	host, secret, err := providerSvc.ResolveWorkspaceProviderRuntimeByID(workspaceID, cfg.EmbeddingProviderId)
+	host, secret, err := providerSvc.ResolveWorkspaceProviderRuntimeByID(workspaceID, cfg.EmbeddingProviderId, constant.TextEmbedding)
 	if err != nil {
 		return WriteSegmentPayload{}, err
 	}

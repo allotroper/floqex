@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"regexp"
 	"strings"
@@ -11,7 +12,6 @@ import (
 	"time"
 
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/logger"
 
 	"go.uber.org/zap"
@@ -200,8 +200,30 @@ type RunResult struct {
 	Err error
 }
 
+// Check explicit and template-derived dependencies before starting any
+// provider calls. A cyclic graph cannot drain the worker queue.
+func hasCycle(degree map[string]int, edges map[string][]string) bool {
+	pending := maps.Clone(degree)
+	ready := make([]string, 0, len(pending))
+	for id, n := range pending {
+		if n == 0 {
+			ready = append(ready, id)
+		}
+	}
+	for i := 0; i < len(ready); i++ {
+		for _, next := range edges[ready[i]] {
+			pending[next]--
+			if pending[next] == 0 {
+				ready = append(ready, next)
+			}
+		}
+	}
+	return len(ready) != len(pending)
+}
+
 func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any) RunResult {
 	defer close(streamChan)
+	stream := eventStream{ctx: ctx, ch: streamChan}
 
 	runID := strings.TrimSpace(opt.RunID)
 	if runID == "" {
@@ -211,54 +233,15 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 	if workflowID == "" {
 		workflowID = "workflow_id"
 	}
-	sendWorkflowStartedEvent(streamChan, runID, workflowID, nil)
+	stream.sendWorkflowStartedEvent(runID, workflowID, nil)
 	if opt.Workers <= 0 {
 		opt.Workers = 1
 	}
 
-	nodeID := func(n base.WorkflowNode) (string, error) {
-		rv := reflect.ValueOf(n)
-		for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
-			if rv.IsNil() {
-				return "", fmt.Errorf("nil node")
-			}
-			rv = rv.Elem()
-		}
-		f := rv.FieldByName("ID")
-		if !f.IsValid() {
-			return "", fmt.Errorf("node has no field ID")
-		}
-		return f.String(), nil
-	}
-	nodeSlug := func(n base.WorkflowNode) string {
-		rv := reflect.ValueOf(n)
-		for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
-			if rv.IsNil() {
-				return ""
-			}
-			rv = rv.Elem()
-		}
-		f := rv.FieldByName("Slug")
-		if !f.IsValid() {
-			return ""
-		}
-		if f.Kind() == reflect.String {
-			return f.String()
-		}
-		return fmt.Sprint(f.Interface())
-	}
-	nodeTitle := func(n base.WorkflowNode) string {
-		rv := reflect.ValueOf(n)
-		for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
-			if rv.IsNil() {
-				return ""
-			}
-			rv = rv.Elem()
-		}
-		if f := rv.FieldByName("Name"); f.IsValid() {
-			return fmt.Sprint(f.Interface())
-		}
-		return ""
+	invalidGraph := func(err error) RunResult {
+		stream.sendWorkflowFinishedEvent(runID, workflowID, "failed", err.Error(), nil, map[string]any{})
+		stream.sendMessageEndEvent(nil)
+		return RunResult{Err: err}
 	}
 	getInputString := func(n base.WorkflowNode, name string) (string, bool) {
 		inp := getNodeInputs(n)
@@ -282,37 +265,6 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		s, _ := getInputString(n, "answer")
 		return s
 	}
-	pickStringOutput := func(outs *base.Outputs, name string) string {
-		if outs == nil {
-			return ""
-		}
-		for i := range outs.Data {
-			if outs.Data[i].Name == name && outs.Data[i].Value != nil {
-				return fmt.Sprint(*outs.Data[i].Value)
-			}
-		}
-		return ""
-	}
-	writeBus := func(bus map[string]any, nodeID string, outs *base.Outputs) {
-		if outs == nil {
-			return
-		}
-		for i := range outs.Data {
-			o := outs.Data[i]
-			if o.Value != nil {
-				key := nodeID + "." + o.Name
-				bus[key] = *o.Value
-				if o.Name == "message_list" && logger.Logger != nil {
-					formatted := FormatMessageListForPrompt(*o.Value)
-					preview := formatted
-					if len(preview) > 400 {
-						preview = preview[:400] + "..."
-					}
-				}
-			}
-		}
-	}
-
 	renderTemplateExcept := func(s, fromID string, bus map[string]any) string {
 		if s == "" {
 			return s
@@ -385,30 +337,19 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		}
 		return plan
 	}
-	//closedChan := func() <-chan struct{} {
-	//	ch := make(chan struct{})
-	//	close(ch)
-	//	return ch
-	//}
-	//closedEventChan := func() <-chan base.Event {
-	//	ch := make(chan base.Event)
-	//	close(ch)
-	//	return ch
-	//}
-
 	id2node := make(map[string]base.WorkflowNode, len(g.Nodes))
 	for _, n := range g.Nodes {
 		id, err := nodeID(n)
 		if err != nil {
-			return RunResult{Err: fmt.Errorf("index node failed: %w", err)}
+			return invalidGraph(fmt.Errorf("index node failed: %w", err))
 		}
 		if _, ok := id2node[id]; ok {
-			return RunResult{Err: fmt.Errorf("duplicate node id: %s", id)}
+			return invalidGraph(fmt.Errorf("duplicate node id: %s", id))
 		}
 		id2node[id] = n
 	}
 	if len(id2node) == 0 {
-		return RunResult{ByNode: map[string]base.FinalResult{}}
+		return invalidGraph(errors.New("workflow has no nodes"))
 	}
 
 	outEdges := make(map[string][]string, len(id2node))
@@ -418,10 +359,10 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 	}
 	for _, e := range g.Edges {
 		if _, ok := id2node[e.FromNodeId]; !ok {
-			return RunResult{Err: fmt.Errorf("edge from missing node: %s", e.FromNodeId)}
+			return invalidGraph(fmt.Errorf("edge from missing node: %s", e.FromNodeId))
 		}
 		if _, ok := id2node[e.ToNodeId]; !ok {
-			return RunResult{Err: fmt.Errorf("edge to missing node: %s", e.ToNodeId)}
+			return invalidGraph(fmt.Errorf("edge to missing node: %s", e.ToNodeId))
 		}
 		outEdges[e.FromNodeId] = append(outEdges[e.FromNodeId], e.ToNodeId)
 		inDegree[e.ToNodeId]++
@@ -525,9 +466,8 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		}
 	}
 
-	originalInDegree := make(map[string]int, len(inDegree))
-	for id, deg := range inDegree {
-		originalInDegree[id] = deg
+	if hasCycle(inDegree, outEdges) {
+		return invalidGraph(errors.New("graph has cycle"))
 	}
 	if logger.Logger != nil {
 		for id, deg := range inDegree {
@@ -557,7 +497,6 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 
 	bus := make(map[string]any)
 	streamBridged := make(map[string]bool)
-	llmAccum := make(map[string]string)
 	arrivedCount := make(map[string]int, len(id2node))
 	skipped := make(map[string]bool, len(id2node))
 	forcedSkip := make(map[string]bool, len(id2node))
@@ -633,7 +572,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 			return
 		}
 
-		if originalInDegree[to] == 0 || arrivedCount[to] > 0 {
+		if arrivedCount[to] > 0 {
 			if !skipped[to] {
 				*readyList = append(*readyList, to)
 			}
@@ -645,7 +584,15 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 
 	worker := func() {
 		defer wg.Done()
-		for id := range ready {
+		for {
+			var id string
+			select {
+			case <-doneAll:
+				return
+			case <-ctx.Done():
+				return
+			case id = <-ready:
+			}
 			// Stop immediately once canceled, even if ready queue still has pending nodes.
 			if ctx.Err() != nil {
 				return
@@ -682,7 +629,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				bridged := streamBridged[id]
 				mu.Unlock()
 				if !bridged && strings.TrimSpace(ans) != "" {
-					sendMessageEvent(streamChan, ans, []string{id, "output"})
+					stream.sendMessageEvent(ans, []string{id, "output"})
 				}
 
 				mu.Lock()
@@ -709,7 +656,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				continue
 			}
 
-			sendNodeStartedEvent(streamChan, id, slug, title, nil)
+			stream.sendNodeStartedEvent(id, slug, title, nil)
 			startAt := time.Now()
 
 			nr := n.Run(ctx)
@@ -725,18 +672,16 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				}
 				plans := make(map[string]templateBridgePlan, len(outs))
 				prefixSent := make(map[string]bool, len(outs))
+				mu.Lock()
 				for _, outMsgID := range outs {
 					tpl := getOutputMessageInput(id2node[outMsgID])
 					plan := buildTemplateBridgePlan(tpl, fromID, bus)
 					plans[outMsgID] = plan
 				}
+				mu.Unlock()
 				for ev := range evCh {
-					if ev.Append == "" {
+					if ev.Append == "" || ctx.Err() != nil {
 						continue
-					}
-					outName := ev.OutputName
-					if outName == "" {
-						outName = "answer"
 					}
 					for _, outMsgID := range outs {
 						plan := plans[outMsgID]
@@ -749,58 +694,24 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 							mu.Lock()
 							streamBridged[outMsgID] = true
 							mu.Unlock()
-							sendMessageEvent(streamChan, plan.prefix, []string{outMsgID, "output"})
+							stream.sendMessageEvent(plan.prefix, []string{outMsgID, "output"})
 						}
 						if plan.shouldForward {
 							mu.Lock()
 							streamBridged[outMsgID] = true
 							mu.Unlock()
-							sendMessageEvent(streamChan, ev.Append, []string{outMsgID, "output"})
+							stream.sendMessageEvent(ev.Append, []string{outMsgID, "output"})
 						}
 					}
-					key := fromID + "." + outName
-					mu.Lock()
-					llmAccum[key] += ev.Append
-					mu.Unlock()
 				}
 			}(id, nr.Events)
 
+			// The final node result owns the answer. Never promote a partial
+			// stream to an output if the provider fails or closes early.
 			res := nr.Final()
-			select {
-			case <-bridgeDone:
-			case <-ctx.Done():
+			<-bridgeDone
+			if ctx.Err() != nil {
 				return
-			}
-
-			mu.Lock()
-			accAnswer := llmAccum[id+".answer"]
-			mu.Unlock()
-			if res.Outputs == nil || pickStringOutput(res.Outputs, "answer") == "" {
-				if acc := accAnswer; acc != "" {
-					if res.Outputs == nil {
-						res.Outputs = &base.Outputs{}
-					}
-					found := false
-					for i := range res.Outputs.Data {
-						if res.Outputs.Data[i].Name == "answer" {
-							v := any(acc)
-							res.Outputs.Data[i].Value = &v
-							found = true
-							break
-						}
-					}
-					if !found {
-						v := any(acc)
-						res.Outputs.Data = append(res.Outputs.Data, base.Output{
-							Name:  "answer",
-							Type:  constant.ParameterTypeString,
-							Value: &v,
-						})
-					}
-				}
-			}
-			if acc := accAnswer; acc != "" {
-				bus[id+".answer"] = acc
 			}
 
 			mu.Lock()
@@ -858,15 +769,17 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 			mu.Unlock()
 
 			// node_finished
-			sendNodeFinishedEvent(streamChan, id, slug, title, res, time.Since(startAt).Seconds())
+			stream.sendNodeFinishedEvent(id, slug, title, res, time.Since(startAt).Seconds())
 
-			if res.Status != base.RunStatusSuccess && opt.CancelOnFirstError {
+			if res.Status != base.RunStatusSuccess {
 				select {
 				case errCh <- fmt.Errorf("node %s failed: %s", id, res.Error):
 				default:
 				}
-				cancel()
-				continue
+				if opt.CancelOnFirstError {
+					cancel()
+					return
+				}
 			}
 
 			for _, nextID := range readyList {
@@ -884,67 +797,33 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		go worker()
 	}
 
-	go func() {
-		defer func() { close(ready); wg.Wait() }()
-		select {
-		case <-doneAll:
-		case <-errCh:
-		case <-ctx.Done():
-		}
-	}()
+	// Join every writer before publishing the final status and closing SSE.
+	// doneAll may close on the same node that reports the first error.
+	wg.Wait()
 	select {
-	case <-doneAll:
 	case err := <-errCh:
-		sendWorkflowFinishedEvent(streamChan, runID, workflowID, "failed", err.Error(), results, map[string]any{})
-		sendMessageEndEvent(streamChan, nil)
+		stream.sendWorkflowFinishedEvent(runID, workflowID, "failed", err.Error(), results, map[string]any{})
+		stream.sendMessageEndEvent(nil)
 		return RunResult{ByNode: results, Err: err}
-	case <-ctx.Done():
-		sendWorkflowFinishedEvent(streamChan, runID, workflowID, "canceled", ctx.Err().Error(), results, map[string]any{})
-		sendMessageEndEvent(streamChan, nil)
+	default:
+	}
+	if ctx.Err() != nil {
+		stream.sendWorkflowFinishedEvent(runID, workflowID, "canceled", ctx.Err().Error(), results, map[string]any{})
+		stream.sendMessageEndEvent(nil)
 		return RunResult{ByNode: results, Err: ctx.Err()}
 	}
 
-	for id := range id2node {
-		if inDegree[id] > 0 {
-			return RunResult{ByNode: results, Err: errors.New("graph has cycle")}
-		}
-	}
-
-	var outFragments []string
-	for id, res := range results {
-		if nodeSlug(id2node[id]) != "output_message" {
-			continue
-		}
-		a := pickStringOutput(res.Outputs, "output")
-		if a == "" {
-			a = pickStringOutput(res.Outputs, "answer")
-		}
-		if a == "" {
-			if v, ok := bus[id+".output"]; ok {
-				a = fmt.Sprint(v)
-			} else if v, ok := bus[id+".answer"]; ok {
-				a = fmt.Sprint(v)
-			}
-		}
-		if a != "" {
-			outFragments = append(outFragments, a)
-		}
-	}
-	for i := range outFragments {
-		outFragments[i] = CollapseMirroredDuplicateAssistantText(outFragments[i])
-	}
-	outFragments = dedupeAssistantOutputFragments(outFragments)
+	outFragments := assistantOutputFragments(g, results)
 	outObj := map[string]any{}
-	if len(outFragments) == 1 {
-		outObj["output"] = CollapseMirroredDuplicateAssistantText(outFragments[0])
-	} else if len(outFragments) > 1 {
-		joined := strings.Join(outFragments, "\n")
-		outObj["output"] = CollapseMirroredDuplicateAssistantText(joined)
+	if len(outFragments) > 0 {
+		outObj["output"] = strings.Join(outFragments, "\n")
+	}
+	if len(outFragments) > 1 {
 		outObj["outputs"] = outFragments
 	}
 
-	sendWorkflowFinishedEvent(streamChan, runID, workflowID, "succeeded", "", results, outObj)
-	sendMessageEndEvent(streamChan, nil)
+	stream.sendWorkflowFinishedEvent(runID, workflowID, "succeeded", "", results, outObj)
+	stream.sendMessageEndEvent(nil)
 
 	return RunResult{ByNode: results, Err: nil}
 }

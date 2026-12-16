@@ -2,81 +2,49 @@ package provider
 
 import (
 	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
 	"github.com/allotroper/floqex/api/app/define"
 	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/models/core_provider"
 	"github.com/allotroper/floqex/api/app/models/core_provider_model"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/model_provider"
+	"github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"github.com/allotroper/floqex/api/library/deepcore/model_provider/constant"
-	"github.com/allotroper/floqex/api/library/logger"
-	"gorm.io/gorm"
 )
 
-func GetPlateFormat(base string) (map[string]map[string][]string, error) {
-	if base == "" ||
-		(base != "credential" && base != "model") {
+func GetPlateFormat(section string) (map[string]map[string][]string, error) {
+	if section != constant.CREDENTIAL && section != constant.MODEL {
 		return nil, exceptions.ErrInvalidArgument
 	}
 
-	return model_provider.Plates(base), nil
+	return model_provider.Plates(section), nil
 }
 
-func CreateProvider(workspaceId string, name string, settings json.RawMessage, remark string) (core_provider.CoreProvider, error) {
-	provider, err := model_provider.Register(name, &settings)
-	if err != nil {
-		return core_provider.CoreProvider{}, err
-	}
-
-	err = provider.Validate(constant.CREDENTIAL)
-	if err != nil {
-		return core_provider.CoreProvider{}, err
-	}
-
-	cp := core_provider.CoreProvider{
-		WorkspaceId:      workspaceId,
-		ProviderName:     name,
-		Remark:           remark,
-		SecretConfigData: provider.GetCredential(),
-		IsAvailable:      true,
-	}
-	if err := cp.Create().Error; err != nil {
-		logger.ErrorString("Provider", "CreateProvider", err.Error())
-		return core_provider.CoreProvider{}, err
-	}
-
-	cp.SecretConfigData["secret_key"] = define.VisibleHidden
-
-	return cp, nil
-}
-
-func GetWorkspaceProviders(workspaceId string, modelType string) []core_provider.CoreProvider {
-	provider := core_provider.AllMultiWithModels(map[string]interface{}{
-		"workspace_id": workspaceId,
-	})
-
+func GetWorkspaceProviders(workspaceID, modelType string) ([]core_provider.CoreProvider, error) {
+	var providers []core_provider.CoreProvider
+	query := database.DB.Where("workspace_id = ?", workspaceID)
 	if modelType == "" {
-		return provider
+		query = query.Preload("Models")
+	} else {
+		query = query.Where("is_available = ?", true).
+			Preload("Models", "model_type = ? AND is_available = ?", modelType, true)
 	}
-
-	filtered := make([]core_provider.CoreProvider, 0, len(provider))
-	for _, p := range provider {
-		if len(p.Models) == 0 {
-			continue
-		}
-		models := make([]core_provider_model.CoreProviderModel, 0, len(p.Models))
-		for _, m := range p.Models {
-			if m.ModelType == modelType {
-				models = append(models, m)
-			}
-		}
-		if len(models) == 0 {
-			continue
-		}
-		p.Models = models
-		filtered = append(filtered, p)
+	if err := query.Find(&providers).Error; err != nil {
+		return nil, ErrStorage
 	}
-	return filtered
+	if modelType != "" {
+		providers = slices.DeleteFunc(providers, func(p core_provider.CoreProvider) bool {
+			return len(p.Models) == 0 || !model_provider.SupportsModelType(p.ProviderName, modelType)
+		})
+	}
+	return providers, nil
 }
 
 func ResolveWorkspaceProviderModel(workspaceId string, providerId string, providerModelId string, modelType string) (string, string, error) {
@@ -96,7 +64,7 @@ func ResolveWorkspaceProviderModel(workspaceId string, providerId string, provid
 		return "", "", exceptions.ErrProviderModelNotFound
 	}
 
-	if modelType != "" && pm.ModelType != modelType {
+	if !model_provider.SupportsModelType(cp.ProviderName, pm.ModelType) || (modelType != "" && pm.ModelType != modelType) {
 		return "", "", exceptions.ErrInvalidArgument
 	}
 
@@ -104,9 +72,10 @@ func ResolveWorkspaceProviderModel(workspaceId string, providerId string, provid
 }
 
 func ResolveWorkspaceProviderRuntime(workspaceId string, providerName string, modelName string, modelType string) (string, string, error) {
-	providers := core_provider.AllMultiWithModels(map[string]interface{}{
-		"workspace_id": workspaceId,
-	})
+	providers, err := GetWorkspaceProviders(workspaceId, modelType)
+	if err != nil {
+		return "", "", err
+	}
 
 	for _, cp := range providers {
 		if !cp.IsAvailable || cp.ProviderName != providerName {
@@ -117,28 +86,18 @@ func ResolveWorkspaceProviderRuntime(workspaceId string, providerName string, mo
 			if !pm.IsAvailable || pm.ModelName != modelName {
 				continue
 			}
-			if modelType != "" && pm.ModelType != modelType {
+			if !model_provider.SupportsModelType(cp.ProviderName, pm.ModelType) || (modelType != "" && pm.ModelType != modelType) {
 				continue
 			}
 
-			secret := ""
-			host := ""
-			var credential map[string]interface{}
-			_ = json.Unmarshal(cp.SecretConfig, &credential)
-			if v, ok := credential["secret_key"].(string); ok {
-				secret = v
-			}
-			if v, ok := credential["host"].(string); ok {
-				host = v
-			}
-			return host, secret, nil
+			return runtimeCredential(cp)
 		}
 	}
 
 	return "", "", exceptions.ErrProviderModelNotFound
 }
 
-func ResolveWorkspaceProviderRuntimeByID(workspaceId string, providerId string) (string, string, error) {
+func ResolveWorkspaceProviderRuntimeByID(workspaceId, providerId, modelType string) (string, string, error) {
 	cp := core_provider.GetMulti(map[string]interface{}{
 		"id":           providerId,
 		"workspace_id": workspaceId,
@@ -146,192 +105,264 @@ func ResolveWorkspaceProviderRuntimeByID(workspaceId string, providerId string) 
 	if cp.ID == "" || !cp.IsAvailable {
 		return "", "", exceptions.ErrProviderNotFound
 	}
-	secret := ""
-	host := ""
-	var credential map[string]interface{}
-	_ = json.Unmarshal(cp.SecretConfig, &credential)
-	if v, ok := credential["secret_key"].(string); ok {
-		secret = v
+	if !model_provider.SupportsModelType(cp.ProviderName, modelType) {
+		return "", "", exceptions.ErrInvalidArgument
 	}
-	if v, ok := credential["host"].(string); ok {
-		host = v
-	}
-	return host, secret, nil
+	return runtimeCredential(cp)
 }
 
-func UpdateProvider(id string, workspaceId string, name string, settings json.RawMessage, remark string, isAvailable bool) (core_provider.CoreProvider, error) {
-	cp := core_provider.GetMulti(map[string]interface{}{
-		"id":           id,
-		"workspace_id": workspaceId,
+func runtimeCredential(cp core_provider.CoreProvider) (string, string, error) {
+	cfg, err := model_provider.Register(cp.ProviderName, &cp.SecretConfig)
+	if err != nil || cfg.Validate(constant.CREDENTIAL) != nil {
+		return "", "", errors.New("模型供应凭证无效")
+	}
+	return cfg.Host, cfg.SecretKey, nil
+}
+
+// ErrStorage keeps database errors (which may contain credential values)
+// separate from validation errors returned to clients.
+var ErrStorage = errors.New("模型供应数据读写失败")
+
+func credentials(name string, settings json.RawMessage, previous *core_provider.CoreProvider) (map[string]any, error) {
+	cfg, err := model_provider.Register(name, &settings)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.SecretKey == define.DisplayHidden && previous != nil {
+		var saved base.Credential
+		if err := json.Unmarshal(previous.SecretConfig, &saved); err != nil {
+			return nil, ErrStorage
+		}
+		if previous.ProviderName != name || base.NormalizeHost(saved.Host) != base.NormalizeHost(cfg.Host) {
+			return nil, errors.New("更改协议或基础地址后，请重新填写 API 密钥")
+		}
+		cfg.SecretKey = saved.SecretKey
+	}
+	if err := cfg.Validate(constant.CREDENTIAL); err != nil {
+		return nil, err
+	}
+	return cfg.GetCredential(), nil
+}
+
+func parseModel(protocol string, data json.RawMessage) (core_provider_model.CoreProviderModel, error) {
+	cfg, err := model_provider.Register(protocol, &data)
+	if err != nil {
+		return core_provider_model.CoreProviderModel{}, err
+	}
+	if err := cfg.Validate(constant.MODEL); err != nil {
+		return core_provider_model.CoreProviderModel{}, err
+	}
+	return core_provider_model.CoreProviderModel{
+		ModelName:   cfg.Name,
+		ModelType:   cfg.Type,
+		ConfigsData: cfg.GetModel(),
+		IsAvailable: true,
+	}, nil
+}
+
+func CreateProvider(workspaceID, name string, settings json.RawMessage, remark string, models ...json.RawMessage) (core_provider.CoreProvider, error) {
+	config, err := credentials(name, settings, nil)
+	if err != nil {
+		return core_provider.CoreProvider{}, err
+	}
+	cp := core_provider.CoreProvider{
+		WorkspaceId:      workspaceID,
+		ProviderName:     name,
+		Remark:           strings.TrimSpace(remark),
+		SecretConfigData: config,
+		IsAvailable:      true,
+	}
+	initial := make([]core_provider_model.CoreProviderModel, 0, len(models))
+	seen := make(map[base.Model]bool)
+	for _, data := range models {
+		model, err := parseModel(name, data)
+		if err != nil {
+			return core_provider.CoreProvider{}, err
+		}
+		key := base.Model{Name: model.ModelName, Type: model.ModelType}
+		if seen[key] {
+			return core_provider.CoreProvider{}, exceptions.ErrProviderModelAlreadyExists
+		}
+		seen[key] = true
+		initial = append(initial, model)
+	}
+	err = database.DB.Transaction(func(tx *gorm.DB) error {
+		if res := tx.Create(&cp); res.Error != nil || res.RowsAffected != 1 {
+			return ErrStorage
+		}
+		if len(initial) == 0 {
+			return nil
+		}
+		for i := range initial {
+			initial[i].ProviderId = cp.ID
+		}
+		if res := tx.CreateInBatches(&initial, 100); res.Error != nil || res.RowsAffected != int64(len(initial)) {
+			return ErrStorage
+		}
+		return nil
 	})
-	if cp.ID == "" {
-		return core_provider.CoreProvider{}, exceptions.ErrProviderNotFound
-	}
-
-	provider, err := model_provider.Register(name, &settings)
 	if err != nil {
-		return core_provider.CoreProvider{}, err
+		return core_provider.CoreProvider{}, ErrStorage
 	}
-
-	err = provider.Validate(constant.CREDENTIAL)
-	if err != nil {
-		return core_provider.CoreProvider{}, err
-	}
-
-	cp.ProviderName = name
-	cp.Remark = remark
-	cp.SecretConfigData = provider.GetCredential()
-	cp.IsAvailable = isAvailable
-
-	if err := cp.Save().Error; err != nil {
-		logger.ErrorString("Provider", "UpdateProvider", err.Error())
-		return core_provider.CoreProvider{}, err
-	}
-
+	cp.Models = initial
 	cp.SecretConfigData["secret_key"] = define.VisibleHidden
 	return cp, nil
 }
 
-func DeleteProvider(id string, workspaceId string) error {
-	cp := core_provider.GetMulti(map[string]interface{}{
-		"id":           id,
-		"workspace_id": workspaceId,
-	})
-
-	if cp.ID == "" {
-		return exceptions.ErrProviderNotFound
-	}
-
+// All provider and child mutations lock the same parent row. A concurrent
+// model insert must not pass validation against a stale protocol.
+func withProvider(workspaceID, id string, change func(*gorm.DB, *core_provider.CoreProvider) error) error {
+	var result error
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Delete(&cp).Error; err != nil {
+		var cp core_provider.CoreProvider
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id = ? AND id = ?", workspaceID, id).Take(&cp).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				result = exceptions.ErrProviderNotFound
+			}
 			return err
 		}
+		result = change(tx, &cp)
+		return result
+	})
+	if err != nil && result == nil {
+		return ErrStorage
+	}
+	return result
+}
 
-		if err := tx.Where("provider_id = ?", cp.ID).Delete(&core_provider_model.CoreProviderModel{}).Error; err != nil {
+func UpdateProvider(id, workspaceID, name string, settings json.RawMessage, remark string, isAvailable *bool) (core_provider.CoreProvider, error) {
+	var updated core_provider.CoreProvider
+	err := withProvider(workspaceID, id, func(tx *gorm.DB, cp *core_provider.CoreProvider) error {
+		config, err := credentials(name, settings, cp)
+		if err != nil {
 			return err
 		}
-
+		if name != cp.ProviderName {
+			var models []core_provider_model.CoreProviderModel
+			if err := tx.Where("provider_id = ?", cp.ID).Find(&models).Error; err != nil {
+				return ErrStorage
+			}
+			for _, model := range models {
+				if err := model_provider.ValidateModel(name, base.Model{Name: model.ModelName, Type: model.ModelType}); err != nil {
+					return errors.New("已有模型与新协议不兼容，请先调整模型或新建供应")
+				}
+			}
+		}
+		cp.ProviderName, cp.SecretConfigData, cp.Remark = name, config, strings.TrimSpace(remark)
+		if isAvailable != nil {
+			cp.IsAvailable = *isAvailable
+		}
+		res := tx.Select("ProviderName", "Remark", "SecretConfig", "IsAvailable", "UpdatedAt").Updates(cp)
+		if res.Error != nil || res.RowsAffected != 1 {
+			return ErrStorage
+		}
+		cp.SecretConfigData["secret_key"] = define.VisibleHidden
+		updated = *cp
 		return nil
 	})
-	return err
+	if err != nil {
+		return core_provider.CoreProvider{}, err
+	}
+	return updated, nil
 }
 
-func AddProviderModel(id string, workspaceId string, data json.RawMessage) (core_provider_model.CoreProviderModel, error) {
-	cp := core_provider.GetMulti(map[string]interface{}{
-		"id":           id,
-		"workspace_id": workspaceId,
-	})
-
-	if cp.ID == "" {
-		return core_provider_model.CoreProviderModel{}, exceptions.ErrProviderNotFound
-	}
-
-	provider, err := model_provider.Register(cp.ProviderName, &data)
-	if err != nil {
-		return core_provider_model.CoreProviderModel{}, err
-	}
-
-	err = provider.Validate(constant.MODEL)
-	if err != nil {
-		return core_provider_model.CoreProviderModel{}, err
-	}
-
-	if core_provider_model.GetMulti(map[string]interface{}{
-		"provider_id": cp.ID,
-		"model_name":  provider.GetModel()["model_name"].(string),
-		"model_type":  provider.GetModel()["model_type"].(string),
-	}).ID != "" {
-		return core_provider_model.CoreProviderModel{}, exceptions.ErrProviderModelAlreadyExists
-	}
-
-	model := core_provider_model.CoreProviderModel{
-		ProviderId:  cp.ID,
-		ModelName:   provider.GetModel()["model_name"].(string),
-		ModelType:   provider.GetModel()["model_type"].(string),
-		ConfigsData: provider.GetModel(),
-		IsAvailable: true,
-	}
-
-	if err = model.Create().Error; err != nil {
-		logger.ErrorString("Provider", "AddProviderModel", err.Error())
-		return core_provider_model.CoreProviderModel{}, err
-	}
-
-	return model, nil
-}
-
-func UpdateProviderModel(providerId string, workspaceId string, modelId string, data json.RawMessage, isAvailable bool) (core_provider_model.CoreProviderModel, error) {
-	cp := core_provider.GetMulti(map[string]interface{}{
-		"id":           providerId,
-		"workspace_id": workspaceId,
-	})
-
-	if cp.ID == "" {
-		return core_provider_model.CoreProviderModel{}, exceptions.ErrProviderNotFound
-	}
-
-	provider, err := model_provider.Register(cp.ProviderName, &data)
-	if err != nil {
-		return core_provider_model.CoreProviderModel{}, err
-	}
-
-	err = provider.Validate(constant.MODEL)
-	if err != nil {
-		return core_provider_model.CoreProviderModel{}, err
-	}
-
-	model := core_provider_model.GetMulti(map[string]interface{}{
-		"provider_id": providerId,
-		"id":          modelId,
-	})
-
-	if model.ID == "" {
-		return core_provider_model.CoreProviderModel{}, exceptions.ErrProviderModelNotFound
-	}
-
-	if model.ModelName != provider.GetModel()["model_name"].(string) || model.ModelType != provider.GetModel()["model_type"].(string) {
-		pm := core_provider_model.GetMulti(map[string]interface{}{
-			"provider_id": providerId,
-			"model_name":  provider.GetModel()["model_name"].(string),
-			"model_type":  provider.GetModel()["model_type"].(string),
-		})
-
-		if pm.ID != "" {
-			return core_provider_model.CoreProviderModel{}, exceptions.ErrProviderModelAlreadyExists
+func DeleteProvider(id, workspaceID string) error {
+	return withProvider(workspaceID, id, func(tx *gorm.DB, cp *core_provider.CoreProvider) error {
+		if err := tx.Where("provider_id = ?", cp.ID).Delete(&core_provider_model.CoreProviderModel{}).Error; err != nil {
+			return ErrStorage
 		}
-
-		model.ModelName = provider.GetModel()["model_name"].(string)
-		model.ModelType = provider.GetModel()["model_type"].(string)
-	}
-
-	model.IsAvailable = isAvailable
-	model.ConfigsData = provider.GetModel()
-	if err = model.Save().Error; err != nil {
-		logger.ErrorString("Provider", "UpdateProviderModel", err.Error())
-		return core_provider_model.CoreProviderModel{}, err
-	}
-
-	return model, nil
+		res := tx.Delete(cp)
+		if res.Error != nil || res.RowsAffected != 1 {
+			return ErrStorage
+		}
+		return nil
+	})
 }
 
-func RemoveProviderModel(providerId string, workspaceId string, modelId string) error {
-	cp := core_provider.GetMulti(map[string]interface{}{
-		"id":           providerId,
-		"workspace_id": workspaceId,
-	})
-
-	if cp.ID == "" {
-		return exceptions.ErrProviderNotFound
+func checkDuplicate(tx *gorm.DB, model core_provider_model.CoreProviderModel) error {
+	q := tx.Model(&core_provider_model.CoreProviderModel{}).
+		Where("provider_id = ? AND model_name = ? AND model_type = ?", model.ProviderId, model.ModelName, model.ModelType)
+	if model.ID != "" {
+		q = q.Where("id <> ?", model.ID)
 	}
-
-	model := core_provider_model.GetMulti(map[string]interface{}{
-		"provider_id": providerId,
-		"id":          modelId,
-	})
-
-	if model.ID == "" {
-		return exceptions.ErrProviderModelNotFound
+	var count int64
+	if err := q.Count(&count).Error; err != nil {
+		return ErrStorage
 	}
+	if count != 0 {
+		return exceptions.ErrProviderModelAlreadyExists
+	}
+	return nil
+}
 
-	return model.Delete().Error
+func AddProviderModel(id, workspaceID string, data json.RawMessage) (core_provider_model.CoreProviderModel, error) {
+	var created core_provider_model.CoreProviderModel
+	err := withProvider(workspaceID, id, func(tx *gorm.DB, cp *core_provider.CoreProvider) error {
+		model, err := parseModel(cp.ProviderName, data)
+		if err != nil {
+			return err
+		}
+		model.ProviderId = cp.ID
+		if err := checkDuplicate(tx, model); err != nil {
+			return err
+		}
+		if res := tx.Create(&model); res.Error != nil || res.RowsAffected != 1 {
+			return ErrStorage
+		}
+		created = model
+		return nil
+	})
+	if err != nil {
+		return core_provider_model.CoreProviderModel{}, err
+	}
+	return created, nil
+}
+
+func UpdateProviderModel(providerID, workspaceID, modelID string, data json.RawMessage, isAvailable *bool) (core_provider_model.CoreProviderModel, error) {
+	var updated core_provider_model.CoreProviderModel
+	err := withProvider(workspaceID, providerID, func(tx *gorm.DB, cp *core_provider.CoreProvider) error {
+		var model core_provider_model.CoreProviderModel
+		err := tx.Where("provider_id = ? AND id = ?", cp.ID, modelID).Take(&model).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return exceptions.ErrProviderModelNotFound
+		}
+		if err != nil {
+			return ErrStorage
+		}
+		next, err := parseModel(cp.ProviderName, data)
+		if err != nil {
+			return err
+		}
+		model.ModelName, model.ModelType, model.ConfigsData = next.ModelName, next.ModelType, next.ConfigsData
+		if isAvailable != nil {
+			model.IsAvailable = *isAvailable
+		}
+		if err := checkDuplicate(tx, model); err != nil {
+			return err
+		}
+		res := tx.Select("ModelName", "ModelType", "Configs", "IsAvailable", "UpdatedAt").Updates(&model)
+		if res.Error != nil || res.RowsAffected != 1 {
+			return ErrStorage
+		}
+		updated = model
+		return nil
+	})
+	if err != nil {
+		return core_provider_model.CoreProviderModel{}, err
+	}
+	return updated, nil
+}
+
+func RemoveProviderModel(providerID, workspaceID, modelID string) error {
+	return withProvider(workspaceID, providerID, func(tx *gorm.DB, cp *core_provider.CoreProvider) error {
+		res := tx.Where("provider_id = ? AND id = ?", cp.ID, modelID).Delete(&core_provider_model.CoreProviderModel{})
+		if res.Error != nil {
+			return ErrStorage
+		}
+		if res.RowsAffected != 1 {
+			return exceptions.ErrProviderModelNotFound
+		}
+		return nil
+	})
 }

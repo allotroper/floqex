@@ -12,23 +12,24 @@ import (
 )
 
 type UpdateProviderRequest struct {
-	WorkspaceId string           `valid:"workspace_id" uri:"workspace_id"`
-	ProviderId  string           `valid:"provider_id" uri:"provider_id"`
-	Provider    string           `json:"provider" valid:"provider"`
-	Settings    json.RawMessage  `json:"settings" valid:"settings"`
-	Remark      string           `json:"remark" valid:"remark"`
-	IsAvailable govalidator.Bool `json:"is_available" valid:"is_available"`
+	WorkspaceId string          `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	ProviderId  string          `valid:"provider_id" uri:"provider_id" json:"-"`
+	Provider    string          `json:"provider" valid:"provider"`
+	Settings    json.RawMessage `json:"settings" valid:"settings"`
+	Remark      string          `json:"remark" valid:"remark"`
+	IsAvailable *bool           `json:"is_available"`
 }
 
 func UpdateProvider(data interface{}, c *gin.Context) map[string][]string {
 
+	req := data.(*UpdateProviderRequest)
+	req.Remark = strings.TrimSpace(req.Remark)
 	rules := govalidator.MapData{
 		"workspace_id": []string{"required", "snowflake"},
 		"provider_id":  []string{"required", "snowflake"},
 		"provider":     []string{"required", "in:" + strings.Join(model_provider.ProviderNames(), ",")},
 		"settings":     []string{"required"},
 		"remark":       []string{"required", "max_cn:50"},
-		"is_available": []string{"bool"},
 	}
 	messages := govalidator.MapData{
 		"workspace_id": []string{
@@ -49,9 +50,6 @@ func UpdateProvider(data interface{}, c *gin.Context) map[string][]string {
 		"remark": []string{
 			"required:备注为必填项",
 			"max_cn:备注长度不能超过50个字",
-		},
-		"is_available": []string{
-			"bool:请选择正确的模型资源可用状态",
 		},
 	}
 	return requests.Validation(data, rules, messages)

@@ -2,48 +2,33 @@ package core_provider
 
 import (
 	"encoding/json"
-	"gorm.io/gorm"
+	"errors"
+
 	"github.com/allotroper/floqex/api/app/define"
+	"gorm.io/gorm"
 )
 
-func (coreProvider *CoreProvider) BeforeSave(tx *gorm.DB) (err error) {
-	err = coreProvider.BaseModel.BeforeSave(tx)
-	if err != nil {
+func (cp *CoreProvider) BeforeSave(tx *gorm.DB) error {
+	if err := cp.BaseModel.BeforeSave(tx); err != nil {
 		return err
 	}
-
-	if coreProvider.SecretConfigData["secret_key"] == define.DisplayHidden {
-		var origSecretConfigData map[string]interface{}
-		err := json.Unmarshal(coreProvider.SecretConfig, &origSecretConfigData)
-		if err != nil {
-			return err
-		}
-		coreProvider.SecretConfigData["secret_key"] = origSecretConfigData["secret_key"]
+	// Only the service can authorize reusing a key for an unchanged destination.
+	key, _ := cp.SecretConfigData["secret_key"].(string)
+	if key == "" || key == define.DisplayHidden || key == define.VisibleHidden {
+		return errors.New("模型供应凭证无效")
 	}
-
-	coreProvider.SecretConfig, err = json.Marshal(coreProvider.SecretConfigData)
-	return
+	var err error
+	cp.SecretConfig, err = json.Marshal(cp.SecretConfigData)
+	return err
 }
 
-func (coreProvider *CoreProvider) BeforeCreate(tx *gorm.DB) (err error) {
-	err = coreProvider.BaseModel.BeforeCreate(tx)
-	if err != nil {
+func (cp *CoreProvider) AfterFind(tx *gorm.DB) error {
+	var public struct {
+		Host string `json:"host"`
+	}
+	if err := json.Unmarshal(cp.SecretConfig, &public); err != nil {
 		return err
 	}
-
-	coreProvider.SecretConfig, err = json.Marshal(coreProvider.SecretConfigData)
-	return
-}
-
-// func (coreProvider *CoreProvider) AfterCreate(tx *gorm.DB) (err error) {}
-// func (coreProvider *CoreProvider) BeforeUpdate(tx *gorm.DB) (err error) {}
-// func (coreProvider *CoreProvider) AfterUpdate(tx *gorm.DB) (err error) {}
-// func (coreProvider *CoreProvider) AfterSave(tx *gorm.DB) (err error) {}
-// func (coreProvider *CoreProvider) BeforeDelete(tx *gorm.DB) (err error) {}
-// func (coreProvider *CoreProvider) AfterDelete(tx *gorm.DB) (err error) {}
-
-func (coreProvider *CoreProvider) AfterFind(tx *gorm.DB) (err error) {
-	err = json.Unmarshal(coreProvider.SecretConfig, &coreProvider.SecretConfigData)
-	coreProvider.SecretConfigData["secret_key"] = define.VisibleHidden
-	return
+	cp.SecretConfigData = map[string]any{"host": public.Host, "secret_key": define.VisibleHidden}
+	return nil
 }

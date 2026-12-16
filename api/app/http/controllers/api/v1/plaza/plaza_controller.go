@@ -145,29 +145,12 @@ func streamReleasedWorkflow(c *gin.Context, release core_app_release.CoreAppRele
 	moduleName := "streamReleasedWorkflow"
 	runID := state.RunOption.RunID
 
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
 	go func() {
-		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		workflowsvc.RegisterRunCancel(runID, cancel)
 		defer workflowsvc.UnregisterRunCancel(runID)
-		go func() {
-			<-c.Request.Context().Done()
-			cancel()
-		}()
 		result := plazasvc.RunWorkflowGraph(ctx, *state.Graph, state.RunOption, streamChan)
-		if result.Err != nil && ctx.Err() == nil {
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						logger.ErrorString(moduleName, "panic", fmt.Sprintf("send stream error panic recovered: %v", r))
-					}
-				}()
-				select {
-				case streamChan <- map[string]any{"error": result.Err.Error()}:
-				default:
-				}
-			}()
-		}
 		if err := plazasvc.PersistPlazaAfterWorkflowSuccess(state.Graph, result, state.PlazaConv, release.ID, state.QueryTrimmed); err != nil {
 			cid := ""
 			if state.PlazaConv != nil {

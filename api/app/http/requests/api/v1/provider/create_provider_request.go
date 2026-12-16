@@ -12,14 +12,17 @@ import (
 )
 
 type CreateProviderRequest struct {
-	WorkspaceId string          `valid:"workspace_id" uri:"workspace_id"`
-	Provider    string          `json:"provider" valid:"provider"`
-	Settings    json.RawMessage `json:"settings" valid:"settings"`
-	Remark      string          `json:"remark" valid:"remark"`
+	WorkspaceId string            `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	Provider    string            `json:"provider" valid:"provider"`
+	Settings    json.RawMessage   `json:"settings" valid:"settings"`
+	Models      []json.RawMessage `json:"models"`
+	Remark      string            `json:"remark" valid:"remark"`
 }
 
 func CreateProvider(data interface{}, c *gin.Context) map[string][]string {
 
+	req := data.(*CreateProviderRequest)
+	req.Remark = strings.TrimSpace(req.Remark)
 	rules := govalidator.MapData{
 		"workspace_id": []string{"required", "snowflake"},
 		"provider":     []string{"required", "in:" + strings.Join(model_provider.ProviderNames(), ",")},

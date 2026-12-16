@@ -2,106 +2,107 @@ package model_provider
 
 import (
 	"encoding/json"
-	"fmt"
-	"reflect"
+	"errors"
+	"slices"
 	"strings"
+	"unicode"
 
+	"github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"github.com/allotroper/floqex/api/library/deepcore/model_provider/constant"
-	"github.com/allotroper/floqex/api/library/deepcore/model_provider/openai"
 )
 
 type Provider interface {
 	Validate(base string) error
-	GetConfig() map[string]interface{}
-	GetCredential() map[string]interface{}
-	GetModel() map[string]interface{}
+	GetConfig() map[string]any
+	GetCredential() map[string]any
+	GetModel() map[string]any
 }
 
-func Plates(base string) map[string]map[string][]string {
-	providers := map[string]any{
-		"openai": openai.OpenAIProvider{},
-	}
-
-	result := make(map[string]map[string][]string)
-
-	for name, provider := range providers {
-		fieldTypes := make(map[string][]string)
-		t := reflect.TypeOf(provider)
-		processStructFields(t, base, fieldTypes)
-		result[name] = fieldTypes
-	}
-
-	return result
-}
-
-func processStructFields(t reflect.Type, base string, fieldTypes map[string][]string) {
-	if t.Kind() == reflect.Ptr {
-		t = t.Elem()
-	}
-
-	if t.Kind() != reflect.Struct {
-		return
-	}
-
-	for i := 0; i < t.NumField(); i++ {
-		field := t.Field(i)
-
-		if field.Anonymous && field.Type.Kind() == reflect.Struct {
-			processStructFields(field.Type, base, fieldTypes)
-			continue
-		}
-
-		if field.Type.Kind() == reflect.Struct {
-			processStructFields(field.Type, base, fieldTypes)
-		}
-
-		baseTag := field.Tag.Get("base")
-		if baseTag == base {
-			jsonTag := field.Tag.Get("json")
-			typeTag := field.Tag.Get("type")
-			if jsonTag != "" && typeTag != "" {
-				fieldTypes[jsonTag] = strings.Split(typeTag, ",")
-			}
-		}
-	}
+// The persisted "openai" key also identifies existing embedding and rerank
+// configurations. The additional chat protocols only implement LLM inference.
+var protocols = []struct {
+	name       string
+	modelTypes []string
+}{
+	{constant.OPENAI, ProviderTypes()},
+	{constant.OPENAI_RESPONSES, []string{constant.LLM}},
+	{constant.ANTHROPIC, []string{constant.LLM}},
+	{constant.GEMINI, []string{constant.LLM}},
 }
 
 func ProviderTypes() []string {
-	return []string{
-		constant.LLM,
-		constant.TextEmbedding,
-		constant.Reranker,
-	}
+	return []string{constant.LLM, constant.TextEmbedding, constant.Reranker}
 }
 
 func ProviderNames() []string {
-	return []string{
-		constant.OPENAI,
+	names := make([]string, 0, len(protocols))
+	for _, protocol := range protocols {
+		names = append(names, protocol.name)
 	}
+	return names
 }
 
-var providerRegistry = map[string]reflect.Type{
-	constant.OPENAI: reflect.TypeOf(openai.OpenAIProvider{}),
-}
-
-func Register(name string, jsonData *json.RawMessage) (Provider, error) {
-	t, ok := providerRegistry[name]
-	if !ok {
-		return nil, fmt.Errorf("unknown provider name: %s", name)
-	}
-
-	ptr := reflect.New(t).Interface()
-
-	if jsonData != nil {
-		if err := json.Unmarshal(*jsonData, ptr); err != nil {
-			return nil, fmt.Errorf("unmarshal error: %w", err)
+func SupportsModelType(name, modelType string) bool {
+	for _, protocol := range protocols {
+		if name == protocol.name {
+			return slices.Contains(protocol.modelTypes, modelType)
 		}
 	}
+	return false
+}
 
-	provider, ok := ptr.(Provider)
-	if !ok {
-		return nil, fmt.Errorf("provider does not implement Provider interface: %T", ptr)
+func Plates(section string) map[string]map[string][]string {
+	result := make(map[string]map[string][]string, len(protocols))
+	for _, protocol := range protocols {
+		switch section {
+		case constant.CREDENTIAL:
+			result[protocol.name] = map[string][]string{"host": {"url"}, "secret_key": {"string"}}
+		case constant.MODEL:
+			result[protocol.name] = map[string][]string{"model_name": {"string"}, "model_type": {"provider_type"}}
+		}
 	}
+	return result
+}
 
-	return provider, nil
+type Configuration struct {
+	base.BaseProvider
+	protocol string
+}
+
+func Register(name string, data *json.RawMessage) (*Configuration, error) {
+	if !slices.Contains(ProviderNames(), name) {
+		return nil, errors.New("不支持的模型供应协议")
+	}
+	cfg := &Configuration{protocol: name}
+	if data != nil {
+		if err := json.Unmarshal(*data, &cfg.BaseProvider); err != nil {
+			return nil, errors.New("模型供应配置格式错误")
+		}
+	}
+	return cfg, nil
+}
+
+func (p *Configuration) Validate(section string) error {
+	if err := p.BaseProvider.Validate(section); err != nil {
+		return err
+	}
+	if section == constant.MODEL {
+		return ValidateModel(p.protocol, p.Model)
+	}
+	return nil
+}
+
+// ValidateModel also applies when switching protocols with existing models.
+func ValidateModel(protocol string, model base.Model) error {
+	if !SupportsModelType(protocol, model.Type) {
+		return errors.New("该协议不支持此模型类型")
+	}
+	if protocol == constant.GEMINI {
+		// Gemini places the model ID in a single path segment.
+		id := strings.TrimPrefix(model.Name, "models/")
+		if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\?#%") || strings.IndexFunc(id, unicode.IsSpace) >= 0 {
+			return errors.New("Gemini 模型名称需为单个模型 ID，可带 models/ 前缀")
+		}
+	}
+	return nil
 }

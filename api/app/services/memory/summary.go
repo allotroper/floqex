@@ -11,14 +11,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/allotroper/floqex/api/app/models/core_memory_segment"
-	"github.com/allotroper/floqex/api/app/models/core_provider"
-	"github.com/allotroper/floqex/api/app/models/core_provider_model"
-	inferencePb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
 	datasetSvc "github.com/allotroper/floqex/api/app/services/dataset"
+	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/library/database"
-	modelbase "github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"github.com/allotroper/floqex/api/library/deepcore/store"
-	"github.com/allotroper/floqex/api/library/grpc"
 )
 
 func simplifyRoundContent(content string) string {
@@ -58,87 +54,24 @@ func simplifyRoundContent(content string) string {
 	return joined
 }
 
-type summaryModelRuntime struct {
-	ProviderName string
-	Host         string
-	SecretKey    string
-	ModelName    string
-	ModelConfigs string
-}
-
-func buildSummaryModelRuntime(workspaceID string, modelCfg SummaryModelConfig) (summaryModelRuntime, error) {
-	providerID := strings.TrimSpace(modelCfg.ProviderID)
-	modelID := strings.TrimSpace(modelCfg.ModelID)
-	if providerID == "" || modelID == "" {
-		return summaryModelRuntime{}, fmt.Errorf("summary_model (provider_id/model_id) is required when short-term compression is triggered")
+func invokeSummaryModel(ctx context.Context, workspaceID string, modelCfg SummaryModelConfig, systemPrompt, userPrompt string) (string, error) {
+	params := modelCfg.Params
+	if params.Temperature == nil {
+		params.Temperature = new(float32(0.2))
 	}
-
-	cp := core_provider.GetMulti(map[string]interface{}{
-		"id":           providerID,
-		"workspace_id": workspaceID,
-	})
-	if cp.ID == "" || !cp.IsAvailable {
-		return summaryModelRuntime{}, fmt.Errorf("summary provider not found or unavailable")
-	}
-	pm := core_provider_model.Get(modelID)
-	if pm.ID == "" || !pm.IsAvailable || pm.ProviderId != cp.ID {
-		return summaryModelRuntime{}, fmt.Errorf("summary model not found, unavailable, or provider mismatch")
-	}
-
-	host := fmt.Sprint(cp.SecretConfigData["host"])
-	secretKey := ""
-	if len(cp.SecretConfig) > 0 {
-		var secretCfg map[string]any
-		if err := json.Unmarshal(cp.SecretConfig, &secretCfg); err == nil {
-			secretKey = fmt.Sprint(secretCfg["secret_key"])
-		}
-	}
-	if strings.TrimSpace(secretKey) == "" {
-		return summaryModelRuntime{}, fmt.Errorf("summary provider secret_key is empty")
-	}
-
-	modelConfigs := string(pm.Configs)
-	if strings.TrimSpace(modelConfigs) == "" || modelConfigs == "null" {
-		if data, err := json.Marshal(pm.ConfigsData); err == nil {
-			modelConfigs = string(data)
-		}
-	}
-	temperature := modelCfg.Temperature
-	if temperature <= 0 || temperature > 1 {
-		temperature = 0.2
-	}
-	modelConfigs = modelbase.MergeModelConfigs(
-		modelConfigs, temperature, modelCfg.MaxTokens, modelCfg.TopP, modelCfg.EnableThinking,
-	)
-	return summaryModelRuntime{
-		ProviderName: cp.ProviderName,
-		Host:         host,
-		SecretKey:    secretKey,
-		ModelName:    pm.ModelName,
-		ModelConfigs: modelConfigs,
-	}, nil
-}
-
-func invokeSummaryModel(ctx context.Context, rt summaryModelRuntime, systemPrompt, userPrompt string) (string, error) {
-	client := inferencePb.NewInferenceServiceClient(grpc.Connection)
-	resp, err := client.ChatGenerateWorker(ctx, &inferencePb.ChatGenerateWorkerRequest{
-		Provider:     rt.ProviderName,
-		Host:         rt.Host,
-		SecretKey:    rt.SecretKey,
-		Model:        rt.ModelName,
-		SystemPrompt: systemPrompt,
-		UserPrompt:   userPrompt,
-		ModelConfigs: rt.ModelConfigs,
-	})
+	req, err := providerSvc.NewChatRequest(ctx, workspaceID, modelCfg.ProviderID, modelCfg.ModelID, params)
 	if err != nil {
 		return "", err
 	}
-	if strings.TrimSpace(resp.GetError()) != "" {
-		return "", errors.New(resp.GetError())
+	req.SystemPrompt = systemPrompt
+	req.UserPrompt = userPrompt
+	resp, err := providerSvc.GenerateChat(ctx, req)
+	if err != nil {
+		return "", err
 	}
 	answer := strings.TrimSpace(resp.GetAnswer())
 	if answer == "" {
-		return "", fmt.Errorf("summary model returned empty content")
+		return "", errors.New("summary model returned empty content")
 	}
 	return answer, nil
 }
@@ -148,12 +81,8 @@ func simplifyRoundContentByModel(ctx context.Context, workspaceID string, modelC
 	if content == "" {
 		return "", fmt.Errorf("content is empty")
 	}
-	rt, err := buildSummaryModelRuntime(workspaceID, modelCfg)
-	if err != nil {
-		return "", err
-	}
 	prompt := buildRoundSimplifyPrompt(now, content)
-	return invokeSummaryModel(ctx, rt, prompt.System, prompt.User)
+	return invokeSummaryModel(ctx, workspaceID, modelCfg, prompt.System, prompt.User)
 }
 
 func buildDateRangeFromSegments(segs []core_memory_segment.CoreMemorySegment) string {
@@ -199,10 +128,6 @@ func cleanupSummarySegment(ctx context.Context, summarySegID string, summaryNode
 }
 
 func summarizeByModel(ctx context.Context, workspaceID, sessionID string, modelCfg SummaryModelConfig, segs []core_memory_segment.CoreMemorySegment) (string, error) {
-	rt, err := buildSummaryModelRuntime(workspaceID, modelCfg)
-	if err != nil {
-		return "", err
-	}
 	sort.SliceStable(segs, func(i, j int) bool { return segs[i].Position < segs[j].Position })
 	items := make([]string, 0, len(segs))
 	for _, s := range segs {
@@ -216,7 +141,7 @@ func summarizeByModel(ctx context.Context, workspaceID, sessionID string, modelC
 		return "", fmt.Errorf("no valid content to summarize")
 	}
 	prompt := buildSummaryPrompt(sessionID, segs, items)
-	return invokeSummaryModel(ctx, rt, prompt.System, prompt.User)
+	return invokeSummaryModel(ctx, workspaceID, modelCfg, prompt.System, prompt.User)
 }
 
 func shouldCompressShortTerm(now time.Time, segs []core_memory_segment.CoreMemorySegment, roundTh, tokenTh, hourTh int) bool {
@@ -256,23 +181,12 @@ func parseLongTermKeepDecision(answer string) (bool, error) {
 			return v.Keep, nil
 		}
 	}
-	return false, fmt.Errorf("long_term worthiness: expected JSON like {\"keep\":true}, got: %s", truncateForErr(s, 200))
-}
-
-func truncateForErr(s string, max int) string {
-	if max <= 0 || len(s) <= max {
-		return s
-	}
-	return s[:max] + "..."
+	return false, errors.New("long_term worthiness: expected JSON containing a keep decision")
 }
 
 func judgeLongTermWorthiness(ctx context.Context, workspaceID string, modelCfg SummaryModelConfig, content string) (bool, error) {
-	rt, err := buildSummaryModelRuntime(workspaceID, modelCfg)
-	if err != nil {
-		return false, err
-	}
 	p := buildLongTermWorthinessPrompt(content)
-	out, err := invokeSummaryModel(ctx, rt, p.System, p.User)
+	out, err := invokeSummaryModel(ctx, workspaceID, modelCfg, p.System, p.User)
 	if err != nil {
 		return false, err
 	}
@@ -280,12 +194,8 @@ func judgeLongTermWorthiness(ctx context.Context, workspaceID string, modelCfg S
 }
 
 func extractLongTermFacts(ctx context.Context, workspaceID string, modelCfg SummaryModelConfig, content string) (string, error) {
-	rt, err := buildSummaryModelRuntime(workspaceID, modelCfg)
-	if err != nil {
-		return "", err
-	}
 	p := buildLongTermFactsPrompt(content)
-	out, err := invokeSummaryModel(ctx, rt, p.System, p.User)
+	out, err := invokeSummaryModel(ctx, workspaceID, modelCfg, p.System, p.User)
 	if err != nil {
 		return "", err
 	}

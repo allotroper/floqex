@@ -67,28 +67,16 @@
 
 .management-page .providers-table th,
 .management-page .providers-table td { padding: 14px 12px; }
-.management-page .providers-table thead th:nth-child(1) { width: 15%; }
-.management-page .providers-table thead th:nth-child(2) { width: 17%; }
+.management-page .providers-table thead th:nth-child(1) { width: 20%; }
+.management-page .providers-table thead th:nth-child(2) { width: 15%; }
 .management-page .providers-table thead th:nth-child(5) { width: 100px; }
 .management-page .providers-table thead th:nth-child(6) { width: 130px; }
 .management-page .providers-table__model-card { max-width: 100%; }
 .management-page .providers-table__model-card-dot { box-shadow: none; }
-.management-page .providers-table__name { font-weight: 600; }
+.management-page .providers-table__name { font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
 .management-page .providers-table__actions .icon-btn { width: 32px; height: 32px; }
 .management-page .providers-table__provider-enable { justify-content: flex-start; }
 .management-page .providers-table__provider-enable .kb-step2-switch-thumb { top: 1px; left: 1px; }
-.providers-page .modal:has(.modal-body) { width: 560px; }
-.providers-page .modal h3 { font-size: 16px; }
-.providers-page .modal-subtitle { margin-bottom: 16px; }
-.providers-page .model-config-cards + .form-group { margin-top: 14px; }
-.providers-page .modal-body > .form-group { margin-bottom: 14px; }
-.providers-page .modal-body > .form-group:last-child { margin-bottom: 0; }
-
-@media (min-width: 600px) {
-  .providers-page .model-config-card { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  .providers-page .model-config-card-head { grid-column: 1 / -1; margin-bottom: 0; }
-  .providers-page .model-config-card .form-group { margin-bottom: 0; }
-}
 
 @container (max-width: 840px) {
   .management-page .providers-table,
@@ -129,5 +117,4 @@
   .management-page .modal { padding: 16px; }
   .management-page .workspace-members-search,
   .management-page .modal-body input { font-size: 16px; }
-  .management-page .model-config-card-head { flex-wrap: wrap; }
 }

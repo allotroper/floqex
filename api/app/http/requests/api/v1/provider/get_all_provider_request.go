@@ -9,7 +9,7 @@ import (
 )
 
 type GetAllProviderRequest struct {
-	WorkspaceId string `valid:"workspace_id" uri:"workspace_id"`
+	WorkspaceId string `valid:"workspace_id" uri:"workspace_id" form:"-"`
 	ModelType   string `valid:"model_type" form:"model_type"`
 }
 

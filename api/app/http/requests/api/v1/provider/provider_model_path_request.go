@@ -7,13 +7,13 @@ import (
 	"github.com/allotroper/floqex/api/app/http/requests"
 )
 
-type RemoveProviderModelRequest struct {
+type ProviderModelPathRequest struct {
 	ProviderId  string `valid:"provider_id" uri:"provider_id"`
 	WorkspaceId string `valid:"workspace_id" uri:"workspace_id"`
 	ModelId     string `valid:"model_id" uri:"model_id"`
 }
 
-func RemoveProviderModel(data interface{}, c *gin.Context) map[string][]string {
+func ProviderModelPath(data interface{}, c *gin.Context) map[string][]string {
 
 	rules := govalidator.MapData{
 		"workspace_id": []string{"required", "snowflake"},

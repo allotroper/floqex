@@ -1,79 +1,18 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { providerApi } from '@/api/provider'
 import { getApiErrorMessage } from '@/api/client'
-import { showToast } from '@/utils/toast'
-import type { Provider, ProviderModel } from '@/api/workspace'
-import Select from '@/components/Select'
-import { getModelTypeLabel } from '@/utils/modelTypeLabels'
+import type { Provider } from '@/api/workspace'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import { showToast } from '@/utils/toast'
+import ModelEditor, { type ModelRow } from './ModelEditor'
+import ProviderDialog from './ProviderDialog'
+import { validateModels } from './plateValidation'
+import { useProviderProtocols } from './useProviderProtocols'
 
-function TrashIcon() {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d="M3 6h18" />
-      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" />
-      <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-      <path d="M10 11v6" />
-      <path d="M14 11v6" />
-    </svg>
-  )
-}
-
-const PROVIDER_TYPE_OPTIONS = [
-  { value: 'llm', label: getModelTypeLabel('llm') },
-  { value: 'text-embedding', label: getModelTypeLabel('text-embedding') },
-  { value: 'reranker', label: getModelTypeLabel('reranker') },
-]
-
-function renderFieldLabel(key: string) {
-  if (key === 'model_name') return '模型名称'
-  if (key === 'model_type') return '模型类型'
-  return key
-}
-
-function fieldStr(row: ModelFormRow, key: string): string {
-  const v = row[key]
-  return typeof v === 'string' ? v : ''
-}
-
-/** 动态字段（model_name、model_type 等）为 string，元数据为 boolean */
-interface ModelFormRow {
-  id?: string
-  is_available?: boolean
-  [key: string]: string | boolean | undefined
-}
-
-function modelToFormRow(m: ProviderModel, modelKeys: string[]): ModelFormRow {
-  return {
-    id: m.id,
-    is_available: m.is_available,
-    ...modelKeys.reduce<Record<string, string>>((acc, key) => {
-      if (key === 'model_name') acc[key] = m.model_name ?? ''
-      else if (key === 'model_type') acc[key] = m.model_type ?? ''
-      else
-        acc[key] =
-          (m.configs && typeof (m.configs as Record<string, unknown>)[key] === 'string'
-            ? (m.configs as Record<string, string>)[key]
-            : '') ?? ''
-      return acc
-    }, {}),
-  }
-}
-
-function emptyRow(modelKeys: string[]): ModelFormRow {
-  return modelKeys.reduce<ModelFormRow>((acc, key) => {
-    acc[key] = ''
-    return acc
-  }, { is_available: true })
+interface ConnectionTest {
+  id: string
+  state: 'testing' | 'success' | 'error'
+  message: string
 }
 
 export interface ProviderModelsModalProps {
@@ -84,286 +23,188 @@ export interface ProviderModelsModalProps {
   onSuccess?: () => void
 }
 
-export default function ProviderModelsModal({
-  workspaceId,
-  provider,
-  open,
-  onClose,
-  onSuccess,
-}: ProviderModelsModalProps) {
-  const [platesLoading, setPlatesLoading] = useState(false)
+export default function ProviderModelsModal(props: ProviderModelsModalProps) {
+  const { open, workspaceId, provider } = props
+  if (!open || !workspaceId || !provider || provider.workspace_id !== workspaceId) return null
+  return <ModelsForm key={`${workspaceId}:${provider.id}`} {...props} provider={provider} />
+}
+
+function initialRows(provider: Provider): ModelRow[] {
+  return provider.models?.length ? provider.models : [{ model_name: '', model_type: 'llm' }]
+}
+
+function ModelsForm({
+  workspaceId, provider, onClose, onSuccess,
+}: ProviderModelsModalProps & { provider: Provider }) {
+  const { protocols, active, loadError } = useProviderProtocols()
+  const protocol = protocols?.find((p) => p.value === provider.provider_name)
+  const [rows, setRows] = useState(() => initialRows(provider))
   const [saving, setSaving] = useState(false)
-  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
   const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string } | null>(null)
   const [error, setError] = useState('')
-  const [modelFields, setModelFields] = useState<string[]>([])
-  const [modelForms, setModelForms] = useState<ModelFormRow[]>([])
+  const [test, setTest] = useState<ConnectionTest | null>(null)
+  const request = useRef<AbortController | null>(null)
+  useEffect(() => () => request.current?.abort(), [])
+  const setupError = loadError || (protocols && !protocol ? '当前协议无法配置模型' : '')
 
-  useEffect(() => {
-    if (!open || !workspaceId || !provider) return
-    let cancelled = false
-    const load = async () => {
-      setError('')
-      setModelForms([])
-      setModelFields([])
-      setPlatesLoading(true)
-      try {
-        const modelRes = await providerApi.getPlates('model')
-        if (cancelled) return
-        const modelData = modelRes.data.data
-        const protocolKey = provider.provider_name
-        const modelFieldsMap = modelData[protocolKey] ?? {}
-        const modelKeys = Object.keys(modelFieldsMap)
-        setModelFields(modelKeys)
-        const models = provider.models ?? []
-        if (models.length > 0) {
-          setModelForms(models.map((m) => modelToFormRow(m, modelKeys)))
-        } else {
-          setModelForms([emptyRow(modelKeys)])
-        }
-      } catch (err) {
-        if (!cancelled) setError(getApiErrorMessage(err, '加载规则失败'))
-      } finally {
-        if (!cancelled) setPlatesLoading(false)
+  function testUnavailable(row: ModelRow) {
+    const saved = provider.models?.find((m) => m.id === row.id)
+    if (!provider.is_available) return '请先启用供应'
+    if (!saved || row.model_type !== 'llm' || saved.model_type !== row.model_type ||
+      saved.model_name !== row.model_name || saved.is_available !== row.is_available) return '请先保存更改'
+    if (!saved.is_available) return '请先启用模型'
+    return ''
+  }
+
+  async function testConnection(row: ModelRow) {
+    const id = row.id
+    if (!id || request.current || saving || removeTarget || testUnavailable(row)) return
+    const controller = new AbortController()
+    request.current = controller
+    setTest({ id, state: 'testing', message: '正在测试…' })
+    try {
+      const { data } = await providerApi.testProviderModel(workspaceId, provider.id, id, controller.signal)
+      if (!active.current || controller.signal.aborted) return
+      const latency = data.data?.latency_ms
+      if (data.status !== 0 || !Number.isFinite(latency) || latency < 0) throw new Error('测试结果无效')
+      setTest({ id, state: 'success', message: `连接成功，用时 ${latency} ms` })
+    } catch (err) {
+      if (active.current && !controller.signal.aborted) {
+        setTest({ id, state: 'error', message: getApiErrorMessage(err, '连接失败，请重试') })
       }
+    } finally {
+      request.current = null
     }
-    void load()
-    return () => {
-      cancelled = true
-    }
-  }, [open, workspaceId, provider?.id, provider?.provider_name])
-
-  const addModelCard = useCallback(() => {
-    setModelForms((prev) => [...prev, emptyRow(modelFields)])
-  }, [modelFields])
-
-  const removeDraftCard = (index: number) => {
-    setModelForms((prev) => prev.filter((_, i) => i !== index))
   }
 
-  const setModelFormAt = (index: number, key: string, value: string) => {
-    setModelForms((prev) => {
-      const next = [...prev]
-      next[index] = { ...next[index], [key]: value }
-      return next
-    })
+  function renderTest(row: ModelRow) {
+    if (!row.id || row.model_type !== 'llm') return null
+    const reason = testUnavailable(row)
+    const result = test?.id === row.id ? test : null
+    return (
+      <div className="provider-connection-test">
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={!!reason || test?.state === 'testing'}
+          onClick={() => void testConnection(row)}
+        >
+          测试连接
+        </button>
+        <span role="status" data-state={result?.state}>
+          {reason || result?.message || '会发起一次简短请求，可能产生费用'}
+        </span>
+      </div>
+    )
   }
 
-  const setAvailableAt = (index: number, value: boolean) => {
-    setModelForms((prev) => {
-      const next = [...prev]
-      next[index] = { ...next[index], is_available: value }
-      return next
-    })
-  }
-
-  const confirmRemoveExisting = async () => {
-    if (!provider || !removeTarget) return
-    setDeletingId(removeTarget.id)
+  async function confirmRemove() {
+    if (!removeTarget || deleting) return
+    setDeleting(true)
     setError('')
     try {
       await providerApi.deleteProviderModel(workspaceId, provider.id, removeTarget.id)
+      if (!active.current) return
+      const remaining = rows.filter((row) => row.id !== removeTarget.id)
+      setRows(remaining.length ? remaining : [{ model_name: '', model_type: 'llm' }])
       showToast('已删除模型', 'success')
-      setModelForms((prev) => {
-        const next = prev.filter((row) => row.id !== removeTarget.id)
-        return next.length > 0 ? next : [emptyRow(modelFields)]
-      })
-      setRemoveTarget(null)
       onSuccess?.()
     } catch (err) {
-      setError(getApiErrorMessage(err, '删除失败'))
+      if (active.current) setError(getApiErrorMessage(err, '删除失败'))
     } finally {
-      setDeletingId(null)
+      if (active.current) {
+        setDeleting(false)
+        setRemoveTarget(null)
+      }
     }
   }
 
-  const handleSave = async () => {
-    if (!provider) return
+  async function save() {
+    if (saving || !protocol || removeTarget || request.current) return
+    const invalid = validateModels(rows, protocol)
+    if (invalid) {
+      setError(invalid)
+      return
+    }
     setError('')
     setSaving(true)
+    let changed = false
+    let index = 0
     try {
-      for (const form of modelForms) {
-        const modelPayload = modelFields.reduce<Record<string, string>>((acc, key) => {
-          acc[key] = fieldStr(form, key)
-          return acc
-        }, {})
-        if (!modelPayload.model_name?.trim()) continue
-
-        if (form.id) {
-          await providerApi.updateProviderModel(workspaceId, provider.id, form.id, {
-            model: modelPayload,
-            is_available: form.is_available !== false,
+      for (const row of rows) {
+        index++
+        const model = { model_name: row.model_name.trim(), model_type: row.model_type }
+        if (row.id) {
+          const original = provider.models?.find((m) => m.id === row.id)
+          if (original && original.model_name === model.model_name &&
+            original.model_type === model.model_type && original.is_available === row.is_available) continue
+          await providerApi.updateProviderModel(workspaceId, provider.id, row.id, {
+            model, is_available: row.is_available !== false,
           })
         } else {
-          await providerApi.addProviderModel(workspaceId, provider.id, {
-            model: modelPayload,
-          })
+          const { data } = await providerApi.addProviderModel(workspaceId, provider.id, { model })
+          if (!active.current) return
+          if (!data.data?.id) throw new Error('未收到模型 ID，请刷新后核对')
+          // 中途失败后重试时使用已成功写入的模型 ID，避免再次创建。
+          setRows((current) => current.map((item) => item === row ? data.data : item))
         }
+        if (!active.current) return
+        changed = true
       }
       showToast('保存成功', 'success')
-      onSuccess?.()
+      if (changed) onSuccess?.()
       onClose()
     } catch (err) {
-      setError(getApiErrorMessage(err, '保存失败'))
+      if (active.current) {
+        if (changed) onSuccess?.()
+        setError(`${changed ? '前面的更改已保存。' : ''}模型 ${index} 保存失败，${getApiErrorMessage(err)}`)
+      }
     } finally {
-      setSaving(false)
+      if (active.current) setSaving(false)
     }
   }
 
-  if (!open || !provider) return null
-
-  const titleRemark = provider.remark?.trim() ? provider.remark : provider.provider_name
-
   return (
-    <>
-      <div className="modal-backdrop" onClick={() => !saving && onClose()}>
-        <div className="modal" onClick={(e) => e.stopPropagation()}>
-          <h2>管理模型</h2>
-          <p className="modal-subtitle text-muted">{titleRemark}</p>
-          <div className="modal-body">
-            <p className="text-muted">协议规范为「{provider.provider_name}」，以下字段由该规范决定。</p>
-            {error ? (
-              <div className="error-msg provider-modal-summary-error" role="alert">
-                {error}
-              </div>
-            ) : null}
-
-            <div className="model-config-header">
-              <h3>模型列表</h3>
-              <button
-                type="button"
-                className="btn-add-model"
-                onClick={addModelCard}
-                title="增加模型"
-                aria-label="增加模型"
-                disabled={platesLoading || modelFields.length === 0}
-              >
-                +
-              </button>
-            </div>
-            {platesLoading ? (
-              <p>加载规则中...</p>
-            ) : modelFields.length === 0 ? (
-              <p className="text-muted">当前协议未定义模型字段，无法配置。</p>
-            ) : (
-              <div className="model-config-cards">
-                {modelForms.map((form, index) => (
-                  <div key={form.id ?? `new-${index}`} className="model-config-card">
-                    <div className="model-config-card-head">
-                      <span className="model-config-card-title">
-                        {form.id ? '已配置模型' : '新模型'} {index + 1}
-                      </span>
-                      <div className="model-config-card-head-actions">
-                        {form.id ? (
-                          <div className="provider-model-enable-switch">
-                            <span className="provider-model-enable-switch__label">
-                              {form.is_available !== false ? '启用' : '关闭'}
-                            </span>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={form.is_available !== false}
-                              aria-label={form.is_available !== false ? '启用' : '关闭'}
-                              disabled={saving}
-                              className={`kb-step2-switch kb-step2-switch--sm ${form.is_available !== false ? 'kb-step2-switch--on' : ''}`}
-                              onClick={() =>
-                                setAvailableAt(index, form.is_available === false)
-                              }
-                            >
-                              <span className="kb-step2-switch-thumb" />
-                            </button>
-                          </div>
-                        ) : null}
-                        {form.id ? (
-                          <button
-                            type="button"
-                            className="icon-btn icon-btn--danger model-config-card-remove"
-                            onClick={() =>
-                              setRemoveTarget({
-                                id: form.id!,
-                                name: fieldStr(form, 'model_name').trim() || '该模型',
-                              })
-                            }
-                            aria-label="删除该模型"
-                            title="删除"
-                            disabled={deletingId === form.id}
-                          >
-                            <TrashIcon />
-                          </button>
-                        ) : modelForms.length > 1 ? (
-                          <button
-                            type="button"
-                            className="icon-btn icon-btn--danger model-config-card-remove"
-                            onClick={() => removeDraftCard(index)}
-                            aria-label="移除此行"
-                            title="移除"
-                          >
-                            <TrashIcon />
-                          </button>
-                        ) : null}
-                      </div>
-                    </div>
-                    {modelFields.map((field) => (
-                      <div key={field} className="form-group">
-                        <label>{renderFieldLabel(field)}</label>
-                        {field === 'model_type' ? (
-                          <Select
-                            value={fieldStr(form, field)}
-                            options={[{ value: '', label: '请选择类型' }, ...PROVIDER_TYPE_OPTIONS]}
-                            placeholder="请选择类型"
-                            onChange={(v) => setModelFormAt(index, field, v)}
-                          />
-                        ) : (
-                          <input
-                            type="text"
-                            value={fieldStr(form, field)}
-                            onChange={(e) => setModelFormAt(index, field, e.target.value)}
-                          />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="modal-actions">
-            <button type="button" className="btn btn-secondary" onClick={onClose} disabled={saving}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => void handleSave()}
-              disabled={saving || platesLoading || modelFields.length === 0}
-            >
-              {saving ? '保存中…' : '保存'}
-            </button>
-          </div>
-          <button
-            type="button"
-            className="modal-close"
-            onClick={onClose}
-            aria-label="关闭"
-            disabled={saving}
-          >
-            ×
-          </button>
-        </div>
-      </div>
-
-      <ConfirmDialog
-        open={removeTarget != null}
-        title="删除模型"
-        description={`确定删除「${removeTarget?.name ?? ''}」吗？引用该模型的配置可能失效。`}
-        variant="danger"
-        loading={deletingId != null}
-        confirmText="删除"
-        cancelText="取消"
-        onConfirm={() => void confirmRemoveExisting()}
-        onCancel={() => !deletingId && setRemoveTarget(null)}
-      />
-    </>
+    <ProviderDialog
+      title="管理模型"
+      submitLabel="保存"
+      busy={saving || deleting}
+      ready={!!protocol && !removeTarget && test?.state !== 'testing'}
+      error={setupError || error}
+      onClose={removeTarget ? () => setRemoveTarget(null) : onClose}
+      onSave={() => void save()}
+      confirmation={
+        <ConfirmDialog
+          open={!!removeTarget}
+          title="删除模型"
+          description={`确定删除「${removeTarget?.name || '该模型'}」吗？引用该模型的配置可能失效。`}
+          variant="danger"
+          loading={deleting}
+          confirmText="删除"
+          cancelText="取消"
+          onConfirm={() => void confirmRemove()}
+          onCancel={() => !deleting && setRemoveTarget(null)}
+        />
+      }
+    >
+      {!protocols && !loadError && <p role="status">正在加载协议规范…</p>}
+      {protocol && (
+        <>
+          <p className="modal-subtitle text-muted">{protocol.label} · {provider.remark}</p>
+          <ModelEditor
+            protocol={protocol}
+            rows={rows}
+            onChange={(next) => {
+              setError('')
+              setTest(null)
+              setRows(next)
+            }}
+            renderFooter={renderTest}
+            onRemove={(id, name) => setRemoveTarget({ id, name })}
+          />
+        </>
+      )}
+    </ProviderDialog>
   )
 }

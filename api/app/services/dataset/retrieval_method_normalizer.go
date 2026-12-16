@@ -8,6 +8,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_provider_model"
 	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
+	"github.com/allotroper/floqex/api/library/deepcore/model_provider"
 	"github.com/allotroper/floqex/api/library/deepcore/model_provider/constant"
 )
 
@@ -134,14 +135,17 @@ func resolveProviderModelByID(workspaceId, providerId, providerModelId, modelTyp
 		"id":           pm.ProviderId,
 		"workspace_id": workspaceId,
 	})
-	if cp.ID == "" || !cp.IsAvailable {
+	if cp.ID == "" || !cp.IsAvailable || !model_provider.SupportsModelType(cp.ProviderName, modelType) {
 		return "", "", "", false
 	}
 	return cp.ID, pm.ID, pm.ModelName, true
 }
 
 func resolveProviderModelByName(workspaceId, providerId, modelName, modelType string) (string, string, string, error) {
-	providers := providerSvc.GetWorkspaceProviders(workspaceId, modelType)
+	providers, err := providerSvc.GetWorkspaceProviders(workspaceId, modelType)
+	if err != nil {
+		return "", "", "", err
+	}
 	var matchedProviderId, matchedProviderModelId string
 	for _, cp := range providers {
 		if providerId != "" && cp.ID != providerId {

@@ -10,8 +10,8 @@ import (
 )
 
 type SaveAppWorkflowRequest struct {
-	WorkspaceID string          `valid:"workspace_id" uri:"workspace_id"`
-	AppID       string          `valid:"app_id" uri:"app_id"`
+	WorkspaceID string          `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	AppID       string          `valid:"app_id" uri:"app_id" json:"-"`
 	Graph       json.RawMessage `valid:"graph" json:"graph"`
 }
 

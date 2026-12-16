@@ -10,8 +10,8 @@ import (
 )
 
 type AddProviderModelRequest struct {
-	WorkspaceId string          `valid:"workspace_id" uri:"workspace_id"`
-	ProviderId  string          `valid:"provider_id" uri:"provider_id"`
+	WorkspaceId string          `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	ProviderId  string          `valid:"provider_id" uri:"provider_id" json:"-"`
 	Model       json.RawMessage `json:"model" valid:"model"`
 }
 

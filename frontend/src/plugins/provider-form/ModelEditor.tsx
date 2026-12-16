@@ -1,0 +1,113 @@
+import { useId, type ReactNode } from 'react'
+import { Plus, Trash2 } from 'lucide-react'
+import type { ProviderModelInput, ProviderModelType, ProviderProtocol } from '@/api/provider'
+import { getModelTypeLabel } from '@/utils/modelTypeLabels'
+
+export interface ModelRow extends ProviderModelInput {
+  id?: string
+  is_available?: boolean
+}
+
+interface ModelEditorProps {
+  rows: ModelRow[]
+  protocol: ProviderProtocol
+  initialType?: ProviderModelType
+  optional?: boolean
+  onChange: (rows: ModelRow[]) => void
+  onRemove?: (id: string, name: string) => void
+  renderFooter?: (row: ModelRow) => ReactNode
+}
+
+export default function ModelEditor({
+  rows, protocol, initialType = 'llm', optional, onChange, onRemove, renderFooter,
+}: ModelEditorProps) {
+  const prefix = useId()
+
+  const update = (index: number, next: Partial<ModelRow>) =>
+    onChange(rows.map((row, i) => (i === index ? { ...row, ...next } : row)))
+
+  return (
+    <>
+      <div className="model-config-header">
+        <h3>模型配置{optional && '（选填）'}</h3>
+        <button
+          type="button"
+          className="btn-add-model"
+          title="增加模型"
+          aria-label="增加模型"
+          onClick={() => onChange([...rows, { model_name: '', model_type: initialType }])}
+        >
+          <Plus size={17} aria-hidden />
+        </button>
+      </div>
+      <div className="model-config-cards">
+        {rows.map((row, index) => {
+          const id = `${prefix}-${index}`
+          const enabled = row.is_available !== false
+          return (
+            <div key={row.id ?? id} className="model-config-card">
+              <div className="model-config-card-head">
+                <span className="model-config-card-title">模型 {index + 1}</span>
+                <div className="model-config-card-head-actions">
+                  {row.id && (
+                    <div className="provider-model-enable-switch">
+                      <span className="provider-model-enable-switch__label">{enabled ? '启用' : '关闭'}</span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={enabled}
+                        aria-label={`启用模型 ${index + 1}`}
+                        className={`kb-step2-switch kb-step2-switch--sm ${enabled ? 'kb-step2-switch--on' : ''}`}
+                        onClick={() => update(index, { is_available: !enabled })}
+                      >
+                        <span className="kb-step2-switch-thumb" />
+                      </button>
+                    </div>
+                  )}
+                  {(row.id || rows.length > 1) && (
+                    <button
+                      type="button"
+                      className="icon-btn icon-btn--danger model-config-card-remove"
+                      aria-label={row.id ? '删除该模型' : '移除该模型'}
+                      title={row.id ? '删除该模型' : '移除该模型'}
+                      onClick={() => {
+                        if (row.id) onRemove?.(row.id, row.model_name)
+                        else onChange(rows.filter((_, i) => i !== index))
+                      }}
+                    >
+                      <Trash2 size={15} aria-hidden />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="form-group">
+                <label htmlFor={`${id}-name`}>模型名称</label>
+                <input
+                  id={`${id}-name`}
+                  type="text"
+                  value={row.model_name}
+                  placeholder="供应商提供的模型 ID"
+                  onChange={(event) => update(index, { model_name: event.target.value })}
+                />
+              </div>
+              <div className="form-group">
+                <label htmlFor={`${id}-type`}>模型类型</label>
+                <select
+                  id={`${id}-type`}
+                  value={row.model_type}
+                  disabled={protocol.modelTypes.length === 1}
+                  onChange={(event) => update(index, { model_type: event.target.value })}
+                >
+                  {protocol.modelTypes.map((type) => (
+                    <option key={type} value={type}>{getModelTypeLabel(type)}</option>
+                  ))}
+                </select>
+              </div>
+              {renderFooter?.(row)}
+            </div>
+          )
+        })}
+      </div>
+    </>
+  )
+}

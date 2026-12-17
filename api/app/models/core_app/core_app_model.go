@@ -8,6 +8,7 @@ import (
 
 const AppModeNormal = "normal"
 const AppModeWorkflow = "workflow"
+const AppModeHarness = "harness"
 
 type CoreApp struct {
 	models.BaseModel

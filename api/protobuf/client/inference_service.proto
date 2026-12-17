@@ -37,7 +37,40 @@ message CodeExecuteWorkerResponse{
   string error = 4;
 }
 
+message HarnessTool {
+  string name = 1;
+  string description = 2;
+  bytes schema = 3;
+}
+
+message HarnessCall {
+  string id = 1;
+  string name = 2;
+  bytes arguments = 3;
+  string signature = 4;
+}
+
+message HarnessTurn {
+  string text = 1;
+  repeated HarnessCall calls = 2;
+  // In history only, one result for each call in the same order.
+  repeated string results = 3;
+  repeated string encryptedReasoning = 4;
+}
+
+message HarnessRoundRequest {
+  ChatGenerateWorkerRequest model = 1;
+  repeated HarnessTool tools = 2;
+  repeated HarnessTurn history = 3;
+}
+
+message HarnessRoundResponse {
+  HarnessTurn turn = 1;
+  bool done = 2;
+}
+
 service InferenceService{
+  rpc HarnessRound(HarnessRoundRequest) returns (HarnessRoundResponse);
   rpc ChatGenerateStreamWorker(ChatGenerateWorkerRequest) returns (stream ChatGenerateWorkerResponse);
   rpc ChatGenerateWorker(ChatGenerateWorkerRequest) returns (ChatGenerateWorkerResponse);
   rpc CodeExecuteWorker(CodeExecuteWorkerRequest) returns (CodeExecuteWorkerResponse);

@@ -14,9 +14,12 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_memory_library"
 	"github.com/allotroper/floqex/api/app/models/core_memory_segment"
 	"github.com/allotroper/floqex/api/app/models/core_message"
+	"github.com/allotroper/floqex/api/app/models/harness"
+	drafts "github.com/allotroper/floqex/api/app/models/harnessconfig"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_conversation"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
 	"github.com/allotroper/floqex/api/app/models/user"
+	"github.com/allotroper/floqex/api/app/services/harnessconfig"
 	memsvc "github.com/allotroper/floqex/api/app/services/memory"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
@@ -67,6 +70,18 @@ func CreateApp(workspaceId string, user user.User, appName, appMode, appDescript
 		Mode:        appMode,
 	}
 
+	if appMode == core_app.AppModeHarness && workflowTemplate == "" {
+		err := database.DB.Transaction(func(tx *gorm.DB) error {
+			if err := tx.Create(&app).Error; err != nil {
+				return err
+			}
+			return harnessconfig.Initialize(tx, harness.Scope{WorkspaceID: workspaceId, UserID: user.ID, AppID: app.ID})
+		})
+		if err != nil {
+			return core_app.CoreApp{}, err
+		}
+		return app, nil
+	}
 	if workflowTemplate == "" {
 		err := database.DB.Create(&app).Error
 		return app, err
@@ -98,13 +113,13 @@ func CreateApp(workspaceId string, user user.User, appName, appMode, appDescript
 	return app, nil
 }
 
-func UpdateApp(workspaceId string, appId string, appName string, appDescription string) (core_app.CoreApp, error) {
+func UpdateApp(workspaceId string, appId string, appName string, appDescription string, actorID string) (core_app.CoreApp, error) {
 	if workspaceId == "" || appId == "" {
 		return core_app.CoreApp{}, exceptions.ErrInvalidArgument
 	}
 
 	app := core_app.GetMulti(map[string]interface{}{"id": appId, "workspace_id": workspaceId})
-	if app.ID == "" {
+	if app.ID == "" || app.Mode == core_app.AppModeHarness && (app.UserId == nil || *app.UserId != actorID) {
 		return core_app.CoreApp{}, exceptions.ErrAppNotFound
 	}
 
@@ -118,17 +133,25 @@ func UpdateApp(workspaceId string, appId string, appName string, appDescription 
 	return app, nil
 }
 
-func DeleteApp(workspaceId string, appId string) error {
+func DeleteApp(workspaceId string, appId string, actorID string) error {
 	if workspaceId == "" || appId == "" {
 		return exceptions.ErrInvalidArgument
 	}
 
 	app := core_app.GetMulti(map[string]interface{}{"id": appId, "workspace_id": workspaceId})
-	if app.ID == "" {
+	if app.ID == "" || app.Mode == core_app.AppModeHarness && (app.UserId == nil || *app.UserId != actorID) {
 		return exceptions.ErrAppNotFound
 	}
 
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if app.Mode == core_app.AppModeHarness {
+			if err := tx.Where("workspace_id = ? AND app_id = ?", workspaceId, appId).Delete(&drafts.Draft{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Where("workspace_id = ? AND app_id = ?", workspaceId, appId).Delete(&core_app_release.Version{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("workspace_id = ? AND app_id = ?", workspaceId, appId).Delete(&plaza_chat_message.PlazaChatMessage{}).Error; err != nil {
 			return err
 		}

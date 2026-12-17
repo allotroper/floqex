@@ -2,6 +2,7 @@ package routes
 
 import (
 	"github.com/allotroper/floqex/api/app/http/controllers/admin"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/agent"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/app"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/dataset"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/meta"
@@ -13,6 +14,7 @@ import (
 	"github.com/allotroper/floqex/api/app/http/controllers/filepolicy"
 	"github.com/allotroper/floqex/api/app/http/controllers/files"
 	"github.com/allotroper/floqex/api/app/http/middlewares"
+	"github.com/allotroper/floqex/api/app/models/harness"
 
 	"github.com/gin-gonic/gin"
 )
@@ -48,6 +50,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		plazaRoutes.GET("/apps/:app_id/conversations/:conversation_id", plazaController.ShowConversation)
 		plazaRoutes.GET("/apps/:app_id/conversations", plazaController.ShowConversations)
 		plazaRoutes.POST("/apps/:app_id/run", plazaController.RunReleasedApp)
+		plazaRoutes.POST("/apps/:app_id/runs", agent.Submit(harness.OriginPlaza))
 	}
 
 	workspaceRoutes := v1.Group("/workspace")
@@ -90,6 +93,13 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			appRoutes.DELETE("/:app_id", appController.Destroy)
 			appRoutes.GET("/:app_id/release", appController.ShowRelease)
 			appRoutes.POST("/:app_id/release", appController.Release)
+			appRoutes.GET("/:app_id/harness/draft", appController.GetHarnessDraft)
+			appRoutes.PUT("/:app_id/harness/draft", appController.SaveHarnessDraft)
+			appRoutes.POST("/:app_id/harness/debug-runs", agent.Submit(harness.OriginDebug))
+			appRoutes.GET("/:app_id/harness/submissions/:request_id", agent.FindSubmission)
+			appRoutes.GET("/:app_id/runs/:run_id", agent.Snapshot)
+			appRoutes.POST("/:app_id/runs/:run_id/events", agent.Events)
+			appRoutes.POST("/:app_id/runs/:run_id/commands", agent.Control)
 
 			appChatRoutes := appRoutes.Group("/:app_id/conversations")
 			{

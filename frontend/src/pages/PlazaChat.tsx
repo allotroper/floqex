@@ -1,171 +1,26 @@
-import { FormEvent, Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import ReactMarkdown from 'react-markdown'
-import remarkGfm from 'remark-gfm'
-import { consumeWorkflowStream, type WorkflowRunNode } from '@/api/workflow'
-import { useWorkspace } from '@/contexts/WorkspaceContext'
 import {
-  workspaceApi,
-  type Pager,
-  type PlazaChatConversation,
-  type PlazaChatMessage,
-  type PlazaConversationDetailData,
-  type PlazaConversationsData,
-  type ReleasedApp,
-} from '@/api/workspace'
-import { getApiErrorMessage, type ApiResponse } from '@/api/client'
-
-type ChatMessage = {
-  id: string
-  role: 'assistant' | 'user'
-  content: string
-  /** ISO 8601，来自服务端 created_at 或本地发送时刻 */
-  sentAt?: string
-  nodeEvents?: WorkflowRunNode[]
-  runError?: string
-}
+  ArrowDown, ArrowLeft, ArrowUp, Bot, ChevronRight, History, LoaderCircle, PanelLeftOpen,
+  SlidersHorizontal, Sparkles, SquarePen, X,
+} from 'lucide-react'
+import { consumeWorkflowStream } from '@/api/workflow'
+import { useAuth } from '@/contexts/AuthContext'
+import { useWorkspace } from '@/contexts/WorkspaceContext'
+import { workspaceApi, type PlazaChatConversation, type PlazaChatMessage, type ReleasedApp } from '@/api/workspace'
+import { getApiErrorMessage } from '@/api/client'
+import { harnessFailure } from '@/api/harness'
+import PlazaChatHistory from './PlazaChatHistory'
+import PlazaChatMessages, { type ChatMessage } from './PlazaChatMessages'
+import { useHarnessRun, isActive } from './harness/useHarnessRun'
+import RunProgress from './harness/RunProgress'
+import TaskPolicy from './harness/TaskPolicy'
+import './plaza-chat.css'
 
 type StartInputField = {
   name: string
   type: string
   value: string
-}
-
-function AssistantAvatar() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <rect x="5" y="4" width="14" height="14" rx="3" />
-      <path d="M9 12h6" />
-      <path d="M12 9v6" />
-      <path d="M9 20h6" />
-    </svg>
-  )
-}
-
-function UserAvatar() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="8" r="3" />
-      <path d="M5 20a7 7 0 0 1 14 0" />
-    </svg>
-  )
-}
-
-const REDACTED_THINKING_OPEN = '<think>'
-const REDACTED_THINKING_CLOSE = '</think>'
-
-function parseRedactedThinking(text: string): { thinking: string | null; content: string; isThinking: boolean } {
-  const idx = text.indexOf(REDACTED_THINKING_OPEN)
-  if (idx === -1) return { thinking: null, content: text, isThinking: false }
-  const afterOpen = idx + REDACTED_THINKING_OPEN.length
-  const endIdx = text.indexOf(REDACTED_THINKING_CLOSE, afterOpen)
-  const before = text.slice(0, idx)
-  if (endIdx === -1) {
-    const t = text.slice(afterOpen).trimStart()
-    return { thinking: t || null, content: before, isThinking: true }
-  }
-  const t = text.slice(afterOpen, endIdx).trim()
-  const after = text.slice(endIdx + REDACTED_THINKING_CLOSE.length).trimStart()
-  return { thinking: t || null, content: before + after, isThinking: false }
-}
-
-function isVideoUrl(url: string): boolean {
-  const u = url.split('?')[0].toLowerCase()
-  return u.endsWith('.mp4') || u.endsWith('.webm') || u.endsWith('.ogg') || u.endsWith('.mov')
-}
-
-function PlazaAssistantMessageBody({ content, failed }: { content: string; failed: boolean }) {
-  const [thinkExpanded, setThinkExpanded] = useState(true)
-  const parsed = useMemo(() => parseRedactedThinking(content), [content])
-  const hasThink = Boolean(parsed.thinking)
-  const hasContent = Boolean(parsed.content?.trim())
-  const prevIsThinkingRef = useRef<boolean | undefined>(undefined)
-
-  useLayoutEffect(() => {
-    const prev = prevIsThinkingRef.current
-    if (prev === undefined && !parsed.isThinking && hasThink) {
-      setThinkExpanded(false)
-    } else if (prev === true && parsed.isThinking === false) {
-      setThinkExpanded(false)
-    }
-    prevIsThinkingRef.current = parsed.isThinking
-  }, [parsed.isThinking, hasThink])
-
-  if (!hasThink && !hasContent) {
-    if (!content) return null
-    return (
-      <div className="wf-run-stream-content plaza-chat-md">
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          components={{
-            img: (props) => {
-              const { src, alt } = props
-              if (!src) return null
-              if (isVideoUrl(src)) {
-                return <video className="wf-run-media" src={src} controls preload="metadata" />
-              }
-              return <img className="wf-run-media" src={src} alt={alt || 'image'} loading="lazy" />
-            },
-          }}
-        >
-          {content}
-        </ReactMarkdown>
-      </div>
-    )
-  }
-
-  return (
-    <div className="wf-run-stream plaza-chat-assistant-parsed">
-      {hasThink && (
-        <div className="wf-run-think">
-          <div
-            className="wf-run-think-header"
-            role="button"
-            tabIndex={0}
-            onClick={() => setThinkExpanded((v) => !v)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault()
-                setThinkExpanded((v) => !v)
-              }
-            }}
-          >
-            <svg className="wf-run-think-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 2a7 7 0 0 1 7 7c0 2.38-1.19 4.47-3 5.74V17a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1v-2.26C6.19 13.47 5 11.38 5 9a7 7 0 0 1 7-7z" />
-              <line x1="9" y1="21" x2="15" y2="21" />
-            </svg>
-            <span className="wf-run-think-title">{!failed && parsed.isThinking ? '思考中…' : '思考过程'}</span>
-            {!failed && parsed.isThinking && <span className="wf-run-think-dot" />}
-            <span className={`wf-run-node-chevron ${thinkExpanded ? 'wf-run-node-chevron--open' : ''}`}>
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                <polyline points="9 18 15 12 9 6" />
-              </svg>
-            </span>
-          </div>
-          {thinkExpanded && <div className="wf-run-think-body">{parsed.thinking}</div>}
-        </div>
-      )}
-      {hasContent && (
-        <div className="wf-run-stream-content plaza-chat-md">
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            components={{
-              img: (props) => {
-                const { src, alt } = props
-                if (!src) return null
-                if (isVideoUrl(src)) {
-                  return <video className="wf-run-media" src={src} controls preload="metadata" />
-                }
-                return <img className="wf-run-media" src={src} alt={alt || 'image'} loading="lazy" />
-              },
-            }}
-          >
-            {parsed.content}
-          </ReactMarkdown>
-        </div>
-      )}
-    </div>
-  )
 }
 
 function extractStartInputFields(app: ReleasedApp | null): StartInputField[] {
@@ -183,25 +38,6 @@ function extractStartInputFields(app: ReleasedApp | null): StartInputField[] {
       type: String(f.type ?? 'string'),
       value: f.value == null ? '' : String(f.value),
     }))
-}
-
-function conversationListTitle(c: PlazaChatConversation): string {
-  const title = c.title?.trim()
-  if (title) return title
-  const ts = c.last_message_at || c.created_at
-  if (ts) {
-    try {
-      return new Date(ts).toLocaleString(undefined, {
-        month: 'short',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      })
-    } catch {
-      return ts
-    }
-  }
-  return '未命名会话'
 }
 
 function mergeStartFieldsFromSavedInputs(base: StartInputField[], inputs: unknown): StartInputField[] {
@@ -223,46 +59,8 @@ function mapPlazaHistoryToChat(rows: PlazaChatMessage[]): ChatMessage[] {
   }))
 }
 
-function messageCalendarKey(iso?: string): string {
-  if (!iso?.trim()) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const y = d.getFullYear()
-  const m = String(d.getMonth() + 1).padStart(2, '0')
-  const day = String(d.getDate()).padStart(2, '0')
-  return `${y}-${m}-${day}`
-}
-
-function formatPlazaMessageTime(iso?: string): string {
-  if (!iso?.trim()) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
-}
-
-/** 日期条中间文案 */
-function formatPlazaDateDividerLabel(dateKey: string): string {
-  const parts = dateKey.split('-').map((x) => Number(x))
-  if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return dateKey
-  const [y, mo, da] = parts
-  const dt = new Date(y, mo - 1, da)
-  if (Number.isNaN(dt.getTime())) return dateKey
-  return dt.toLocaleDateString('zh-CN', {
-    year: 'numeric',
-    month: 'long',
-    day: 'numeric',
-    weekday: 'short',
-  })
-}
-
 const PLAZA_MESSAGES_PER_PAGE = 30
 const STREAM_SCROLL_TOP_THRESHOLD_PX = 72
-const CONV_LIST_BOTTOM_THRESHOLD_PX = 56
-const CONV_LIST_LOAD_MORE_COOLDOWN_MS = 450
 
 function oldestPersistedMessageIdForBefore(msgs: ChatMessage[]): string {
   for (const m of msgs) {
@@ -274,336 +72,292 @@ function oldestPersistedMessageIdForBefore(msgs: ChatMessage[]): string {
 export default function PlazaChat() {
   const { currentId } = useWorkspace()
   const { appId = '' } = useParams()
-
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
+  const { user } = useAuth()
   const [app, setApp] = useState<ReleasedApp | null>(null)
-  const [input, setInput] = useState('')
-  const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [running, setRunning] = useState(false)
-  const runningRef = useRef(false)
-  const [conversationId, setConversationId] = useState('')
-  const [startFields, setStartFields] = useState<StartInputField[]>([])
-  const [expandedLogMessageIds, setExpandedLogMessageIds] = useState<string[]>([])
-  const [startParamsModalOpen, setStartParamsModalOpen] = useState(false)
-  const [convPage, setConvPage] = useState(1)
-  const [convList, setConvList] = useState<PlazaChatConversation[]>([])
-  const [convPager, setConvPager] = useState<Pager | null>(null)
-  const [convListLoading, setConvListLoading] = useState(false)
-  const [convListLoadingMore, setConvListLoadingMore] = useState(false)
-  const [convListError, setConvListError] = useState('')
-  const [convRefreshTrigger, setConvRefreshTrigger] = useState(0)
-  const [convMessagesLoading, setConvMessagesLoading] = useState(false)
-  const [convDetailError, setConvDetailError] = useState('')
-  const [messagesHasMore, setMessagesHasMore] = useState(false)
-  const [messagesLoadingOlder, setMessagesLoadingOlder] = useState(false)
-  const streamBottomRef = useRef<HTMLDivElement>(null)
-  const streamScrollRef = useRef<HTMLDivElement>(null)
-  const prependScrollSnapRef = useRef<{ height: number; top: number } | null>(null)
-  const messagesRef = useRef<ChatMessage[]>([])
-  const conversationIdRef = useRef('')
-  const messagesHasMoreRef = useRef(false)
-  const messagesLoadingOlderRef = useRef(false)
-  const olderFetchCooldownRef = useRef(0)
-  const convMessagesLoadingRef = useRef(false)
-  const convListScrollRef = useRef<HTMLDivElement>(null)
-  const convListLoadingRef = useRef(false)
-  const convListLoadingMoreRef = useRef(false)
-  const convPagerRef = useRef<Pager | null>(null)
-  const convListLoadMoreCooldownRef = useRef(0)
+  const [error, setError] = useState('')
+  const [retry, setRetry] = useState(0)
 
   useEffect(() => {
-    convListLoadingRef.current = convListLoading
-  }, [convListLoading])
-  useEffect(() => {
-    convListLoadingMoreRef.current = convListLoadingMore
-  }, [convListLoadingMore])
-  useEffect(() => {
-    convPagerRef.current = convPager
-  }, [convPager])
-
-  useEffect(() => {
-    messagesRef.current = messages
-  }, [messages])
-  useEffect(() => {
-    conversationIdRef.current = conversationId
-  }, [conversationId])
-  useEffect(() => {
-    messagesHasMoreRef.current = messagesHasMore
-  }, [messagesHasMore])
-  useEffect(() => {
-    messagesLoadingOlderRef.current = messagesLoadingOlder
-  }, [messagesLoadingOlder])
-  useEffect(() => {
-    convMessagesLoadingRef.current = convMessagesLoading
-  }, [convMessagesLoading])
-  useEffect(() => {
-    runningRef.current = running
-  }, [running])
-
-  /** 进入「新对话」：清空当前会话与消息区；若有 Start 节点额外参数则弹出设置弹窗 */
-  const enterNewChatMode = useCallback((targetApp: ReleasedApp) => {
-    if (runningRef.current) return
-    setConversationId('')
-    setMessages([])
-    setMessagesHasMore(false)
-    prependScrollSnapRef.current = null
-    setConvDetailError('')
-    setExpandedLogMessageIds([])
-    const fields = extractStartInputFields(targetApp)
-    setStartFields(fields)
-    if (fields.length > 0) {
-      setStartParamsModalOpen(true)
-    } else {
-      setStartParamsModalOpen(false)
-    }
-  }, [])
-
-  useLayoutEffect(() => {
-    setConvPage(1)
-  }, [appId])
-
-  useLayoutEffect(() => {
-    if (convRefreshTrigger === 0) return
-    setConvPage(1)
-  }, [convRefreshTrigger])
-
-  useEffect(() => {
-    if (!currentId || !appId) {
-      setLoading(false)
-      return
-    }
-    setLoading(true)
+    if (!currentId || !appId) return
+    let ignore = false
     setError('')
-    setStartParamsModalOpen(false)
+    setApp(null)
     workspaceApi.getReleasedApps(currentId)
       .then(({ data }) => {
-        const list = data.data?.apps ?? []
-        const target = list.find((item) => item.app_id === appId) ?? null
-        if (!target) {
-          setError('未找到该应用')
-          setApp(null)
-          setStartFields([])
+        if (ignore) return
+        const target = data.data?.apps?.find((item) => item.app_id === appId && item.workspace_id === currentId)
+        if (!target) throw new Error('未找到该智能体，请确认它已发布。')
+        setApp(target)
+      })
+      .catch((err) => {
+        if (!ignore) setError(getApiErrorMessage(err, '加载智能体失败'))
+      })
+    return () => { ignore = true }
+  }, [currentId, appId, retry])
+
+  if (!currentId || !app || app.app_id !== appId || app.workspace_id !== currentId) {
+    return (
+      <div className="plaza-chat-state">
+        {!currentId ? <p>请先选择工作空间</p> : error ? (
+          <>
+            <p role="alert">{error}</p>
+            <button type="button" className="btn btn-secondary" onClick={() => setRetry(retry + 1)}>重新加载</button>
+          </>
+        ) : <p role="status">加载中…</p>}
+        <Link to="/plaza"><ArrowLeft size={15} aria-hidden />返回广场</Link>
+      </div>
+    )
+  }
+
+  return (
+    <ChatSession key={`${user?.id}:${currentId}:${appId}`} app={app} userName={user?.name?.trim() || ''} />
+  )
+}
+
+function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) {
+  const { app_id: appId, workspace_id: workspaceId } = app
+  const appName = app.name?.trim() || '智能体'
+  const [input, setInput] = useState('')
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const harness = (app.execution_mode ?? app.mode) === 'harness'
+  const task = useHarnessRun(workspaceId, appId, harness ? 'plaza' : null)
+  const [streaming, setRunning] = useState(false)
+  const running = streaming || task.active || task.busy
+  const runningRef = useRef(false)
+  const [conversationId, setConversationId] = useState('')
+  const [title, setTitle] = useState('')
+  const [historyRevision, setHistoryRevision] = useState(0)
+  const [collapsed, setCollapsed] = useState(false)
+  const [drawer, setDrawer] = useState(false)
+  const narrow = useMemo(() => window.matchMedia('(max-width: 800px)'), [])
+  const [mobile, setMobile] = useState(narrow.matches)
+  const defaultFields = useMemo(() => extractStartInputFields(app), [app])
+  const [fields, setFields] = useState(defaultFields)
+  const [editing, setEditing] = useState<StartInputField[] | null>(defaultFields.length ? defaultFields : null)
+  const [opening, setOpening] = useState(false)
+  const [error, setError] = useState('')
+  const [hasMore, setHasMore] = useState(false)
+  const [loadingOlder, setLoadingOlder] = useState(false)
+  const [olderError, setOlderError] = useState('')
+  const [away, setAway] = useState(false)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLElement>(null)
+  const showMessages = !opening && (messages.length > 0 || task.active || !!task.run || !!task.error)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const followLatest = useRef(true)
+  const prependSnap = useRef<{ height: number; top: number } | null>(null)
+  const historyVersion = useRef(0)
+
+  // Fetch the authenticated turn on reattach and after the final reply.
+  const runId = task.run?.run_id
+  const runConversation = task.run?.conversation_id
+  const finished = task.run && !isActive(task.run)
+  const runQuery = task.run?.query
+  const finalAnswer = task.run?.answer
+  useEffect(() => {
+    if (!runId || !runConversation) return
+    let ignore = false
+    setConversationId(runConversation)
+    setHistoryRevision(n => n + 1)
+    workspaceApi.getPlazaConversation(workspaceId, appId, runConversation, { per_page: PLAZA_MESSAGES_PER_PAGE })
+      .then(({ data }) => {
+        if (ignore || data.data?.conversation?.id !== runConversation) return
+        setTitle(data.data.conversation.title || runQuery || '')
+        setMessages(mapPlazaHistoryToChat(data.data.messages ?? []))
+        setHasMore(Boolean(data.data.has_more))
+        setError('')
+      })
+      .catch((err) => {
+        if (ignore) return
+        if ([401, 403, 404].includes(harnessFailure(err))) {
+          setMessages([])
+          setTitle('')
+          setConversationId('')
+          setError('此对话已不可访问，请返回广场。')
           return
         }
-        setApp(target)
-        enterNewChatMode(target)
+        const rows: ChatMessage[] = []
+        if (runQuery) rows.push({ id: runId + '-user', role: 'user', content: runQuery })
+        if (finished && finalAnswer) rows.push({ id: runId + '-assistant', role: 'assistant', content: finalAnswer })
+        setMessages(rows)
+        setError('暂时无法同步历史消息，请稍后重新打开此对话。')
       })
-      .catch((err) => {
-        setError(getApiErrorMessage(err, '加载应用信息失败'))
-        setStartFields([])
-      })
-      .finally(() => setLoading(false))
-  }, [currentId, appId])
+    return () => { ignore = true }
+  }, [workspaceId, appId, runId, runConversation, finished, runQuery, finalAnswer])
 
   useEffect(() => {
-    if (!currentId || !appId || !app || app.app_id !== appId) {
-      return
+    const resize = () => {
+      setMobile(narrow.matches)
+      setDrawer(false)
     }
-    let cancelled = false
-    const isFirstPage = convPage === 1
-    if (isFirstPage) {
-      setConvListLoading(true)
-      setConvListError('')
-    } else {
-      setConvListLoadingMore(true)
-    }
-    workspaceApi
-      .listPlazaConversations(currentId, appId, convPage, 15)
-      .then(({ data }) => {
-        if (cancelled) return
-        const d = (data as ApiResponse<PlazaConversationsData>).data
-        const rows = d?.conversations ?? []
-        const pager = d?.pager ?? null
-        setConvPager(pager)
-        if (isFirstPage) {
-          setConvList(rows)
-        } else {
-          setConvList((prev) => {
-            const seen = new Set(prev.map((r) => r.id))
-            const next = [...prev]
-            for (const r of rows) {
-              if (!seen.has(r.id)) {
-                seen.add(r.id)
-                next.push(r)
-              }
-            }
-            return next
-          })
-        }
-      })
-      .catch((err) => {
-        if (cancelled) return
-        if (isFirstPage) {
-          setConvListError(getApiErrorMessage(err, '加载会话列表失败'))
-          setConvList([])
-          setConvPager(null)
-        } else {
-          setConvPage((p) => Math.max(1, p - 1))
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          if (isFirstPage) setConvListLoading(false)
-          else setConvListLoadingMore(false)
-        }
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [currentId, appId, app, convPage, convRefreshTrigger])
-
-  const onConvListScroll = useCallback(() => {
-    const el = convListScrollRef.current
-    if (!el || convListLoadingRef.current || convListLoadingMoreRef.current) return
-    const pager = convPagerRef.current
-    if (!pager || pager.TotalPage < 1 || pager.CurrentPage >= pager.TotalPage) return
-    if (el.scrollTop + el.clientHeight < el.scrollHeight - CONV_LIST_BOTTOM_THRESHOLD_PX) return
-    const now = Date.now()
-    if (now - convListLoadMoreCooldownRef.current < CONV_LIST_LOAD_MORE_COOLDOWN_MS) return
-    convListLoadMoreCooldownRef.current = now
-    setConvPage((p) => p + 1)
-  }, [])
+    narrow.addEventListener('change', resize)
+    return () => narrow.removeEventListener('change', resize)
+  }, [narrow])
 
   useLayoutEffect(() => {
-    const snap = prependScrollSnapRef.current
-    const scrollEl = streamScrollRef.current
-    if (snap && scrollEl) {
-      scrollEl.scrollTop = scrollEl.scrollHeight - snap.height + snap.top
-      prependScrollSnapRef.current = null
-      return
+    const field = inputRef.current
+    if (!field) return
+    field.style.height = 'auto'
+    field.style.height = `${field.scrollHeight}px`
+  }, [input])
+
+  function goToLatest() {
+    const el = scrollRef.current
+    if (el) el.scrollTop = el.scrollHeight
+    followLatest.current = true
+    setAway(false)
+  }
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el || opening) return
+    if (prependSnap.current) {
+      const { height, top } = prependSnap.current
+      el.scrollTop = el.scrollHeight - height + top
+      prependSnap.current = null
+    } else if (followLatest.current) {
+      goToLatest()
     }
-    if (convMessagesLoading) return
-    streamBottomRef.current?.scrollIntoView({ behavior: 'auto' })
-  }, [messages, convMessagesLoading])
+  }, [messages, opening])
 
-  const appName = useMemo(() => app?.name?.trim() || app?.app_id || '应用', [app])
+  // 图片加载、输入框增高或窗口缩放时，仅在用户正阅读最新消息时跟随底部。
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    const list = listRef.current
+    if (!showMessages || !scroll || !list) return
+    const observer = new ResizeObserver(() => {
+      if (followLatest.current) scroll.scrollTop = scroll.scrollHeight
+    })
+    observer.observe(scroll)
+    observer.observe(list)
+    return () => observer.disconnect()
+  }, [showMessages])
 
-  const loadOlderPlazaMessages = useCallback(async () => {
-    if (!currentId || !appId) return
-    const convId = conversationIdRef.current
-    if (!convId) return
-    if (!messagesHasMoreRef.current || messagesLoadingOlderRef.current) return
-    const oldestId = oldestPersistedMessageIdForBefore(messagesRef.current)
-    if (!oldestId) return
+  function resetHistoryLoad() {
+    if (harness) task.clear()
+    historyVersion.current++
+    prependSnap.current = null
+    setLoadingOlder(false)
+    setOlderError('')
+    setError('')
+    setDrawer(false)
+    followLatest.current = true
+    setAway(false)
+  }
 
-    setMessagesLoadingOlder(true)
-    const el = streamScrollRef.current
-    if (el) {
-      prependScrollSnapRef.current = { height: el.scrollHeight, top: el.scrollTop }
-    }
+  function newChat() {
+    if (running || opening) return
+    resetHistoryLoad()
+    setConversationId('')
+    setTitle('')
+    setMessages([])
+    setHasMore(false)
+    setInput('')
+    setFields(defaultFields)
+    if (defaultFields.length) setEditing(defaultFields)
+    else inputRef.current?.focus()
+  }
+
+  async function openConversation(row: PlazaChatConversation) {
+    if (running || opening) return
+    resetHistoryLoad()
+    setOpening(true)
     try {
-      const { data } = await workspaceApi.getPlazaConversation(currentId, appId, convId, {
+      const { data } = await workspaceApi.getPlazaConversation(workspaceId, appId, row.id, {
+        per_page: PLAZA_MESSAGES_PER_PAGE,
+      })
+      const payload = data.data
+      const conv = payload?.conversation
+      if (!conv || conv.id !== row.id) throw new Error('无法读取该会话')
+      setConversationId(conv.id)
+      setTitle(conv.title?.trim() || '未命名会话')
+      setInput('')
+      setMessages(mapPlazaHistoryToChat(payload.messages ?? []))
+      setHasMore(Boolean(payload.has_more))
+      setFields(mergeStartFieldsFromSavedInputs(defaultFields, conv.inputs))
+    } catch (err) {
+      setError(getApiErrorMessage(err, '加载会话失败'))
+    } finally {
+      setOpening(false)
+    }
+  }
+
+  async function loadOlder() {
+    const oldestId = oldestPersistedMessageIdForBefore(messages)
+    if (!conversationId || !oldestId || !hasMore || opening || loadingOlder) return
+    const version = historyVersion.current
+    setLoadingOlder(true)
+    setOlderError('')
+    try {
+      const { data } = await workspaceApi.getPlazaConversation(workspaceId, appId, conversationId, {
         before_id: oldestId,
         per_page: PLAZA_MESSAGES_PER_PAGE,
       })
-      const payload = (data as ApiResponse<PlazaConversationDetailData>).data
-      const rawMsgs = payload?.messages ?? []
-      setMessagesHasMore(Boolean(payload?.has_more))
-      const chunk = mapPlazaHistoryToChat(rawMsgs)
-      if (chunk.length === 0) {
-        prependScrollSnapRef.current = null
-        setMessagesHasMore(false)
-        return
+      // 切换会话后，旧页不能再插到新对话前面。
+      if (version !== historyVersion.current) return
+      if (data.data?.conversation?.id !== conversationId) throw new Error('无法读取历史消息')
+      const seen = new Set(messages.map((m) => m.id))
+      const older = mapPlazaHistoryToChat(data.data.messages ?? []).filter((m) => !seen.has(m.id))
+      setHasMore(!!data.data.has_more && older.length > 0)
+      if (!older.length) return
+      const el = scrollRef.current
+      if (el) {
+        followLatest.current = false
+        prependSnap.current = { height: el.scrollHeight, top: el.scrollTop }
       }
-      setMessages((prev) => {
-        const seen = new Set(prev.map((m) => m.id))
-        const merged = chunk.filter((m) => !seen.has(m.id))
-        return merged.length ? [...merged, ...prev] : prev
-      })
-    } catch {
-      prependScrollSnapRef.current = null
+      setMessages((prev) => [...older, ...prev])
+    } catch (err) {
+      if (version === historyVersion.current) setOlderError(getApiErrorMessage(err, '加载更早消息失败'))
     } finally {
-      setMessagesLoadingOlder(false)
+      if (version === historyVersion.current) setLoadingOlder(false)
     }
-  }, [currentId, appId])
+  }
 
-  const onStreamScroll = useCallback(() => {
-    if (convMessagesLoadingRef.current) return
-    const el = streamScrollRef.current
-    if (!el || el.scrollTop > STREAM_SCROLL_TOP_THRESHOLD_PX) return
-    const now = Date.now()
-    if (now - olderFetchCooldownRef.current < 500) return
-    if (!messagesHasMoreRef.current || messagesLoadingOlderRef.current) return
-    olderFetchCooldownRef.current = now
-    void loadOlderPlazaMessages()
-  }, [loadOlderPlazaMessages])
+  function onScroll() {
+    const el = scrollRef.current
+    if (!el || opening) return
+    const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop < 64
+    followLatest.current = nearBottom
+    setAway(!nearBottom)
+    if (!nearBottom && !olderError && el.scrollTop < STREAM_SCROLL_TOP_THRESHOLD_PX) void loadOlder()
+  }
 
-  const startNewChat = useCallback(() => {
-    if (!app) return
-    enterNewChatMode(app)
-  }, [app, enterNewChatMode])
-
-  const openConversation = useCallback(
-    async (row: PlazaChatConversation) => {
-      if (running || !currentId || !appId || !app) return
-      setStartParamsModalOpen(false)
-      setConvMessagesLoading(true)
-      setConvDetailError('')
-      prependScrollSnapRef.current = null
-      try {
-        const { data } = await workspaceApi.getPlazaConversation(currentId, appId, row.id, {
-          per_page: PLAZA_MESSAGES_PER_PAGE,
-        })
-        const payload = (data as ApiResponse<PlazaConversationDetailData>).data
-        const conv = payload?.conversation
-        const rawMsgs = payload?.messages ?? []
-        if (!conv?.id) {
-          throw new Error('会话数据为空')
-        }
-        setConversationId(conv.id)
-        setMessages(mapPlazaHistoryToChat(rawMsgs))
-        setMessagesHasMore(Boolean(payload?.has_more))
-        const base = extractStartInputFields(app)
-        setStartFields(mergeStartFieldsFromSavedInputs(base, conv.inputs))
-        setExpandedLogMessageIds([])
-      } catch (err) {
-        setConvDetailError(getApiErrorMessage(err, '加载会话失败'))
-        setMessagesHasMore(false)
-      } finally {
-        setConvMessagesLoading(false)
-      }
-    },
-    [running, currentId, appId, app],
-  )
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault()
+  async function send() {
     const text = input.trim()
-    if (!text || !currentId || !appId || running || convMessagesLoading) {
+    if (!text || runningRef.current || running || opening) return
+    if (harness) {
+      setError('')
+      followLatest.current = true
+      const result = await task.submit(text, undefined, conversationId)
+      if (result) {
+        setInput('')
+        setMessages(prev => [...prev, { id: result.run_id + '-user', role: 'user', content: text }])
+      }
       return
     }
-
-    setConvDetailError('')
-
-    const nowIso = new Date().toISOString()
-    const assistantId = `${Date.now()}-a`
-    const userMsg: ChatMessage = {
-      id: `${Date.now()}-u`,
-      role: 'user',
-      content: text,
-      sentAt: nowIso,
-    }
-    const assistantMsg: ChatMessage = {
-      id: assistantId,
-      role: 'assistant',
-      content: '',
-      sentAt: nowIso,
-      nodeEvents: [],
-    }
-    setMessages((prev) => [...prev, userMsg, assistantMsg])
-    setInput('')
+    runningRef.current = true
     setRunning(true)
+    setError('')
+    followLatest.current = true
+    if (!conversationId) setTitle(text)
+    const sentAt = new Date().toISOString()
+    const assistantId = `${Date.now()}-a`
+    setMessages((prev) => [
+      ...prev,
+      { id: `${Date.now()}-u`, role: 'user', content: text, sentAt },
+      { id: assistantId, role: 'assistant', content: '', sentAt },
+    ])
+    setInput('')
+
+    function updateReply(update: (msg: ChatMessage) => ChatMessage) {
+      setMessages((prev) => prev.map((msg) => msg.id === assistantId ? update(msg) : msg))
+    }
 
     try {
-      const extraInputs: Record<string, unknown> = {}
-      for (const f of startFields) {
-        extraInputs[f.name] = f.value
-      }
-      const response = await workspaceApi.runReleasedApp(currentId, appId, {
+      const response = await workspaceApi.runReleasedApp(workspaceId, appId, {
         query: text,
         conversation_id: conversationId || undefined,
-        inputs: extraInputs,
+        inputs: Object.fromEntries(fields.map((field) => [field.name, field.value])),
       })
       const result = await consumeWorkflowStream(response, {
         onConversation: setConversationId,
@@ -611,349 +365,184 @@ export default function PlazaChat() {
           const nodeEvents = nodes.map(({ node_id, node_type, title, status, elapsed_time }) =>
             ({ node_id, node_type, title, status, elapsed_time }),
           )
-          setMessages((prev) => prev.map((m) => m.id === assistantId ? { ...m, nodeEvents } : m))
+          updateReply((msg) => ({ ...msg, nodeEvents }))
         },
-        onMessage: (chunk) => setMessages((prev) =>
-          prev.map((m) => m.id === assistantId ? { ...m, content: m.content + chunk } : m),
-        ),
+        onMessage: (chunk) => updateReply((msg) => ({ ...msg, content: msg.content + chunk })),
       })
-      setMessages((prev) =>
-        prev.map((m) => {
-          if (m.id !== assistantId) return m
-          if (result.status === 'succeeded') return { ...m, content: m.content || '（未返回内容）' }
-          return { ...m, runError: result.message }
-        }),
-      )
+      updateReply((msg) => result.status === 'succeeded'
+        ? { ...msg, content: msg.content || '（未返回内容）' }
+        : { ...msg, runError: result.message })
     } catch {
-      setMessages((prev) =>
-        prev.map((m) => m.id === assistantId ? { ...m, runError: '无法连接工作流服务，请重试' } : m),
-      )
+      updateReply((msg) => ({ ...msg, runError: '无法连接工作流服务，请重试' }))
     } finally {
+      runningRef.current = false
       setRunning(false)
-      setConvRefreshTrigger((n) => n + 1)
+      setHistoryRevision((n) => n + 1)
     }
   }
 
-  if (!currentId) {
-    return (
-      <div className="page">
-        <h1>广场对话</h1>
-        <p className="text-muted">请先从左上角选择工作空间</p>
-      </div>
-    )
-  }
+  if (task.denied) return (
+    <div className="plaza-chat-state"><p role="alert">{task.error}</p>
+      <Link to="/plaza"><ArrowLeft size={15} />返回广场</Link></div>
+  )
 
-  if (loading) {
-    return (
-      <div className="page">
-        <h1>广场对话</h1>
-        <p>加载中...</p>
-      </div>
-    )
-  }
-
-  if (error || !app) {
-    return (
-      <div className="page">
-        <h1>广场对话</h1>
-        <div className="error-msg">{error || '应用不存在'}</div>
-        <p style={{ marginTop: '1rem' }}>
-          <Link to="/plaza" className="back-link">返回广场</Link>
-        </p>
-      </div>
-    )
-  }
+  const history = (
+    <PlazaChatHistory
+      key={historyRevision}
+      workspaceId={workspaceId}
+      appId={appId}
+      conversationId={conversationId}
+      disabled={running || opening}
+      drawer={mobile}
+      onHide={() => mobile ? setDrawer(false) : setCollapsed(true)}
+      onNew={newChat}
+      onOpen={(row) => void openConversation(row)}
+    />
+  )
 
   return (
-    <div className="page plaza-chat-page">
-      <Link to="/plaza" className="back-link">← 返回广场</Link>
-      <div className="plaza-chat-layout">
-        <aside className="plaza-chat-sidebar" aria-label="广场会话列表">
-          <button
-            type="button"
-            className="plaza-chat-sidebar__new-chat"
-            disabled={running || convMessagesLoading}
-            onClick={startNewChat}
-          >
-            <span className="plaza-chat-sidebar__new-chat-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-                <line x1="12" y1="8" x2="12" y2="14" />
-                <line x1="9" y1="11" x2="15" y2="11" />
-              </svg>
-            </span>
-            开始新对话
-          </button>
-          <div className="plaza-chat-sidebar__sep" role="separator" aria-hidden="true" />
-          <div className="plaza-chat-sidebar__section-label">历史对话</div>
-          {convListLoading && <p className="text-muted plaza-chat-sidebar__hint">加载中…</p>}
-          {convListError && !convListLoading && <p className="error-msg plaza-chat-sidebar__hint">{convListError}</p>}
-          <div
-            ref={convListScrollRef}
-            className="plaza-chat-conv-list-scroll"
-            onScroll={onConvListScroll}
-          >
-            <ul className="plaza-chat-conv-list">
-              {convList.map((row) => (
-                <li key={row.id}>
-                  <button
-                    type="button"
-                    className={`plaza-chat-conv-item ${conversationId === row.id ? 'plaza-chat-conv-item--active' : ''}`}
-                    disabled={running || convMessagesLoading}
-                    onClick={() => void openConversation(row)}
-                  >
-                    <span className="plaza-chat-conv-item__title">{conversationListTitle(row)}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {convListLoadingMore ? (
-              <p className="text-muted plaza-chat-conv-list-status" role="status">
-                加载更多…
-              </p>
-            ) : null}
-            {convPager &&
-            convPager.TotalPage > 0 &&
-            convPager.CurrentPage >= convPager.TotalPage &&
-            convList.length > 0 &&
-            !convListLoading ? (
-              <p className="text-muted plaza-chat-conv-list-status" aria-live="polite">
-                已加载全部会话
-              </p>
-            ) : null}
-          </div>
-        </aside>
-        <div className="plaza-chat-main">
-      {convDetailError ? <div className="error-msg plaza-chat-main__alert">{convDetailError}</div> : null}
-      <div className="plaza-chat-header">
-        <h1>{appName}</h1>
-      </div>
-      <div className="plaza-chat-stream">
-        <div
-          ref={streamScrollRef}
-          className="plaza-chat-stream__scroll"
-          onScroll={onStreamScroll}
-        >
-        {messagesLoadingOlder ? (
-          <div className="plaza-chat-stream__older text-muted" role="status">
-            加载更早消息…
-          </div>
-        ) : null}
-        {convMessagesLoading ? (
-          <div className="plaza-chat-stream__loading text-muted" role="status">
-            加载会话消息…
-          </div>
-        ) : null}
-        {messages.map((msg, idx) => {
-          const timeLabel = formatPlazaMessageTime(msg.sentAt)
-          const dateKey = messageCalendarKey(msg.sentAt)
-          const prevDateKey = idx > 0 ? messageCalendarKey(messages[idx - 1]?.sentAt) : ''
-          const showDateDivider = idx > 0 && dateKey !== '' && prevDateKey !== '' && dateKey !== prevDateKey
-          return (
-          <Fragment key={msg.id}>
-          {showDateDivider ? (
-            <div className="plaza-chat-date-divider" role="separator" aria-label={`日期 ${formatPlazaDateDividerLabel(dateKey)}`}>
-              <span className="plaza-chat-date-divider__line" aria-hidden="true" />
-              <span className="plaza-chat-date-divider__label">{formatPlazaDateDividerLabel(dateKey)}</span>
-              <span className="plaza-chat-date-divider__line" aria-hidden="true" />
-            </div>
-          ) : null}
-          <div className={`plaza-chat-row ${msg.role === 'user' ? 'plaza-chat-row--user' : 'plaza-chat-row--assistant'}`}>
-            <span className={`plaza-chat-avatar ${msg.role === 'user' ? 'plaza-chat-avatar--user' : 'plaza-chat-avatar--assistant'}`} aria-hidden="true">
-              {msg.role === 'user' ? <UserAvatar /> : <AssistantAvatar />}
-            </span>
-            <div className="plaza-chat-bubble-wrap">
-            <div className={`plaza-chat-bubble ${msg.role === 'user' ? 'plaza-chat-bubble--user' : 'plaza-chat-bubble--assistant'}`}>
-              {msg.role === 'assistant' && (msg.nodeEvents?.length ?? 0) > 0 && (
-                <div className="plaza-chat-run-card-compact">
-                  <div className="plaza-chat-run-strip">
-                  <div className="wf-run-logs-body plaza-chat-run-strip__body">
-                    {(() => {
-                      const expandedAll = expandedLogMessageIds.includes(msg.id)
-                      return (expandedAll
-                        ? (msg.nodeEvents ?? [])
-                        : (msg.nodeEvents ?? []).slice(-1)
-                      ).map((nd) => (
-                        <div key={`${msg.id}-${nd.node_id}`} className={`wf-run-node-card wf-run-node-card--${nd.status}`}>
-                          <div className="wf-run-node-header">
-                            <span className={`wf-run-node-status wf-run-node-status--${nd.status}`}>
-                              {nd.status === 'running' ? (
-                                <svg className="wf-run-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
-                                  <path d="M21 12a9 9 0 1 1-6.219-8.56" />
-                                </svg>
-                              ) : nd.status === 'succeeded' ? (
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                  <polyline points="20 6 9 17 4 12" />
-                                </svg>
-                              ) : (
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                  <line x1="18" y1="6" x2="6" y2="18" />
-                                  <line x1="6" y1="6" x2="18" y2="18" />
-                                </svg>
-                              )}
-                            </span>
-                            <span className="wf-run-node-title">{nd.title}</span>
-                            {nd.elapsed_time != null && (
-                              <span className="wf-run-node-time">{nd.elapsed_time.toFixed(2)}s</span>
-                            )}
-                          </div>
-                        </div>
-                      ))
-                    })()}
-                  </div>
-                  {(msg.nodeEvents?.length ?? 0) > 1 && (
-                    <div
-                      className="plaza-chat-run-strip__toggle"
-                      role="button"
-                      tabIndex={0}
-                      onClick={() =>
-                        setExpandedLogMessageIds((prev) =>
-                          prev.includes(msg.id) ? prev.filter((id) => id !== msg.id) : [...prev, msg.id],
-                        )
-                      }
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault()
-                          setExpandedLogMessageIds((prev) =>
-                            prev.includes(msg.id) ? prev.filter((id) => id !== msg.id) : [...prev, msg.id],
-                          )
-                        }
-                      }}
-                    >
-                      <span className={`wf-run-node-chevron ${expandedLogMessageIds.includes(msg.id) ? 'wf-run-node-chevron--open' : ''}`}>
-                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="9 18 15 12 9 6" />
-                        </svg>
-                      </span>
-                    </div>
-                  )}
-                </div>
-                </div>
-              )}
-              {msg.role === 'assistant' ? <PlazaAssistantMessageBody content={msg.content} failed={!!msg.runError} /> : msg.content}
-              {msg.runError && <div className="wf-run-error-msg" role="alert">{msg.runError}</div>}
-            </div>
-            {timeLabel ? (
-              <time className="plaza-chat-msg-time" dateTime={msg.sentAt}>
-                {timeLabel}
-              </time>
-            ) : null}
-            </div>
-          </div>
-          </Fragment>
-          )
-        })}
-        <div ref={streamBottomRef} aria-hidden="true" />
-        </div>
-        {startParamsModalOpen && startFields.length > 0 ? (
-          <div
-            className="plaza-start-modal-backdrop"
-            role="presentation"
-            onClick={() => setStartParamsModalOpen(false)}
-          >
-            <div
-              className="plaza-start-card plaza-start-modal-card"
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="plaza-start-params-title"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <h3 id="plaza-start-params-title">新对话参数</h3>
-              <p className="text-muted plaza-start-modal-desc">以下参数会随每次提问一并提交给应用。</p>
-              <div className="plaza-start-inputs__grid">
-                {startFields.map((f, idx) => (
-                  <div key={f.name} className="form-group">
-                    <label>
-                      {f.name} <span className="text-muted">({f.type})</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={f.value}
-                      placeholder={`输入 ${f.name}`}
-                      onChange={(e) =>
-                        setStartFields((prev) => prev.map((it, i) => (i === idx ? { ...it, value: e.target.value } : it)))
-                      }
-                    />
-                  </div>
-                ))}
-              </div>
-              <div className="plaza-start-card__actions plaza-start-card__actions--split">
-                <button type="button" className="btn btn-secondary" onClick={() => setStartParamsModalOpen(false)}>
-                  取消
-                </button>
-                <button type="button" className="btn btn-primary" onClick={() => setStartParamsModalOpen(false)}>
-                  确定
-                </button>
-              </div>
-            </div>
-          </div>
-        ) : null}
-      </div>
-      <div className="plaza-chat-footer">
-        {startFields.length > 0 && (
-          <button
-            type="button"
-            className="plaza-chat-params-bar"
-            aria-label="修改新对话参数"
-            onClick={() => setStartParamsModalOpen(true)}
-          >
-            <span className="plaza-chat-params-bar__icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="12" cy="12" r="3" />
-                <path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42" />
-              </svg>
-            </span>
-            <span className="plaza-chat-params-bar__main">
-              <span className="plaza-chat-params-bar__title">新对话参数</span>
-            </span>
-            <span className="plaza-chat-params-bar__action" aria-hidden="true">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 20h9" />
-                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-              </svg>
-            </span>
-          </button>
-        )}
-        <form className="plaza-chat-input-wrap" onSubmit={handleSubmit}>
-          <input
-            type="text"
-            className="plaza-chat-input"
-            placeholder="输入问题，回车发送"
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            disabled={running || convMessagesLoading}
-          />
-          <button
-            type="submit"
-            className="plaza-chat-send-btn"
-            disabled={!input.trim() || running || convMessagesLoading}
-            aria-label={running ? '生成中，请稍候' : '发送'}
-            title={running ? '生成中…' : '发送'}
-          >
-            {running ? (
-              <span className="plaza-chat-send-btn__spinner" aria-hidden />
-            ) : (
-              <svg
-                className="plaza-chat-send-btn__icon"
-                width="20"
-                height="20"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.25"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M22 2L11 13" />
-                <path d="M22 2l-7 20-4-9-9-4 20-7z" />
-              </svg>
+    <div className="plaza-chat-page">
+      {mobile ? (
+        <ChatDialog label="历史对话" className="plaza-drawer" open={drawer} onDismiss={() => setDrawer(false)}>
+          {history}
+        </ChatDialog>
+      ) : <div hidden={collapsed} className="plaza-rail">{history}</div>}
+      <div className="plaza-chat-main">
+        <header className="plaza-chat-header">
+          {(mobile || collapsed) && (
+            <button className="plaza-icon-btn" type="button" title="历史对话" aria-label="展开历史对话"
+              onClick={() => mobile ? setDrawer(true) : setCollapsed(false)}>
+              {mobile ? <History size={20} aria-hidden /> : <PanelLeftOpen size={18} aria-hidden />}
+            </button>
+          )}
+          <span className="plaza-agent-mark" aria-hidden><Bot size={19} /></span>
+          <h1 title={appName}>{appName}</h1>
+          {title && (
+            <span className="plaza-topic"><ChevronRight size={14} aria-hidden /><span title={title}>{title}</span></span>
+          )}
+          <div className="plaza-tools">
+            {harness && <TaskPolicy task={task} />}
+            {fields.length > 0 && (
+              <button type="button" className="plaza-icon-btn" onClick={() => setEditing(fields)}
+                disabled={opening || running} aria-label="对话参数" title="对话参数" aria-haspopup="dialog">
+                <SlidersHorizontal size={16} aria-hidden /><span>对话参数</span>
+              </button>
             )}
-          </button>
-        </form>
-      </div>
+            {(mobile || collapsed) && (
+              <button type="button" className="plaza-icon-btn" onClick={newChat} aria-label="开始新对话"
+                title="开始新对话" disabled={opening || running}>
+                <SquarePen size={18} aria-hidden />
+              </button>
+            )}
+          </div>
+        </header>
+        {error && <div role="alert" className="plaza-chat-error">{error}</div>}
+        <div className="plaza-chat-stream" ref={scrollRef} onScroll={onScroll}>
+          {opening ? (
+            <div className="plaza-welcome" role="status"><LoaderCircle className="plaza-spin" />加载会话消息…</div>
+          ) : !showMessages ? (
+            <div className="plaza-welcome">
+              <span className="plaza-welcome-icon"><Sparkles size={32} strokeWidth={1.7} aria-hidden /></span>
+              <h2>{conversationId ? '暂无消息' : userName ? `你好，${userName}` : '你好'}</h2>
+              <p>{app.description?.trim() || `有什么想问「${appName}」的？`}</p>
+            </div>
+          ) : (
+            <section className="plaza-messages" ref={listRef} aria-label="对话消息">
+              {hasMore && (
+                <button type="button" className="plaza-load-more" disabled={loadingOlder} onClick={() => void loadOlder()}>
+                  {loadingOlder ? '加载更早消息…' : olderError ? '加载失败，点击重试' : '查看更早消息'}
+                </button>
+              )}
+              <PlazaChatMessages messages={messages} userName={userName || '我'} appName={appName} running={streaming} />
+              {harness && <RunProgress task={task} />}
+            </section>
+          )}
         </div>
+        <footer className="plaza-chat-footer">
+          {away && (
+            <button className="plaza-latest" type="button" aria-label="回到最新消息" title="回到最新消息" onClick={goToLatest}>
+              <ArrowDown size={18} aria-hidden />
+            </button>
+          )}
+          <form className="plaza-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
+            <textarea
+              ref={inputRef}
+              rows={1}
+              className="plaza-chat-input"
+              aria-label="输入消息"
+              placeholder="输入消息…"
+              value={input}
+              onChange={(event) => setInput(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+                event.preventDefault()
+                if (!event.repeat) void send()
+              }}
+              disabled={opening}
+              readOnly={running}
+            />
+            <button type="submit" className="plaza-send" disabled={!input.trim() || running || opening}
+              aria-label={running ? '生成中' : '发送'} title={running ? '生成中…' : '发送'}>
+              {running ? <LoaderCircle size={18} className="plaza-spin" aria-hidden /> : <ArrowUp size={21} aria-hidden />}
+            </button>
+          </form>
+          <div className="plaza-shortcuts">Enter 发送<span>Shift + Enter 换行</span></div>
+        </footer>
       </div>
+      {editing && (
+        <ChatDialog label="对话参数" className="plaza-params" open onDismiss={() => setEditing(null)}>
+          <form onSubmit={(event) => {
+            event.preventDefault()
+            setFields(editing)
+            setEditing(null)
+          }}>
+            <header>
+              <h2>对话参数</h2>
+              <button type="button" className="plaza-icon-btn" aria-label="关闭" onClick={() => setEditing(null)}>
+                <X size={18} aria-hidden />
+              </button>
+            </header>
+            <p>这些参数会随当前对话的每次提问一起发送。</p>
+            <div className="plaza-fields">
+              {editing.map((field, index) => (
+                <div key={field.name} className="form-group">
+                  <label htmlFor={`plaza-field-${index}`}>{field.name} <span>({field.type})</span></label>
+                  <input id={`plaza-field-${index}`} type="text" value={field.value} placeholder={`输入 ${field.name}`}
+                    onChange={(event) => setEditing(editing.map((item, i) =>
+                      i === index ? { ...item, value: event.target.value } : item))} />
+                </div>
+              ))}
+            </div>
+            <footer>
+              <button type="button" className="btn btn-secondary" onClick={() => setEditing(null)}>取消</button>
+              <button type="submit" className="btn btn-primary">确定</button>
+            </footer>
+          </form>
+        </ChatDialog>
+      )}
     </div>
+  )
+}
+
+function ChatDialog({ label, className, open, onDismiss, children }: {
+  label: string
+  className: string
+  open: boolean
+  onDismiss: () => void
+  children: ReactNode
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    if (!open) return
+    const dialog = ref.current!
+    dialog.showModal()
+    return () => dialog.close()
+  }, [open])
+
+  return (
+    <dialog ref={ref} className={`plaza-dialog ${className}`} aria-label={label}
+      onCancel={onDismiss} onClick={(event) => { if (event.target === event.currentTarget) onDismiss() }}>
+      {children}
+    </dialog>
   )
 }

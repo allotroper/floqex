@@ -12,9 +12,20 @@ export interface App {
   creator_name?: string
 }
 
+export interface AppReleaseInfo {
+  id?: string
+  workspace_id?: string
+  app_id?: string
+  mode?: string
+  version_id?: string
+  last_release_at?: string
+  override_configs?: unknown
+}
+
 export interface ReleasedApp extends App {
   app_id: string
   mode: string
+  execution_mode?: string
   last_release_at?: string
   override_configs?: unknown
 }
@@ -147,7 +158,7 @@ interface DatasetsData {
 
 export interface CreateAppBody {
   name: string
-  mode: 'normal' | 'workflow'
+  mode: 'normal' | 'workflow' | 'harness'
   description?: string
   workflow_template?: 'knowledge_qa' | 'full_conversation' | 'summary'
 }
@@ -165,6 +176,12 @@ export const workspaceApi = {
 
   getApp: (workspaceId: string, appId: string) =>
     api.get<ApiResponse<App>>(`/v1/workspace/${workspaceId}/apps/${appId}`),
+
+  getAppRelease: (workspaceId: string, appId: string, signal: AbortSignal) =>
+    api.get<ApiResponse<AppReleaseInfo>>(
+      `/v1/workspace/${encodeURIComponent(workspaceId)}/apps/${encodeURIComponent(appId)}/release`,
+      { signal, skipSuccessToast: true, skipErrorToast: true, timeout: 20000 },
+    ),
 
   createApp: (workspaceId: string, body: CreateAppBody) =>
     api.post<ApiResponse<App>>(`/v1/workspace/${workspaceId}/apps`, body, { skipErrorToast: true }),

@@ -29,7 +29,7 @@ export default function Layout() {
   const mainRef = useRef<HTMLElement>(null)
   const workspace = workspaces.find(w => w.id === currentId)
   const active = getCurrentPage(pathname)
-  const isCanvas = /\/workflow\/?$/.test(pathname)
+  const isCanvas = /\/(?:workflow|harness)\/?$/.test(pathname)
   const isChat = active === '/plaza' && /\/chat\/?$/.test(pathname)
   const fullWidth = isCanvas || isChat
   const currentTitle = pages.find(page => page.to === active)?.title

@@ -1,6 +1,7 @@
 import { useId, type ReactNode } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import type { ProviderModelInput, ProviderModelType, ProviderProtocol } from '@/api/provider'
+import Select from '@/components/Select'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
 
 export interface ModelRow extends ProviderModelInput {
@@ -92,16 +93,13 @@ export default function ModelEditor({
               </div>
               <div className="form-group">
                 <label htmlFor={`${id}-type`}>模型类型</label>
-                <select
+                <Select
                   id={`${id}-type`}
                   value={row.model_type}
+                  options={protocol.modelTypes.map((value) => ({ value, label: getModelTypeLabel(value) }))}
                   disabled={protocol.modelTypes.length === 1}
-                  onChange={(event) => update(index, { model_type: event.target.value })}
-                >
-                  {protocol.modelTypes.map((type) => (
-                    <option key={type} value={type}>{getModelTypeLabel(type)}</option>
-                  ))}
-                </select>
+                  onChange={(model_type) => update(index, { model_type })}
+                />
               </div>
               {renderFooter?.(row)}
             </div>

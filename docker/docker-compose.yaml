@@ -100,6 +100,12 @@ services:
       - "sh"
       - "-c"
       - "/floqex/api/docker/entrypoint.sh"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -T 3 -O /dev/null http://127.0.0.1:$${APP_PORT:-3000}/v1/meta/bootstrap"]
+      interval: 10s
+      timeout: 5s
+      start_period: 5m
+      retries: 12
     depends_on:
       - db
       - redis
@@ -107,6 +113,14 @@ services:
       - minio
     networks:
       - document-parser
+      - floqex-net
+
+  harness-worker:
+    extends:
+      file: harness-worker.yaml
+      service: harness-worker
+    image: floqex-harness-worker:local
+    networks:
       - floqex-net
 
   nginx:

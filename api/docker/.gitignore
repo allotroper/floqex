@@ -2,4 +2,6 @@
 !.gitignore
 !Dockerfile
 !Dockerfile.dev
+!Dockerfile.worker
+!Dockerfile.worker.dockerignore
 !entrypoint.sh

@@ -10,7 +10,6 @@ import {
   type WorkflowRunNode,
   migrateLegacyStartNodeFields,
   workflowNodeIconSrc,
-  type WorkflowReleaseInfo,
   type WorkflowNode,
   type WorkflowNodeInput,
   type WorkflowNodeOutput,
@@ -25,6 +24,7 @@ import {
   parseRetrievalMethodFromApi,
   retrievalMethodPayloadToGoShape,
 } from '@/api/dataset'
+import PublishMenu from '@/components/PublishMenu'
 import Select from '@/components/Select'
 import type { GroupedSelectGroup } from '@/components/GroupedSelect'
 import KnowledgeBaseRetrievalSettings from '@/components/KnowledgeBaseRetrievalSettings'
@@ -52,8 +52,13 @@ function portCenterY(nodeY: number, nodeHeight: number): number {
   return nodeY + nodeHeight / 2
 }
 
-const PARAM_TYPES = ['string', 'int', 'float', 'bool', 'array', 'object']
-const CODE_LANGUAGES = ['python', 'javascript']
+const PARAM_TYPES = ['string', 'int', 'float', 'bool', 'array', 'object'].map((value) => ({ value, label: value }))
+const CODE_LANGUAGES = ['python', 'javascript'].map((value) => ({ value, label: value }))
+const BOOLEAN_OPTIONS = [
+  { value: '', label: '未设置' },
+  { value: 'true', label: 'true' },
+  { value: 'false', label: 'false' },
+]
 
 const WORKFLOW_NODE_TYPE_LABELS: Record<string, string> = {
   start: '开始',
@@ -1097,17 +1102,13 @@ function NodeEditorPanel({
           <div className="wf-editor-section">
             <div className="wf-editor-section-title">代码配置</div>
             <div className="form-group" {...fieldProps('language')}>
-              <label>编程语言</label>
-              <select
+              <label htmlFor="wf-code-language">编程语言</label>
+              <Select
+                id="wf-code-language"
                 value={currentLang}
-                onChange={(e) => handleLanguageChange(e.target.value)}
-              >
-                {CODE_LANGUAGES.map((l) => (
-                  <option key={l} value={l}>
-                    {l}
-                  </option>
-                ))}
-              </select>
+                options={CODE_LANGUAGES}
+                onChange={handleLanguageChange}
+              />
             </div>
             <div className="form-group" {...fieldProps('code')}>
               <div className="wf-code-label-row">
@@ -1149,10 +1150,11 @@ function NodeEditorPanel({
           <div className="wf-editor-section">
             <div className="wf-editor-section-title">知识库配置</div>
             <div className="form-group">
-              <label>知识库</label>
+              <label htmlFor="wf-database">知识库</label>
               <div className="wf-model-select-with-trailing">
                 <div className="wf-model-select-with-trailing__select" {...fieldProps('database_id')}>
                   <Select
+                    id="wf-database"
                     value={((node as Record<string, unknown>).database_id as string) ?? ''}
                     placeholder="请选择知识库"
                     options={datasets.map((ds) => ({ value: ds.id, label: ds.name }))}
@@ -1338,18 +1340,14 @@ function NodeEditorPanel({
                     className={isBuiltIn ? 'wf-editor-readonly' : ''}
                     onChange={(e) => updateInput(i, { name: e.target.value })}
                   />
-                  <select
+                  <Select
+                    aria-label={`输入参数 ${inp.name || i + 1} 的类型`}
+                    className="wf-param-type"
                     value={inp.type}
+                    options={PARAM_TYPES}
                     disabled={isBuiltIn}
-                    className={isBuiltIn ? 'wf-editor-readonly' : ''}
-                    onChange={(e) => updateInput(i, { type: e.target.value })}
-                  >
-                    {PARAM_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
+                    onChange={(type) => updateInput(i, { type })}
+                  />
                   {isBuiltIn ? (
                     <span className="wf-editor-builtin-badge" title="内置参数，不可删除">内置</span>
                   ) : (
@@ -1361,14 +1359,12 @@ function NodeEditorPanel({
                 {!isStart && (
                   <div className="wf-editor-param-value">
                     {inp.type === 'bool' ? (
-                      <select
+                      <Select
+                        aria-label={`输入参数 ${inp.name || i + 1} 的值`}
                         value={String(inp.value ?? '')}
-                        onChange={(e) => updateInput(i, { value: e.target.value === 'true' })}
-                      >
-                        <option value="">未设置</option>
-                        <option value="true">true</option>
-                        <option value="false">false</option>
-                      </select>
+                        options={BOOLEAN_OPTIONS}
+                        onChange={(value) => updateInput(i, { value: value === '' ? '' : value === 'true' })}
+                      />
                     ) : (
                       <VarRefInput
                         value={
@@ -1424,6 +1420,7 @@ function NodeEditorPanel({
                   }}
                 />
                 <Select
+                  aria-label={`意图 ${item.intent || i + 1} 的目标节点`}
                   value={item.node_id}
                   placeholder="选择目标节点"
                   options={directDownstreamNodes.map((n) => ({
@@ -1480,18 +1477,14 @@ function NodeEditorPanel({
                   className={isReadOnly ? 'wf-editor-readonly' : ''}
                   onChange={(e) => updateOutput(i, { name: e.target.value })}
                 />
-                <select
+                <Select
+                  aria-label={`输出参数 ${out.name || i + 1} 的类型`}
+                  className="wf-param-type"
                   value={out.type}
+                  options={PARAM_TYPES}
                   disabled={isReadOnly}
-                  className={isReadOnly ? 'wf-editor-readonly' : ''}
-                  onChange={(e) => updateOutput(i, { type: e.target.value })}
-                >
-                  {PARAM_TYPES.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                  onChange={(type) => updateOutput(i, { type })}
+                />
                 {isBuiltIn ? (
                   <span className="wf-editor-builtin-badge" title="内置参数，不可删除">内置</span>
                 ) : isAutoDetected ? (
@@ -1564,9 +1557,6 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
 
   const [saving, setSaving] = useState(false)
   const [publishing, setPublishing] = useState(false)
-  const [releaseInfo, setReleaseInfo] = useState<WorkflowReleaseInfo | null>(null)
-  const [showPublishPopover, setShowPublishPopover] = useState(false)
-  const publishWrapRef = useRef<HTMLDivElement>(null)
   const [running, setRunning] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [currentRunId, setCurrentRunId] = useState('')
@@ -1715,12 +1705,6 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
         if (Array.isArray(providersRes.data.data)) {
           setProviders(providersRes.data.data)
         }
-        try {
-          const releaseRes = await workflowApi.getWorkflowRelease(workspaceId, appId)
-          setReleaseInfo(releaseRes.data.data ?? null)
-        } catch {
-          setReleaseInfo(null)
-        }
       } catch (err) {
         setError(getApiErrorMessage(err, '加载工作流失败'))
       } finally {
@@ -1729,19 +1713,6 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     }
     load()
   }, [workspaceId, appId, currentId, initStartInputs])
-
-  useEffect(() => {
-    if (!showPublishPopover) return
-    const onMouseDown = (event: MouseEvent) => {
-      const target = event.target as Node | null
-      if (!publishWrapRef.current || !target) return
-      if (!publishWrapRef.current.contains(target)) {
-        setShowPublishPopover(false)
-      }
-    }
-    window.addEventListener('mousedown', onMouseDown)
-    return () => window.removeEventListener('mousedown', onMouseDown)
-  }, [showPublishPopover])
 
   const streamParsed = useMemo(() => parseStreamContent(runStreamText), [runStreamText])
 
@@ -1899,8 +1870,10 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     const onKeyDown = (e: KeyboardEvent) => {
       if (!selectedNodeId) return
       if (e.key !== 'Backspace' && e.key !== 'Delete') return
-      const tag = (e.target as HTMLElement).tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target as HTMLElement).isContentEditable) return
+      const target = e.target
+      if (target instanceof HTMLElement && (
+        target.isContentEditable || target.closest('input, textarea, [role="combobox"], [role="listbox"]')
+      )) return
       if (canDeleteNode(selectedNodeId)) {
         e.preventDefault()
         handleDeleteNode(selectedNodeId)
@@ -2170,27 +2143,13 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     setPublishing(true)
     try {
       const { data } = await workflowApi.releaseWorkflow(workspaceId, appId)
-      if (data.data) {
-        setReleaseInfo(data.data)
-      } else {
-        const releaseRes = await workflowApi.getWorkflowRelease(workspaceId, appId)
-        setReleaseInfo(releaseRes.data.data ?? null)
-      }
-      setShowPublishPopover(false)
+      return data.data ?? {}
     } catch (err) {
       // API 拦截器已统一弹错，避免重复提示两次
     } finally {
       setPublishing(false)
     }
   }
-
-  const formattedLastReleaseAt = useMemo(() => {
-    const raw = releaseInfo?.last_release_at
-    if (!raw) return '未发布'
-    const dt = new Date(raw)
-    if (Number.isNaN(dt.getTime())) return raw
-    return dt.toLocaleString('zh-CN', { hour12: false })
-  }, [releaseInfo?.last_release_at])
 
   const handleSaveAppMeta = useCallback(async () => {
     if (!workspaceId || !appId) return
@@ -2421,46 +2380,15 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
               >
                 {running ? (stopping ? '结束中…' : '■ 结束运行') : '▶ 运行'}
               </button>
-              <div className="wf-publish-wrap" ref={publishWrapRef}>
-                <button
-                  type="button"
-                  className="btn btn-sm wf-toolbar-publish"
-                  onClick={() => setShowPublishPopover((v) => !v)}
-                  disabled={saving || publishing || running}
-                >
-                  <span>{publishing ? '发布中…' : '发布'}</span>
-                  <svg
-                    className={`wf-toolbar-publish-chevron ${showPublishPopover ? 'wf-toolbar-publish-chevron--open' : ''}`}
-                    width="14"
-                    height="14"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden
-                  >
-                    <polyline points="6 9 12 15 18 9" />
-                  </svg>
-                </button>
-                {showPublishPopover && (
-                  <div className="wf-publish-popover" role="dialog" aria-label="发布">
-                    <div className="wf-publish-popover-row">
-                      <span className="wf-publish-popover-label">上次发布时间</span>
-                      <span className="wf-publish-popover-time">{formattedLastReleaseAt}</span>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn btn-sm wf-toolbar-publish wf-publish-popover-btn"
-                      onClick={handlePublish}
-                      disabled={saving || publishing || running}
-                    >
-                      {publishing ? '发布中…' : '发布更新'}
-                    </button>
-                  </div>
-                )}
-              </div>
+              {workspaceId && appId && (
+                <PublishMenu
+                  workspaceId={workspaceId}
+                  appId={appId}
+                  disabled={saving || running}
+                  publishing={publishing}
+                  onPublish={handlePublish}
+                />
+              )}
             </div>
           </div>
 

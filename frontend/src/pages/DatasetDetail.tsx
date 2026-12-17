@@ -4,6 +4,7 @@ import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
 import type { UploadStorage } from '@/api/datasetUpload'
 import DatasetFileUpload from '@/components/DatasetFileUpload'
+import DatasetPreprocessingOptions from '@/components/DatasetPreprocessingOptions'
 import {
   datasetApi,
   segmentationError,
@@ -1233,32 +1234,10 @@ function DatasetView({ workspaceId, datasetId }: { workspaceId: string; datasetI
                       />
                     </div>
                     {ruleError && <div className="error-msg" role="alert">{ruleError}</div>}
-                    <div className="kb-step2-checkboxes" style={{ marginBottom: 0 }}>
-                      <label className="kb-step2-check">
-                        <input
-                          type="checkbox"
-                          checked={
-                            editingProcessRule.rules.pre_processing_rules.find(
-                              (r) => r.rule === 'remove_extra_spaces',
-                            )?.enabled ?? false
-                          }
-                          onChange={(e) => updateProcessPreRule('remove_extra_spaces', e.target.checked)}
-                        />
-                        <span>删除多余空格、换行符和制表符</span>
-                      </label>
-                      <label className="kb-step2-check">
-                        <input
-                          type="checkbox"
-                          checked={
-                            editingProcessRule.rules.pre_processing_rules.find(
-                              (r) => r.rule === 'remove_urls_emails',
-                            )?.enabled ?? false
-                          }
-                          onChange={(e) => updateProcessPreRule('remove_urls_emails', e.target.checked)}
-                        />
-                        <span>删除所有 URL 和电子邮件地址</span>
-                      </label>
-                    </div>
+                    <DatasetPreprocessingOptions
+                      rules={editingProcessRule.rules.pre_processing_rules}
+                      onChange={updateProcessPreRule}
+                    />
                   </div>
                   {processRuleError && <div className="error-msg" style={{ marginTop: '0.75rem' }}>{processRuleError}</div>}
                   <div className="modal-actions" style={{ marginTop: '1.25rem' }}>

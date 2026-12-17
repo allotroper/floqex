@@ -104,6 +104,8 @@ func (con *PlazaController) RunReleasedApp(c *gin.Context) {
 		mode = core_app.AppModeWorkflow
 	}
 	switch mode {
+	case core_app.AppModeHarness:
+		response.Error(c, errors.New("请通过智能体任务接口运行已发布的 Harness"))
 	case core_app.AppModeWorkflow:
 		runReleasedAppWorkflow(c, request, release)
 	default:

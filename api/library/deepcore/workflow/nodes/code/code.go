@@ -10,12 +10,11 @@ import (
 	"strings"
 	"time"
 
-	inferencePb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	"github.com/allotroper/floqex/api/library/deepcore/sandbox"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/icons"
 	nodeutils "github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/utils"
-	"github.com/allotroper/floqex/api/library/grpc"
 )
 
 const (
@@ -38,16 +37,6 @@ const defaultPythonCode = `def main(args: Args) -> Output:
         "output": params,
     }
     return result
-`
-
-const defaultJavaScriptCode = `function main(args) {
-    const params = args.params || {};
-    // 在此编写你的代码逻辑
-    const result = {
-        output: params,
-    };
-    return result;
-}
 `
 
 func Create() (node *Node) {
@@ -73,23 +62,29 @@ func (node *Node) Convert() base.WorkflowNode {
 }
 
 func (node *Node) Run(ctx context.Context) base.NodeRunResult {
+	ctx, cancel := context.WithCancel(ctx)
 	events := make(chan base.Event)
 	finalCh := make(chan base.FinalResult, 1)
 	close(events)
 
 	go func() {
+		defer cancel()
 		out := node.Outputs
 		if out == nil {
 			out = &base.Outputs{}
 		}
 
 		lang := strings.TrimSpace(node.Language)
-		if lang == "" {
-			lang = strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "language"))
-		}
 		code := node.Code
-		if strings.TrimSpace(code) == "" {
+		legacy := strings.TrimSpace(code) == ""
+		if legacy {
 			code = nodeutils.GetInputString(node.Inputs, "code")
+		}
+		// The factory defaults to Python even on old graphs with language in inputs.
+		if lang == "" || (legacy && lang == "python") {
+			if v := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "language")); v != "" {
+				lang = v
+			}
 		}
 		timeout := node.resolveTimeout()
 
@@ -97,13 +92,13 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		args := map[string]any{
 			"params": params,
 		}
-		ret, _, stderr, err := executeCode(ctx, lang, code, args, timeout)
-		if strings.TrimSpace(stderr) != "" {
-			setOrAppendOutput(out, "stderr", stderr)
-		}
+		ret, stderr, err := executeCode(ctx, lang, code, args, timeout)
 		if err != nil {
 			finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
 			return
+		}
+		if stderr != "" {
+			setOrAppendOutput(out, "stderr", stderr)
 		}
 
 		if obj, ok := ret.(map[string]any); ok {
@@ -126,7 +121,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 	return base.NodeRunResult{
 		Events: events,
 		Final:  func() base.FinalResult { return <-finalCh },
-		Cancel: func() {},
+		Cancel: cancel,
 	}
 }
 
@@ -176,61 +171,46 @@ func (node *Node) inputsToMap() map[string]any {
 	return out
 }
 
-func executeCode(ctx context.Context, language, userCode string, args map[string]any, timeoutSeconds int) (any, string, string, error) {
+func executeCode(ctx context.Context, language, userCode string, args map[string]any, timeoutSeconds int) (any, string, error) {
 	if strings.TrimSpace(userCode) == "" {
-		return nil, "", "", nodeutils.FieldError("code", "code is empty")
+		return nil, "", nodeutils.FieldError("code", "请填写 Python 代码")
 	}
-
-	normalized := normalizeLanguage(language)
-	if normalized == "" {
-		return nil, "", "", nodeutils.FieldError("language", "unsupported language: "+language)
+	if !strings.EqualFold(language, "python") && !strings.EqualFold(language, "py") {
+		return nil, "", nodeutils.FieldError("language", "隔离沙箱仅支持 Python")
 	}
-
 	payload, err := json.Marshal(args)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("marshal args failed: %w", err)
+		return nil, "", errors.New("代码节点的输入无法转换为 JSON")
 	}
 
-	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
-	defer cancel()
-
-	client := inferencePb.NewInferenceServiceClient(grpc.Connection)
-	resp, err := client.CodeExecuteWorker(execCtx, &inferencePb.CodeExecuteWorkerRequest{
-		Language:       normalized,
-		Code:           userCode,
-		ArgsJson:       string(payload),
-		TimeoutSeconds: int32(timeoutSeconds),
+	// The sandbox enforces the script timeout and reserves separate time to
+	// confirm cleanup. Pass through workflow cancellation during either phase.
+	resp, err := sandbox.Execute(ctx, sandbox.Request{
+		Code: userCode, ArgsJSON: payload, Timeout: time.Duration(timeoutSeconds) * time.Second,
 	})
-	if err != nil {
-		if execCtx.Err() == context.DeadlineExceeded {
-			return nil, "", "", nodeutils.FieldError("timeout_seconds", fmt.Sprintf("code execution timeout after %ds", timeoutSeconds))
-		}
-		return nil, "", "", err
-	}
-	stdout := strings.TrimSpace(resp.GetStdout())
-	stderr := strings.TrimSpace(resp.GetStderr())
-	if strings.TrimSpace(resp.GetError()) != "" {
-		return nil, stdout, stderr, errors.New(resp.GetError())
-	}
-	if strings.TrimSpace(resp.GetResultJson()) == "" {
-		return nil, stdout, stderr, errors.New("empty result_json from code executor")
+	// Neither the serialized graph nor its parameters can select an execution
+	// backend. Never return transport details or partial output on failure.
+	switch {
+	case errors.Is(err, sandbox.ErrCleanup):
+		return nil, "", errors.New("无法确认隔离沙箱已清理，请联系管理员")
+	case ctx.Err() == context.DeadlineExceeded || errors.Is(err, context.DeadlineExceeded):
+		return nil, "", nodeutils.FieldError("timeout_seconds", fmt.Sprintf("代码执行超时，时限为 %d 秒", timeoutSeconds))
+	case ctx.Err() == context.Canceled || errors.Is(err, context.Canceled):
+		return nil, "", context.Canceled
+	case errors.Is(err, sandbox.ErrUnavailable):
+		return nil, "", errors.New("隔离沙箱未配置或不可用，请联系管理员")
+	case errors.Is(err, sandbox.ErrInvalidRequest):
+		return nil, "", nodeutils.FieldError("code", "请检查代码内容及输入大小")
+	case errors.Is(err, sandbox.ErrOutputLimit):
+		return nil, "", errors.New("代码执行结果超过沙箱输出上限")
+	case err != nil:
+		return nil, "", errors.New("隔离沙箱执行失败，请检查代码和输入")
 	}
 	var result any
-	if err = json.Unmarshal([]byte(resp.GetResultJson()), &result); err != nil {
-		return nil, stdout, stderr, fmt.Errorf("parse result_json failed: %w", err)
+	if json.Unmarshal(resp.ResultJSON, &result) != nil {
+		return nil, "", errors.New("隔离沙箱返回的结果不是有效的 JSON")
 	}
-	return result, stdout, stderr, nil
-}
-
-func normalizeLanguage(lang string) string {
-	switch strings.ToLower(strings.TrimSpace(lang)) {
-	case "python", "py":
-		return "python"
-	case "javascript", "js", "node":
-		return "javascript"
-	default:
-		return ""
-	}
+	return result, strings.TrimSpace(resp.Stderr), nil
 }
 
 func flattenLeafObject(obj map[string]any) map[string]any {

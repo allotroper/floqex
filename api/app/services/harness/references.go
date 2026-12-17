@@ -1,0 +1,94 @@
+package harness
+
+import (
+	"slices"
+
+	model "github.com/allotroper/floqex/api/app/models/harness"
+	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
+	"gorm.io/gorm"
+)
+
+// Pin floating references once per run. Namespacing every nested team by its
+// alias prevents references from adding edges back into the caller's team.
+type applicationRef struct{ AppID, VersionID string }
+
+func (a *agentState) pin(tx *gorm.DB, scope model.Scope) error {
+	a.References = make(map[string]applicationRef)
+	floating := make(map[string]string)
+	var expand func(int, []string) error
+	expand = func(index int, ancestors []string) error {
+		r := a.Config.Roles[index]
+		if r.AppID == "" {
+			return nil
+		}
+		if slices.Contains(ancestors, r.AppID) || len(ancestors) > a.Config.Limits.MaxDepth || len(a.References) >= 16 {
+			return cfg.ErrInvalid
+		}
+		if pinned := floating[r.AppID]; r.FollowLatest && pinned != "" {
+			r.FollowLatest = false
+			r.VersionID = pinned
+		}
+		c, version, err := cfg.Resolve(tx, scope, r)
+		if err != nil {
+			return err
+		}
+		if r.FollowLatest {
+			floating[r.AppID] = version
+		}
+		if len(c.Roles)+len(a.Config.Roles) > 128 {
+			return cfg.ErrInvalid
+		}
+		a.References[r.ID] = applicationRef{AppID: r.AppID, VersionID: version}
+		root := c.RootRole
+		root.ID, root.Name, root.Required = r.ID, r.Name, r.Required
+		a.Config.Roles[index] = root
+		alias := func(id string) string {
+			if id == "root" {
+				return r.ID
+			}
+			return r.ID + "." + id
+		}
+		for _, e := range c.Delegations {
+			a.Config.Delegations = append(a.Config.Delegations, cfg.Delegation{From: alias(e.From), To: alias(e.To)})
+		}
+		for _, child := range c.Roles {
+			child.ID = alias(child.ID)
+			a.Config.Roles = append(a.Config.Roles, child)
+			if err := expand(len(a.Config.Roles)-1, append(ancestors, r.AppID)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for i := range a.Config.Roles {
+		if err := expand(i, []string{scope.AppID}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Recheck that every pinned target is still available. A later release may
+// change the current version but must never switch the active run's snapshot.
+func (a *agentState) checkReferences(tx *gorm.DB, scope model.Scope) error {
+	for _, ref := range a.References {
+		var n int64
+		err := tx.Table("core_app_versions AS v").
+			Joins("JOIN core_apps AS a ON a.id=v.app_id AND a.workspace_id=v.workspace_id AND a.mode=v.mode").
+			Joins("JOIN core_app_releases AS rel ON rel.app_id=a.id AND rel.workspace_id=a.workspace_id AND rel.mode=v.mode AND rel.enabled=?", true).
+			Where("v.id=? AND v.workspace_id=? AND v.app_id=? AND v.mode=?", ref.VersionID, scope.WorkspaceID, ref.AppID, "harness").Count(&n).Error
+		if err != nil {
+			return err
+		}
+		if n != 1 {
+			return ErrDenied
+		}
+	}
+	return nil
+}
+
+type temporary struct {
+	Name   string `json:"name"`
+	Prompt string `json:"prompt"`
+	Task   string `json:"task"`
+}

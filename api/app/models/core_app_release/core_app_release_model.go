@@ -13,9 +13,11 @@ import (
 type CoreAppRelease struct {
 	models.BaseModel
 
-	WorkspaceId string `json:"workspace_id"`
-	AppId       string `json:"app_id"`
-	Mode        string `json:"mode"`
+	WorkspaceId string  `json:"workspace_id"`
+	AppId       string  `json:"app_id"`
+	Mode        string  `json:"mode"`
+	VersionID   *string `gorm:"type:int8" json:"version_id,omitempty"`
+	Enabled     bool    `gorm:"not null;default:true" json:"-"`
 
 	OverrideConfigs *json.RawMessage `json:"override_configs,omitempty"`
 

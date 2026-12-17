@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { checkUIComponents, loadTypeScript } from './ui-components.mjs'
 import { checkDocs } from './docs.mjs'
 import { summarizeGo, validateGoPolicy } from './go.mjs'
 import { checkProto } from './proto.mjs'
@@ -66,6 +67,15 @@ function main(args) {
   checkDocs(root, policy.noteClasses)
   checkProto(root)
   console.log('测试目录、工程文档、技能、决策记录与 RPC 定义检查通过')
+  const ts = loadTypeScript(root)
+  if (ts) {
+    checkUIComponents(root, ts, policy.ui)
+    console.log('前台和管理后台弹窗、复选框、下拉框组件检查通过')
+  } else if (args.some(name => ['all', 'frontend', 'admin'].includes(name))) {
+    throw new Error('检查界面组件需要 TypeScript，请先在对应 Web 包运行 npm ci')
+  } else {
+    console.warn('跳过界面组件检查，前后台均未安装 TypeScript。请在任一 Web 包运行 npm ci 后重试')
+  }
   run('.', process.execPath, ['--test', ...tests])
 
   for (const dir of args.includes('all') ? targets : new Set(args)) {

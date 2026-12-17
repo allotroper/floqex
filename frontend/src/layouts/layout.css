@@ -23,7 +23,7 @@
   padding: 30px var(--gutter) 0;
 }
 
-.main > .page:not(.plaza-chat-page) {
+.main > .page {
   max-width: 1350px;
   margin-inline: auto;
 }
@@ -35,7 +35,6 @@
   padding: 0;
 }
 
-.main--plaza-chat { padding: 20px var(--gutter) 8px; }
 .app-shell--wide { --header-height: 52px; }
 
 :is(.shell-sidebar, .shell-top, .shell-dialog) svg {
@@ -356,7 +355,7 @@
   .app-shell { --header-height: 58px; --gutter: 22px; }
   .app-shell > .shell-sidebar, .sidebar-toggle { display: none; }
   .drawer-toggle { display: inline-grid; }
-  .main:not(.main--wf-canvas) { padding-top: 20px; }
+  .main:not(.main--wf-canvas, .main--plaza-chat) { padding-top: 20px; }
 }
 
 @media (max-width: 640px) {
@@ -375,5 +374,5 @@
   }
   .shell-search svg { width: 19px; height: 19px; }
   .shell-page-name { font-size: 15px; }
-  .main:not(.main--wf-canvas) { padding-top: 16px; }
+  .main:not(.main--wf-canvas, .main--plaza-chat) { padding-top: 16px; }
 }

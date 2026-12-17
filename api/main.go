@@ -27,7 +27,7 @@ func main() {
 		Short: "floqex api server",
 		Long:  `Default will run "serve" command, you can use "-h" flag to see all subcommands`,
 
-		PersistentPreRun: func(command *cobra.Command, args []string) {
+		PersistentPreRunE: func(command *cobra.Command, args []string) error {
 			config.InitConfig(core.Env)
 
 			app.InitTimezone()
@@ -37,7 +37,18 @@ func main() {
 			core.SetupDB()
 
 			if command.Parent() == commands.Admin || command.Parent() == commands.Migrate {
-				return
+				return nil
+			}
+			if command == commands.HarnessWorker || command == commands.HarnessSubmit {
+				return commands.InitHarness()
+			}
+			if command == commands.Serve {
+				if err := commands.MigrateOnAirReload(); err != nil {
+					return fmt.Errorf("migrate before serving Air build: %w", err)
+				}
+				if err := commands.ConfigureSandbox(); err != nil {
+					return err
+				}
 			}
 
 			core.SetupRedis()
@@ -53,6 +64,7 @@ func main() {
 			grpc.SetupGrpcClient()
 
 			minio.InitMinio()
+			return nil
 		},
 	}
 

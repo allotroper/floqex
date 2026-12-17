@@ -80,7 +80,8 @@ function RecentResources({ workspaceId }: { workspaceId: string }) {
             {rows.map(item => {
               const isApp = item.kind === '智能体'
               const Icon = isApp ? Bot : BookOpen
-              const path = isApp ? 'apps/' + item.id + '/workflow' : 'datasets/' + item.id
+              const editor = 'mode' in item && item.mode === 'harness' ? 'harness' : 'workflow'
+              const path = isApp ? `apps/${item.id}/${editor}` : 'datasets/' + item.id
               const time = formatTimeAgoLabel(item.created_at)
               return (
                 <Link className="recent-row" key={item.kind + item.id} to={`/workspaces/${workspaceId}/${path}`}>

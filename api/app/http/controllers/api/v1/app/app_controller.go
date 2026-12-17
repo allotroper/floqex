@@ -74,7 +74,7 @@ func (con *AppController) Update(c *gin.Context) {
 		return
 	}
 
-	appModel, err := app.UpdateApp(request.WorkspaceId, request.AppId, request.Name, request.Description)
+	appModel, err := app.UpdateApp(request.WorkspaceId, request.AppId, request.Name, request.Description, auth.CurrentUID(c))
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -89,7 +89,7 @@ func (con *AppController) Destroy(c *gin.Context) {
 		return
 	}
 
-	err := app.DeleteApp(request.WorkspaceId, request.AppId)
+	err := app.DeleteApp(request.WorkspaceId, request.AppId, auth.CurrentUID(c))
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -114,6 +114,9 @@ func (con *AppController) ShowRelease(c *gin.Context) {
 		"workspace_id": request.WorkspaceId,
 		"app_id":       request.AppId,
 	})
+	if appModel.Mode == core_app.AppModeHarness || release.Mode == core_app.AppModeHarness {
+		release.OverrideConfigs = nil
+	}
 	response.Data(c, release)
 }
 
@@ -130,6 +133,8 @@ func (con *AppController) Release(c *gin.Context) {
 	}
 
 	switch appModel.Mode {
+	case core_app.AppModeHarness:
+		con.publishHarness(c)
 	case core_app.AppModeWorkflow:
 		release, err := workflowSvc.PublishAppWorkflow(appModel)
 		if err != nil {

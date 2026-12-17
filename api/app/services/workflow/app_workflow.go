@@ -18,7 +18,7 @@ import (
 )
 
 func GetAppWorkflow(app core_app.CoreApp) (core_app_workflow.CoreAppWorkflow, error) {
-	if app.ID == "" {
+	if app.ID == "" || app.Mode == core_app.AppModeHarness {
 		return core_app_workflow.CoreAppWorkflow{}, exceptions.ErrAppNotFound
 	}
 
@@ -54,7 +54,7 @@ func GetAppWorkflow(app core_app.CoreApp) (core_app_workflow.CoreAppWorkflow, er
 }
 
 func SaveAppWorkflow(app core_app.CoreApp, graphRaw json.RawMessage) (core_app_workflow.CoreAppWorkflow, error) {
-	if app.ID == "" {
+	if app.ID == "" || app.Mode == core_app.AppModeHarness {
 		return core_app_workflow.CoreAppWorkflow{}, exceptions.ErrAppNotFound
 	}
 

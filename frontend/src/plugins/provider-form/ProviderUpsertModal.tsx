@@ -2,6 +2,7 @@ import { useId, useState } from 'react'
 import { KEEP_PROVIDER_KEY, providerApi, type ProviderModelType } from '@/api/provider'
 import { getApiErrorMessage } from '@/api/client'
 import type { Provider } from '@/api/workspace'
+import Select from '@/components/Select'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
 import { showToast } from '@/utils/toast'
 import ModelEditor, { type ModelRow } from './ModelEditor'
@@ -64,7 +65,7 @@ function ProviderForm({
   const setupError = loadError || (protocols && !protocol ? '当前供应没有可用的协议规范' : '')
 
   function changeProtocol(value: string) {
-    if (!options?.some((p) => p.value === value)) return
+    if (value === protocol?.value || !options?.some((p) => p.value === value)) return
     setSelected(value)
     setHost(value === existing?.provider_name && typeof originalHost === 'string' ? originalHost : '')
     setKey('')
@@ -141,13 +142,13 @@ function ProviderForm({
         <div id={id} onChange={() => setError('')}>
           <div className="form-group">
             <label htmlFor={`${id}-protocol`}>协议规范</label>
-            <select
+            <Select
               id={`${id}-protocol`}
               value={protocol.value}
-              onChange={(event) => changeProtocol(event.target.value)}
-            >
-              {options?.map((p) => <option key={p.value} value={p.value}>{p.label}</option>)}
-            </select>
+              options={options ?? []}
+              disabled={saving}
+              onChange={changeProtocol}
+            />
             {options?.length !== protocols?.length && (
               <span className="provider-hint">仅显示支持当前模型类型的协议</span>
             )}

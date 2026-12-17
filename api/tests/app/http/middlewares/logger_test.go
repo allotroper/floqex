@@ -26,6 +26,11 @@ func TestModelAccessLogs(t *testing.T) {
 		"/v1/workspace/1/providers/2",
 		"/v1/workspace/1/providers/2/models/3/test",
 		"/v1/workspace/1/apps/2/workflows/draws/run",
+		"/v1/workspace/1/apps/2/harness/draft",
+		"/v1/workspace/1/apps/2/harness/debug-runs",
+		"/v1/workspace/1/apps/2/runs/3/events",
+		"/v1/workspace/1/apps/2/runs/3/commands",
+		"/v1/plaza/workspace/1/apps/2/runs",
 		"/v1/plaza/workspace/1/apps/2/run",
 	} {
 		router.Any(route, func(c *gin.Context) {

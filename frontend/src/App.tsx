@@ -22,6 +22,7 @@ import Settings from '@/pages/Settings'
 
 const PlazaChat = lazy(() => import('@/pages/PlazaChat'))
 const WorkflowDetail = lazy(() => import('@/pages/WorkflowDetail'))
+const HarnessDetail = lazy(() => import('@/pages/HarnessDetail'))
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuth()
@@ -58,6 +59,7 @@ function AppRoutes({ settings, refresh }: { settings: Bootstrap; refresh: () => 
         <Route path="datasets/new" element={<DatasetCreate />} />
         <Route path="workspaces/:workspaceId/apps/:appId" element={<AppDetail />} />
         <Route path="workspaces/:workspaceId/apps/:appId/workflow" element={<WorkflowDetail />} />
+        <Route path="workspaces/:workspaceId/apps/:appId/harness" element={<HarnessDetail />} />
         <Route path="workspaces/:workspaceId/datasets/:datasetId" element={<DatasetDetail />} />
         <Route
           path="workspaces/:workspaceId/datasets/:datasetId/documents/:documentId"

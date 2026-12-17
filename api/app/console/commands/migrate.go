@@ -1,6 +1,8 @@
 package commands
 
 import (
+	"os"
+
 	"github.com/allotroper/floqex/api/database/migrations"
 	"github.com/allotroper/floqex/api/library/migrate"
 	"github.com/spf13/cobra"
@@ -55,6 +57,16 @@ func init() {
 func migrator() *migrate.Migrator {
 	migrations.Initialize()
 	return migrate.New()
+}
+
+// MigrateOnAirReload runs the migrations registered by the newly built API.
+// Air restarts the web process without re-running Docker's entrypoint. Leave
+// administrator bootstrap to the explicit migrate command on initial startup.
+func MigrateOnAirReload() error {
+	if os.Getenv("USE_AIR") != "true" {
+		return nil
+	}
+	return migrator().Up()
 }
 
 func runUp(cmd *cobra.Command, args []string) error {

@@ -1,0 +1,222 @@
+package harness
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	model "github.com/allotroper/floqex/api/app/models/harness"
+	conv "github.com/allotroper/floqex/api/app/models/plaza_chat_conversation"
+	msg "github.com/allotroper/floqex/api/app/models/plaza_chat_message"
+	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
+	"github.com/allotroper/floqex/api/library/snowflake"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const (
+	Paused   = "paused"
+	Canceled = "canceled"
+)
+
+type Submission struct {
+	RequestID      string `json:"request_id"`
+	Query          string `json:"query"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	DraftRevision  int64  `json:"draft_revision,omitempty"`
+	FailurePolicy  string `json:"failure_policy,omitempty"`
+}
+
+func validID(id string) bool {
+	n, err := strconv.ParseInt(id, 10, 64)
+	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
+}
+func validKey(s string) bool {
+	return len(s) > 0 && len(s) <= 128 && strings.TrimSpace(s) == s && !strings.ContainsRune(s, 0) && utf8.ValidString(s)
+}
+
+func authorizeRun(db *gorm.DB, r model.Run) error {
+	if r.Origin == "" {
+		return authorize(db, r.Scope)
+	}
+	if !validID(r.WorkspaceID) || !validID(r.UserID) || !validID(r.AppID) {
+		return ErrDenied
+	}
+	q := db.Table("core_apps AS a").
+		Joins("JOIN workspace_has_users AS m ON m.workspace_id = a.workspace_id AND m.user_id = ?", r.UserID).
+		Joins("JOIN users AS u ON u.id = m.user_id").
+		Where("a.id = ? AND a.workspace_id = ? AND a.mode = ? AND u.disabled_at IS NULL AND u.must_change_password = ?", r.AppID, r.WorkspaceID, "harness", false)
+	switch r.Origin {
+	case model.OriginDebug:
+		q = q.Where("a.user_id = ?", r.UserID)
+	case model.OriginPlaza:
+		q = q.Joins("JOIN core_app_releases AS rel ON rel.app_id = a.id AND rel.workspace_id = a.workspace_id AND rel.mode = a.mode AND rel.enabled = ?", true)
+	default:
+		return ErrDenied
+	}
+	var n int64
+	if err := q.Count(&n).Error; err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrDenied
+	}
+	return nil
+}
+
+// SubmitAgent takes identity and execution mode exclusively from the authenticated
+// route. The idempotency digest covers client intent, independent of later releases.
+func (s *Service) SubmitAgent(ctx context.Context, scope model.Scope, origin string, in Submission) (RunView, error) {
+	if !validKey(in.RequestID) || len(in.Query) > 32<<10 || strings.TrimSpace(in.Query) == "" || !utf8.ValidString(in.Query) || strings.ContainsRune(in.Query, 0) ||
+		(in.ConversationID != "" && !validID(in.ConversationID)) ||
+		(origin == model.OriginDebug && (in.ConversationID != "" || in.DraftRevision < 1)) ||
+		(origin == model.OriginPlaza && in.DraftRevision != 0) ||
+		(in.FailurePolicy != "" && in.FailurePolicy != "required" && in.FailurePolicy != "fail_fast" && in.FailurePolicy != "best_effort") {
+		return RunView{}, ErrInvalid
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return RunView{}, ErrInvalid
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(append([]byte(origin), raw...)))
+	r := model.Run{ID: snowflake.GetStringID(), Origin: origin, Scope: scope, RequestID: in.RequestID, Digest: digest, Status: Queued, Revision: 1}
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := authorizeRun(tx, r); err != nil {
+			return err
+		}
+		result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "workspace_id"}, {Name: "user_id"}, {Name: "app_id"}, {Name: "request_id"}}, DoNothing: true}).Create(&r)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			var old model.Run
+			if err := tx.Where("workspace_id=? AND user_id=? AND app_id=? AND request_id=?", scope.WorkspaceID, scope.UserID, scope.AppID, in.RequestID).Take(&old).Error; err != nil {
+				return err
+			}
+			if old.Digest != digest || old.Origin != origin {
+				return ErrConflict
+			}
+			r = old
+			return nil
+		}
+		session := model.AgentSession{RunID: r.ID, Query: in.Query}
+		var config cfg.Config
+		var history string
+		var err error
+		switch origin {
+		case model.OriginDebug:
+			config, err = cfg.Debug(tx, scope, in.DraftRevision)
+			session.VersionID = "draft-" + strconv.FormatInt(in.DraftRevision, 10)
+		case model.OriginPlaza:
+			config, session.VersionID, err = cfg.Published(tx, scope)
+			if err == nil {
+				history, err = prepareChat(tx, r, &session, in.ConversationID)
+			}
+		default:
+			return ErrInvalid
+		}
+		if err != nil {
+			return err
+		}
+		if in.FailurePolicy != "" {
+			config.FailurePolicy = in.FailurePolicy
+		}
+		state := newState(config, in.Query, history)
+		if err = state.pin(tx, scope); err != nil {
+			return err
+		}
+		if err := state.schedule(r.ID, "root", turnStep, -1); err != nil {
+			return err
+		}
+		session.State, err = state.encode()
+		if err != nil {
+			return err
+		}
+		if err = state.flush(tx); err != nil {
+			return err
+		}
+		if err = tx.Create(&session).Error; err != nil {
+			return err
+		}
+		return event(tx, r, state.FirstStep, "run.submitted")
+	})
+	if err != nil {
+		return RunView{}, err
+	}
+	return s.Snapshot(ctx, scope, r.ID)
+}
+
+func prepareChat(tx *gorm.DB, r model.Run, session *model.AgentSession, conversationID string) (string, error) {
+	// Resolve the exact release carrying this version. A simultaneous publish
+	// must never bind a turn to a different version's release.
+	var release struct{ ID string }
+	if err := tx.Table("core_app_releases").Select("id").Where("workspace_id=? AND app_id=? AND mode=? AND version_id=?", r.WorkspaceID, r.AppID, "harness", session.VersionID).Take(&release).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", ErrConflict
+		}
+		return "", err
+	}
+	session.ReleaseID = &release.ID
+	var c conv.PlazaChatConversation
+	var history string
+	if conversationID == "" {
+		title := []rune(strings.TrimSpace(session.Query))
+		inputs := json.RawMessage("{}")
+		c = conv.PlazaChatConversation{WorkspaceId: r.WorkspaceID, UserId: &r.UserID, AppId: r.AppID, AppReleaseId: release.ID, Title: string(title[:min(len(title), 80)]), Mode: "harness", Inputs: &inputs}
+		if err := tx.Create(&c).Error; err != nil {
+			return "", err
+		}
+	} else {
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND workspace_id=? AND user_id=? AND app_id=? AND mode=?", conversationID, r.WorkspaceID, r.UserID, r.AppID, "harness").Take(&c).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", ErrDenied
+		}
+		if err != nil {
+			return "", err
+		}
+		var pending int64
+		err = tx.Table("harness_sessions AS s").Joins("JOIN harness_runs AS r ON r.id=s.run_id").
+			Where("s.conversation_id=? AND r.status IN ?", c.ID, []string{Running, Queued, Paused}).Count(&pending).Error
+		if err != nil {
+			return "", err
+		}
+		if pending != 0 {
+			return "", ErrConflict
+		}
+		// Only complete, paired turns from this caller's conversation can enter
+		// a new root's context. Child tasks receive their assignment alone.
+		var rows []model.AgentSession
+		err = tx.Table("harness_sessions AS s").Select("s.query, s.answer").Joins("JOIN harness_runs AS r ON r.id=s.run_id").
+			Where("s.conversation_id=? AND r.workspace_id=? AND r.user_id=? AND r.app_id=? AND r.status=?", c.ID, r.WorkspaceID, r.UserID, r.AppID, Succeeded).
+			Order("r.created_at DESC,r.id DESC").Limit(8).Scan(&rows).Error
+		if err != nil {
+			return "", err
+		}
+		for _, row := range rows {
+			b, _ := json.Marshal(map[string]string{"user": row.Query, "assistant": row.Answer})
+			if len(b)+1+len(history) > 32<<10 {
+				break
+			}
+			history = string(b) + "\n" + history
+		}
+	}
+	session.ConversationID = &c.ID
+	return history, chatMessage(tx, r, *session, msg.RoleUser, session.Query)
+}
+
+func chatMessage(tx *gorm.DB, r model.Run, session model.AgentSession, role, content string) error {
+	if session.ConversationID == nil || session.ReleaseID == nil {
+		return ErrCheckpoint
+	}
+	row := msg.PlazaChatMessage{WorkspaceId: r.WorkspaceID, AppId: r.AppID, AppReleaseId: *session.ReleaseID, ConversationId: *session.ConversationID, Role: role, Content: content, IsFinal: true}
+	if err := tx.Create(&row).Error; err != nil {
+		return err
+	}
+	return one(tx.Table("plaza_chat_conversations").Where("id=? AND workspace_id=? AND user_id=? AND app_id=?", *session.ConversationID, r.WorkspaceID, r.UserID, r.AppID).Update("last_message_at", time.Now().UTC()))
+}

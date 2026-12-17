@@ -1,11 +1,19 @@
-import { useEffect, useRef, useState } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { Check, ChevronDown } from 'lucide-react'
 
 export interface SelectOption {
   value: string
   label: string
+  disabled?: boolean
+  group?: string
 }
 
 interface SelectProps {
+  id?: string
+  'aria-label'?: string
+  className?: string
+  title?: string
   value: string
   onChange: (value: string) => void
   options: SelectOption[]
@@ -17,97 +25,183 @@ interface SelectProps {
 }
 
 export default function Select({
-  value,
-  onChange,
-  options,
-  placeholder,
-  disabled,
-  hasMore,
-  loadingMore,
-  onLoadMore,
+  id, 'aria-label': label, className, title, value, onChange, options, placeholder,
+  disabled, hasMore, loadingMore, onLoadMore,
 }: SelectProps) {
+  const listId = useId()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
-  const btnRef = useRef<HTMLButtonElement | null>(null)
-  const listRef = useRef<HTMLDivElement | null>(null)
+  const [active, setActive] = useState(-1)
+  const selected = options.findIndex(option => option.value === value)
+  const current = options[selected]
+  const count = options.length + (hasMore ? 1 : 0)
 
-  useEffect(() => {
-    if (!open) return
-    const handleClickOutside = (e: MouseEvent) => {
-      if (
-        btnRef.current &&
-        !btnRef.current.contains(e.target as Node) &&
-        listRef.current &&
-        !listRef.current.contains(e.target as Node)
-      ) {
-        setOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', handleClickOutside)
-    return () => document.removeEventListener('mousedown', handleClickOutside)
-  }, [open])
-
-  const currentLabel = options.find((opt) => opt.value === value)?.label
-
-  const handleSelect = (v: string) => {
-    if (disabled) return
-    onChange(v)
-    setOpen(false)
+  function enabled(index: number) {
+    return index === options.length ? hasMore && !loadingMore : options[index] && !options[index].disabled
   }
 
+  function next(start: number, step: number) {
+    for (let i = start; i >= 0 && i < count; i += step) {
+      if (enabled(i)) return i
+    }
+    return -1
+  }
+
+  function show(fromEnd = false) {
+    if (trigger.current?.matches(':disabled')) return
+    trigger.current?.focus({ preventScroll: true })
+    setActive(enabled(selected) ? selected : fromEnd ? next(count - 1, -1) : next(0, 1))
+    setOpen(true)
+  }
+
+  function choose(index: number) {
+    if (!enabled(index) || trigger.current?.matches(':disabled')) return
+    if (index === options.length) {
+      onLoadMore?.()
+      return
+    }
+    setOpen(false)
+    if (index !== selected) onChange(options[index].value)
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    if (event.nativeEvent.isComposing) return
+    const key = event.key
+    if (key === 'Tab') {
+      setOpen(false)
+      return
+    }
+    if (key === 'Escape' && !open) return
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'Enter', ' ', 'Escape'].includes(key)) return
+    event.stopPropagation()
+    event.preventDefault()
+    if (key === 'Escape') setOpen(false)
+    else if (key === 'Home' || key === 'End') {
+      setOpen(true)
+      setActive(key === 'Home' ? next(0, 1) : next(count - 1, -1))
+    } else if (!open) show(key === 'ArrowUp')
+    else if (key === 'Enter' || key === ' ') choose(active)
+    else {
+      const step = key === 'ArrowDown' ? 1 : -1
+      const index = next(active + step, step)
+      if (index >= 0) setActive(index)
+    }
+  }
+
+  // Keep the list out of clipped scroll panels, but inside the active modal dialog.
+  useLayoutEffect(() => {
+    if (!open) return
+    const button = trigger.current!
+    const list = menu.current
+    if (!list || button.matches(':disabled')) {
+      setOpen(false)
+      return
+    }
+    function position() {
+      if (!list) return
+      const rect = button.getBoundingClientRect()
+      const vw = document.documentElement.clientWidth
+      const vh = window.innerHeight
+      if (!rect.width || rect.bottom < 0 || rect.top > vh) {
+        setOpen(false)
+        return
+      }
+      const width = Math.min(Math.max(rect.width, 168), vw - 16)
+      list.style.width = width + 'px'
+      list.style.left = Math.max(8, Math.min(rect.left, vw - width - 8)) + 'px'
+      const below = vh - rect.bottom - 12
+      const above = rect.top - 12
+      const up = below < Math.min(280, list.scrollHeight + 2) && above > below
+      list.style.maxHeight = Math.min(280, up ? above : below) + 'px'
+      list.style.top = up ? 'auto' : rect.bottom + 4 + 'px'
+      list.style.bottom = up ? vh - rect.top + 4 + 'px' : 'auto'
+    }
+    function outside(event: PointerEvent) {
+      const target = event.target as Node
+      if (!button.contains(target) && !list?.contains(target)) setOpen(false)
+    }
+    position()
+    const observer = new ResizeObserver(position)
+    observer.observe(button)
+    document.addEventListener('pointerdown', outside, true)
+    window.addEventListener('resize', position)
+    window.addEventListener('scroll', position, true)
+    return () => {
+      observer.disconnect()
+      document.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('resize', position)
+      window.removeEventListener('scroll', position, true)
+    }
+  }, [open, disabled, count])
+
+  useLayoutEffect(() => {
+    if (open && active >= 0) {
+      document.getElementById(listId + '-' + active)?.scrollIntoView({ block: 'nearest' })
+    }
+  }, [active, open, listId])
+
+  const optionId = (index: number) => listId + '-' + index
   return (
-    <div className={`tf-select ${disabled ? 'tf-select--disabled' : ''}`}>
+    <div className={['tf-select', disabled && 'tf-select--disabled', className].filter(Boolean).join(' ')}>
       <button
+        ref={trigger}
+        id={id}
         type="button"
-        ref={btnRef}
+        role="combobox"
         className={`tf-select-trigger ${open ? 'tf-select-trigger--open' : ''}`}
-        onClick={() => {
-          if (!disabled) setOpen((prev) => !prev)
-        }}
-        aria-haspopup="listbox"
+        aria-label={label}
+        title={title ?? current?.label}
+        aria-controls={open ? listId : undefined}
         aria-expanded={open}
+        aria-activedescendant={open && active >= 0 && active < count ? optionId(active) : undefined}
         disabled={disabled}
+        onClick={() => open ? setOpen(false) : show()}
+        onKeyDown={handleKeyDown}
+        onBlur={() => setOpen(false)}
       >
-        <span className={`tf-select-label ${!currentLabel ? 'tf-select-label--placeholder' : ''}`}>
-          {currentLabel || placeholder || '请选择'}
+        <span className={`tf-select-label ${!current ? 'tf-select-label--placeholder' : ''}`}>
+          {current?.label ?? placeholder ?? '请选择'}
         </span>
-        <span className="tf-select-arrow" aria-hidden="true">
-          ▾
-        </span>
+        <ChevronDown className="tf-select-arrow" size={16} aria-hidden />
       </button>
-      {open && !disabled && (
-        <div ref={listRef} className="tf-select-dropdown">
-          <ul className="tf-select-list" role="listbox">
-            {options.length === 0 && (
-              <li className="tf-select-empty">暂无数据</li>
-            )}
-            {options.map((opt) => (
-              <li key={opt.value}>
-                <button
-                  type="button"
-                  className={`tf-select-option ${opt.value === value ? 'tf-select-option--active' : ''}`}
-                  onClick={() => handleSelect(opt.value)}
-                >
-                  {opt.label}
-                </button>
-              </li>
-            ))}
-            {hasMore && (
-              <li className="tf-select-load-more">
-                <button
-                  type="button"
-                  className="tf-select-load-more-btn"
-                  disabled={loadingMore}
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onLoadMore?.()
-                  }}
-                >
-                  {loadingMore ? '加载中...' : '加载更多'}
-                </button>
-              </li>
-            )}
-          </ul>
-        </div>
+      {open && !disabled && createPortal(
+        <div
+          ref={menu}
+          className="tf-select-dropdown tf-select-popup"
+          id={listId}
+          role="listbox"
+          aria-label={label}
+          onMouseDown={event => { event.preventDefault(); event.stopPropagation() }}
+          onClick={event => event.stopPropagation()}
+        >
+          {!count && <div className="tf-select-empty">暂无数据</div>}
+          {options.map(({ value: key, label: text, disabled: unavailable, group }, index) => (
+            <div key={key} role="presentation">
+              {group && group !== options[index - 1]?.group && <div className="tf-select-heading">{group}</div>}
+              <div
+                id={optionId(index)}
+                role="option"
+                className="tf-select-option"
+                aria-selected={index === selected}
+                aria-disabled={unavailable}
+                data-highlighted={active === index}
+                onClick={() => choose(index)}
+              >
+                <span>{text}</span>
+                {index === selected && <Check size={16} strokeWidth={2.5} aria-hidden />}
+              </div>
+            </div>
+          ))}
+          {hasMore && (
+            <div id={optionId(options.length)} role="option" aria-selected={false} aria-disabled={loadingMore}
+              className="tf-select-option tf-select-load-more" data-highlighted={active === options.length}
+              onClick={() => choose(options.length)}>
+              {loadingMore ? '加载中…' : '加载更多'}
+            </div>
+          )}
+        </div>,
+        trigger.current?.closest('dialog[open]') ?? document.body,
       )}
     </div>
   )

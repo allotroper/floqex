@@ -1,0 +1,52 @@
+# Shared by both Compose projects. This process only schedules trusted tools.
+# It has no source tree, Docker access, script interpreter or inbound port.
+services:
+  harness-worker:
+    container_name: floqex-harness-worker
+    build:
+      context: ../api
+      dockerfile: docker/Dockerfile.worker
+    restart: unless-stopped
+    stop_grace_period: 30s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      # Keep the dashboard, JWT, mail and admin secrets out of the worker.
+      APP_SNOWFLAKE_MACHINE_ID: ${HARNESS_WORKER_MACHINE_ID:-2}
+      APPENV_APP_SNOWFLAKE_MACHINE_ID: ${HARNESS_WORKER_MACHINE_ID:-2}
+      TIMEZONE: ${TIMEZONE:-Asia/Shanghai}
+      APP_ENV: local
+      LOG_LEVEL: error
+      LOG_NAME: /dev/null
+      DB_CONNECTION: ${DB_CONNECTION:-pgsql}
+      DB_HOST: ${DB_HOST:-db}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_DATABASE: ${DB_DATABASE:-floqex}
+      DB_USERNAME: ${DB_USERNAME:-floqex}
+      DB_PASSWORD: ${DB_PASSWORD:-}
+      QUEUE_CONNECTION: ${QUEUE_CONNECTION:-rabbitmq}
+      RABBITMQ_HOST: ${RABBITMQ_HOST:-mq}
+      RABBITMQ_PORT: ${RABBITMQ_PORT:-5672}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:-floqex_vhost}
+      RABBITMQ_USER: ${RABBITMQ_USER:-floqex}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:-}
+      MINIO_ACCESS_KEY_ID: ${MINIO_ACCESS_KEY_ID:-}
+      MINIO_SECRET_ACCESS_KEY: ${MINIO_SECRET_ACCESS_KEY:-}
+      MINIO_ENDPOINT: ${MINIO_ENDPOINT:-minio:9000}
+      MINIO_BUCKET: ${MINIO_BUCKET:-floqex}
+      MINIO_DEFAULT_REGION: ${MINIO_DEFAULT_REGION:-cn-south-1}
+      MINIO_SECURE: ${MINIO_SECURE:-false}
+      GRPC_CLIENT_HOST: ${API_GRPC_CLIENT_HOST:-microservice}
+      GRPC_CLIENT_PORT: ${API_GRPC_CLIENT_PORT:-3002}
+    depends_on:
+      api:
+        condition: service_healthy
+      microservice:
+        condition: service_started
+      db:
+        condition: service_started
+      mq:
+        condition: service_started
+      minio:
+        condition: service_started

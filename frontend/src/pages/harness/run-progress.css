@@ -1,0 +1,22 @@
+.hr-progress { width:100%; padding:12px 15px; background:var(--color-bg); border:1px solid var(--color-border); border-radius:13px; color:var(--color-text-secondary); font-size:13px; }
+.hr-progress :is(.hr-actions,strong,button,li) { display:flex; gap:7px; align-items:center; }
+.hr-actions { flex-wrap:wrap; }
+.hr-actions strong { color:var(--color-text); }
+.hr-actions span { color:var(--color-text-muted); }
+.hr-progress button { cursor:pointer; font-size:13px; padding:6px 9px; border:1px solid var(--color-border); border-radius:7px; background:var(--color-surface); color:var(--color-text); }
+.hr-progress button:first-of-type { margin-left:auto; }
+.hr-progress button:disabled { cursor:wait; opacity:.6; }
+.hr-progress button:hover { color:var(--color-accent-light); }
+.hr-progress p { margin:6px 0; overflow-wrap:anywhere; }
+.hr-progress summary { cursor:pointer; margin-top:6px; color:var(--color-text-muted); }
+.hr-progress ol { padding:0; margin:6px 0 0; }
+.hr-progress li { padding-block:4px; overflow-wrap:anywhere; }
+.hr-progress li svg { flex-shrink:0; }
+.hr-progress li small { white-space:nowrap; margin-left:auto; color:var(--color-text-muted); }
+.hr-progress :is([role=alert],[data-state=failed]) { color:var(--color-error); }
+.hr-progress [data-state=succeeded] svg { color:var(--color-success); }
+.hr-spin { animation:hr-rotate 1s linear infinite; color:var(--color-accent-light); }
+.plaza-tools .hr-policy { max-width:120px; }
+.plaza-tools .hr-policy .tf-select-trigger { color:var(--color-text-secondary); background:var(--color-surface); border-radius:8px; padding:7px; font-size:12px; }
+.plaza-tools .hr-policy .tf-select-arrow { margin-left:3px; }
+@keyframes hr-rotate { to { transform:rotate(360deg); } }

@@ -21,6 +21,14 @@ import (
 // NewChatRequest resolves both IDs in a single workspace-scoped query. Names
 // carried by saved graphs are display metadata, not a source of credentials.
 func NewChatRequest(ctx context.Context, workspaceID, providerID, modelID string, params base.ChatParams) (*inference.ChatGenerateWorkerRequest, error) {
+	return NewChatRequestDB(ctx, database.DB, workspaceID, providerID, modelID, params)
+}
+
+// NewChatRequestDB lets the worker resolve credentials using its own handle.
+func NewChatRequestDB(ctx context.Context, db *gorm.DB, workspaceID, providerID, modelID string, params base.ChatParams) (*inference.ChatGenerateWorkerRequest, error) {
+	if db == nil {
+		return nil, errors.New("chat database unavailable")
+	}
 	workspaceID, providerID, modelID = strings.TrimSpace(workspaceID), strings.TrimSpace(providerID), strings.TrimSpace(modelID)
 	if workspaceID == "" || providerID == "" || modelID == "" {
 		return nil, errors.New("workspace_id, provider_id and model_id are required for chat")
@@ -31,7 +39,7 @@ func NewChatRequest(ctx context.Context, workspaceID, providerID, modelID string
 		ModelName    string
 		Configs      json.RawMessage
 	}
-	err := database.DB.WithContext(ctx).Table("core_providers AS p").
+	err := db.WithContext(ctx).Table("core_providers AS p").
 		Select("p.provider_name, p.secret_config, m.model_name, m.configs").
 		Joins("JOIN core_provider_models AS m ON m.provider_id = p.id").
 		Where("p.workspace_id = ? AND p.id = ? AND p.is_available = ?", workspaceID, providerID, true).

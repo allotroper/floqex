@@ -1,0 +1,55 @@
+.fx-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 24px;
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.fx-checkbox__control {
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+
+.fx-checkbox__control input {
+  grid-area: 1 / 1;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid color-mix(in srgb, var(--color-text-muted) 75%, var(--color-border-strong));
+  border-radius: 5px;
+  background: var(--color-bg-elevated);
+  cursor: inherit;
+  transition: background-color 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+
+.fx-checkbox__control svg {
+  grid-area: 1 / 1;
+  color: white;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.fx-checkbox:hover input:enabled {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-glow);
+}
+
+.fx-checkbox__control input:checked {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+}
+
+.fx-checkbox__control input:checked + svg { opacity: 1; }
+.fx-checkbox:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
+
+@media (forced-colors: active) {
+  .fx-checkbox__control input { border-color: ButtonText; }
+  .fx-checkbox__control svg { color: ButtonText; }
+}

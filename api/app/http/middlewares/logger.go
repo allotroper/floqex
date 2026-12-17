@@ -31,7 +31,11 @@ func Logger() gin.HandlerFunc {
 		sensitive := strings.HasPrefix(path, "/admin/") || strings.HasPrefix(path, "/v1/auth/") ||
 			path == "/v1/user" || strings.HasPrefix(path, "/v1/user/") ||
 			strings.HasPrefix(path, "/v1/plaza/") ||
-			strings.HasPrefix(path, "/v1/workspace/") && (strings.Contains(path, "/providers") || strings.Contains(path, "/workflows/"))
+			strings.HasPrefix(path, "/v1/workspace/") && (strings.Contains(path, "/providers") || strings.Contains(path, "/workflows/") ||
+				strings.Contains(path, "/harness/") || strings.Contains(path, "/runs/") || strings.HasSuffix(path, "/release"))
+		if prefix, _, ok := strings.Cut(path, "/harness/submissions/"); ok {
+			path = prefix + "/harness/submissions/:request_id"
+		}
 		// 获取 response 内容
 		w := &responseBodyWriter{body: &bytes.Buffer{}, ResponseWriter: c.Writer}
 		if !sensitive {

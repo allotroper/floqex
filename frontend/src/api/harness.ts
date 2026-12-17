@@ -1,0 +1,77 @@
+import { api, type ApiResponse } from './client'
+
+export interface Role {
+  id: string
+  name: string
+  prompt: string
+  provider_id: string
+  model_id: string
+  tools: string[]
+  required: boolean
+  allow_temporary?: boolean
+  app_id?: string
+  version_id?: string
+  follow_latest?: boolean
+}
+
+export interface Delegation { from: string; to: string }
+
+export interface HarnessDraft {
+  revision: number
+  root_role: Role
+  roles: Role[]
+  delegations: Delegation[]
+  limits: { max_steps: number; max_depth: number; max_children: number }
+  failure_policy: 'required' | 'best_effort' | 'fail_fast'
+  layout: Record<string, { x: number; y: number }>
+}
+
+export type RunAction = 'pause' | 'resume' | 'cancel'
+export type FailurePolicy = HarnessDraft['failure_policy']
+export interface HarnessRun {
+  run_id: string
+  origin: 'debug' | 'plaza'
+  conversation_id: string
+  version_id: string
+  query: string
+  status: 'queued' | 'running' | 'paused' | 'canceled' | 'succeeded' | 'failed' | 'needs_reconciliation'
+  revision: number
+  last_seq: number
+  answer: string
+  error_code: string
+  steps: Array<{ position: number; kind: string; status: string; role_id: string; role_name: string; task_id: string; parent_id: string }>
+}
+
+// The shared Axios interceptor rejects business failures in HTTP 200 responses
+// as well as HTTP errors. Its synthetic response only contains the body.
+export function harnessFailure(err: unknown) {
+  const response = (err as { response?: { status?: number; data?: { status?: number } } })?.response
+  const status = Number(response?.data?.status)
+  if (status === 998) return 403
+  if (status === 999) return 401
+  return response?.status ?? (status ? 422 : 0)
+}
+
+const options = { skipSuccessToast: true, skipErrorToast: true, timeout: 20000 }
+export function harnessApi(workspace: string, app: string) {
+  const path = `/workspace/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(app)}`
+  const base = '/v1' + path
+  const draft = base + '/harness/draft'
+  const url = (id: string) => base + '/runs/' + encodeURIComponent(id)
+
+  return {
+    draft: () => api.get<ApiResponse<HarnessDraft>>(draft, options),
+    save: (body: HarnessDraft) => api.put<ApiResponse<HarnessDraft>>(draft, body, options),
+    release: (draft_revision: number) =>
+      api.post<ApiResponse<{ release_id: string; version_id: string }>>(base + '/release', { draft_revision }, options),
+    debug: (query: string, request_id: string, draft_revision: number, failure_policy?: FailurePolicy) =>
+      api.post<ApiResponse<HarnessRun>>(base + '/harness/debug-runs', { query, request_id, draft_revision, failure_policy }, options),
+    submit: (query: string, request_id: string, conversation_id?: string, failure_policy?: FailurePolicy) =>
+      api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy }, options),
+    run: (id: string, signal: AbortSignal) => api.get<ApiResponse<HarnessRun>>(url(id), { ...options, signal }),
+    submission: (id: string, signal: AbortSignal) =>
+      api.get<ApiResponse<HarnessRun>>(base + '/harness/submissions/' + encodeURIComponent(id), { ...options, signal }),
+    command: (id: string, action: RunAction, command_id: string, expected_revision: number) =>
+      api.post<ApiResponse<HarnessRun>>(url(id) + '/commands', { action, command_id, expected_revision }, options),
+  }
+}

@@ -144,22 +144,14 @@ func (p protocol) ChatGenerateStream(ctx context.Context, raw base.ChatGenerateI
 	return p.generate(ctx, raw, true, &output{onText: onText, onThought: onThought})
 }
 
-func (p protocol) generate(ctx context.Context, raw base.ChatGenerateInput, stream bool, out *output) (string, string, error) {
-	i, err := parseInput(raw)
-	if err != nil {
-		return "", "", err
-	}
-	spec, err := p.request(i, stream)
-	if err != nil {
-		return "", "", fmt.Errorf("%s: %w", p.name, err)
-	}
+func (p protocol) send(ctx context.Context, i input, spec request, stream bool) (io.ReadCloser, error) {
 	payload, err := json.Marshal(spec.body)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, i.baseURL.String()+spec.path, bytes.NewReader(payload))
 	if err != nil {
-		return "", "", errors.New("invalid model endpoint")
+		return nil, errors.New("invalid model endpoint")
 	}
 	req.Header = spec.headers
 	req.Header.Set("Content-Type", "application/json")
@@ -169,24 +161,41 @@ func (p protocol) generate(ctx context.Context, raw base.ChatGenerateInput, stre
 	res, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", "", ctx.Err()
+			return nil, ctx.Err()
 		}
 		if errors.Is(err, context.DeadlineExceeded) {
-			return "", "", fmt.Errorf("%s: %w", p.name, context.DeadlineExceeded)
+			return nil, fmt.Errorf("%s: %w", p.name, context.DeadlineExceeded)
 		}
-		return "", "", fmt.Errorf("%s: %w", p.name, ErrUnreachable)
+		return nil, fmt.Errorf("%s: %w", p.name, ErrUnreachable)
 	}
-	defer res.Body.Close()
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		return "", "", fmt.Errorf("%s: %w", p.name, HTTPError(res.StatusCode))
+		res.Body.Close()
+		return nil, fmt.Errorf("%s: %w", p.name, HTTPError(res.StatusCode))
 	}
+	return res.Body, nil
+}
+
+func (p protocol) generate(ctx context.Context, raw base.ChatGenerateInput, stream bool, out *output) (string, string, error) {
+	i, err := parseInput(raw)
+	if err != nil {
+		return "", "", err
+	}
+	spec, err := p.request(i, stream)
+	if err != nil {
+		return "", "", fmt.Errorf("%s: %w", p.name, err)
+	}
+	body, err := p.send(ctx, i, spec, stream)
+	if err != nil {
+		return "", "", err
+	}
+	defer body.Close()
 	if stream {
-		err = readStream(res.Body, func(data []byte) (bool, error) { return p.decode(out, data, true) })
+		err = readStream(body, func(data []byte) (bool, error) { return p.decode(out, data, true) })
 	} else {
 		// Bound the complete response before decoding. Do not forward a provider
 		// error body, which can echo the incoming prompt or credentials.
 		const limit = 16 << 20
-		data, e := io.ReadAll(io.LimitReader(res.Body, limit+1))
+		data, e := io.ReadAll(io.LimitReader(body, limit+1))
 		if e != nil || len(data) > limit {
 			err = errInvalid
 		} else {

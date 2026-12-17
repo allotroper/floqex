@@ -4,11 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
-	"time"
 
 	"github.com/allotroper/floqex/microservice/app/rpc/pb/server/inference"
-	"github.com/allotroper/floqex/microservice/library/deepcore/code_executor"
 	"github.com/allotroper/floqex/microservice/library/deepcore/model_provider"
 	"github.com/allotroper/floqex/microservice/library/deepcore/model_provider/base"
 	"github.com/allotroper/floqex/microservice/library/deepcore/model_provider/chat"
@@ -85,38 +82,7 @@ func (p *Service) ChatGenerateStreamWorker(req *inference.ChatGenerateWorkerRequ
 	return stream.Send(&inference.ChatGenerateWorkerResponse{Answer: answer, Think: think, Done: true})
 }
 
-func (p *Service) CodeExecuteWorker(ctx context.Context, req *inference.CodeExecuteWorkerRequest) (*inference.CodeExecuteWorkerResponse, error) {
-	lang := strings.ToLower(strings.TrimSpace(req.GetLanguage()))
-	if lang == "" {
-		lang = "python"
-	}
-	if lang != "python" && lang != "py" {
-		return &inference.CodeExecuteWorkerResponse{
-			Error: "only python is supported by current code executor service",
-		}, nil
-	}
-
-	timeoutSeconds := int(req.GetTimeoutSeconds())
-	if timeoutSeconds <= 0 {
-		timeoutSeconds = 30
-	}
-	if timeoutSeconds > 300 {
-		timeoutSeconds = 300
-	}
-
-	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
-	defer cancel()
-
-	resp, err := code_executor.GetPythonServer().Execute(execCtx, req.GetCode(), req.GetArgsJson())
-	if err != nil {
-		return &inference.CodeExecuteWorkerResponse{
-			Error: err.Error(),
-		}, nil
-	}
-	return &inference.CodeExecuteWorkerResponse{
-		ResultJson: resp.ResultJSON,
-		Stdout:     resp.Stdout,
-		Stderr:     resp.Stderr,
-		Error:      resp.Error,
-	}, nil
+// Retain the RPC for older clients, but never run scripts in the inference process.
+func (p *Service) CodeExecuteWorker(context.Context, *inference.CodeExecuteWorkerRequest) (*inference.CodeExecuteWorkerResponse, error) {
+	return nil, status.Error(codes.FailedPrecondition, "共享代码执行已停用，请升级 API 并配置隔离沙箱")
 }

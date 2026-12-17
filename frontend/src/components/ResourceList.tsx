@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, ArrowUpRight, BookOpen, Bot, MessageCircle, Plus, UserRound } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
@@ -11,9 +11,9 @@ import '../pages/resources.css'
 const catalogs = {
   apps: {
     title: '智能体',
-    description: '编排工作流，调试并发布团队的智能体。',
+    description: '编排工作流或配置 Harness，调试并发布团队的智能体。',
     empty: '还没有智能体',
-    hint: '创建第一个智能体，从一个简单的工作流开始。',
+    hint: '创建智能体，选择工作流或 Harness。',
     Icon: Bot,
   },
   datasets: {
@@ -27,7 +27,7 @@ const catalogs = {
     title: '智能体广场',
     description: '选择团队已发布的智能体，开始对话。',
     empty: '还没有已发布的智能体',
-    hint: '在工作流中完成发布后，团队成员就能在这里使用智能体。',
+    hint: '智能体发布后，团队成员就能在这里与它对话。',
     Icon: MessageCircle,
   },
 }
@@ -37,6 +37,7 @@ interface Resource {
   to: string
   name: string
   detail: string
+  icon?: ReactNode
   description?: string
   creator?: string
   date?: string
@@ -135,7 +136,7 @@ function ResourceGrid({ workspaceId, kind, loadPage }: ResourceListProps & { wor
           return (
             <Link key={item.id} className="resource-card" to={item.to}>
               <div className="resource-heading">
-                <span className="resource-icon"><Icon size={23} strokeWidth={1.8} aria-hidden /></span>
+                {item.icon ?? <span className="resource-icon"><Icon size={23} strokeWidth={1.8} aria-hidden /></span>}
                 <div className="resource-title">
                   <h2 title={item.name}>{item.name}</h2>
                   <span>{item.detail}</span>

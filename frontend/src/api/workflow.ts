@@ -1,4 +1,5 @@
 import { api, postStream, type ApiResponse } from './client'
+import type { AppReleaseInfo } from './workspace'
 
 export interface WorkflowNodePosition {
   x: number
@@ -121,15 +122,6 @@ export interface WorkflowDraws {
   updated_at?: string
 }
 
-export interface WorkflowReleaseInfo {
-  id?: string
-  workspace_id?: string
-  app_id?: string
-  mode?: string
-  last_release_at?: string
-  override_configs?: unknown
-}
-
 export const workflowApi = {
   getDraws: (workspaceId: string, appId: string) =>
     api.get<ApiResponse<WorkflowDraws>>(
@@ -157,14 +149,9 @@ export const workflowApi = {
     ),
 
   releaseWorkflow: (workspaceId: string, appId: string) =>
-    api.post<ApiResponse<WorkflowReleaseInfo>>(
+    api.post<ApiResponse<AppReleaseInfo>>(
       `/v1/workspace/${workspaceId}/apps/${appId}/release`,
       {},
-    ),
-
-  getWorkflowRelease: (workspaceId: string, appId: string) =>
-    api.get<ApiResponse<WorkflowReleaseInfo>>(
-      `/v1/workspace/${workspaceId}/apps/${appId}/release`,
     ),
 }
 

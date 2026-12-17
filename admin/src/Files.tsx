@@ -5,11 +5,16 @@ import {
   FileImage, FileSpreadsheet, FileText, FolderOpen, LoaderCircle, Pencil, Search, Settings2, X,
 } from 'lucide-react'
 import { ApiError, errorText, filesApi, type FileList, type FileWorkspace, type ManagedFile } from './api'
+import Select from './Select'
 import { LoadState, Message, useNotice } from './ui'
 
 const pageSize = 20
 const images = ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'webp']
 const extensions = ['pdf', 'doc', 'docx', 'pptx', 'xlsx', 'csv', 'txt', 'md', 'markdown', ...images]
+const formatOptions = [
+  { value: '', label: '全部格式' },
+  ...extensions.map(value => ({ value, label: value.toUpperCase() })),
+]
 type Action = { kind: 'rename' | 'archive'; file: ManagedFile }
 
 function formatBytes(size: number) {
@@ -299,10 +304,7 @@ export default function FilesPage() {
       </div>
       <div className="file-filters">
         <WorkspacePicker value={query.workspace} change={workspace => filter({ workspace })} />
-        <select aria-label="文件格式" value={query.extension} onChange={event => filter({ extension: event.target.value })}>
-          <option value="">全部格式</option>
-          {extensions.map(ext => <option key={ext} value={ext}>{ext.toUpperCase()}</option>)}
-        </select>
+        <Select label="文件格式" value={query.extension} options={formatOptions} onChange={extension => filter({ extension })} />
         <form className="search" onSubmit={event => { event.preventDefault(); filter({}) }}>
           <Search size={16} />
           <input type="search" aria-label="搜索文件" placeholder="搜索文件或上传人" title="可搜索文件名、上传人或工作空间" maxLength={255}

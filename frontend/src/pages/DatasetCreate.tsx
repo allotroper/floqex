@@ -5,6 +5,7 @@ import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
 import type { UploadStorage } from '@/api/datasetUpload'
 import DatasetFileUpload from '@/components/DatasetFileUpload'
+import DatasetPreprocessingOptions from '@/components/DatasetPreprocessingOptions'
 import { providerLabel } from '@/api/provider'
 import { workspaceApi, type Provider } from '@/api/workspace'
 import GroupedSelect, { type GroupedSelectGroup } from '@/components/GroupedSelect'
@@ -489,30 +490,10 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
                 />
               </div>
               {ruleError && <div className="error-msg" role="alert">{ruleError}</div>}
-              <div className="kb-step2-checkboxes">
-                <label className="kb-step2-check">
-                  <input
-                    type="checkbox"
-                    checked={
-                      processRule.rules.pre_processing_rules.find((r) => r.rule === 'remove_extra_spaces')
-                        ?.enabled ?? false
-                    }
-                    onChange={(e) => updatePreRule('remove_extra_spaces', e.target.checked)}
-                  />
-                  <span>删除多余空格、换行符和制表符</span>
-                </label>
-                <label className="kb-step2-check">
-                  <input
-                    type="checkbox"
-                    checked={
-                      processRule.rules.pre_processing_rules.find((r) => r.rule === 'remove_urls_emails')
-                        ?.enabled ?? false
-                    }
-                    onChange={(e) => updatePreRule('remove_urls_emails', e.target.checked)}
-                  />
-                  <span>删除所有 URL 和电子邮件地址</span>
-                </label>
-              </div>
+              <DatasetPreprocessingOptions
+                rules={processRule.rules.pre_processing_rules}
+                onChange={updatePreRule}
+              />
               <div className="kb-step2-actions">
                 <button
                   type="button"

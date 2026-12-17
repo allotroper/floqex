@@ -1,19 +1,20 @@
 import { useState, type KeyboardEvent } from 'react'
-import { CornerDownLeft, Search, UserPlus } from 'lucide-react'
+import { Bot, CornerDownLeft, Search, UserPlus } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import { actions, pages } from './navigation'
 
 const join = { to: '/workspace', title: '通过邀请码加入', icon: UserPlus, state: { openJoin: true } }
+const harness = { to: '/apps', title: '创建 Harness 智能体', icon: Bot, state: { openCreate: 'harness' } }
 
 export default function QuickSearch({ hasWorkspace, close }: { hasWorkspace: boolean; close: () => void }) {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(0)
   const navigate = useNavigate()
   const options = [
-    ...(hasWorkspace ? actions : []),
+    ...(hasWorkspace ? [...actions, harness] : []),
     ...pages,
     join,
-  ].filter(item => item.title.includes(query.trim()))
+  ].filter(item => item.title.toLowerCase().includes(query.trim().toLowerCase()))
 
   function choose(index: number) {
     const item = options[index]

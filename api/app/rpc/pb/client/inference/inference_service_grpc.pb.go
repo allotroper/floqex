@@ -22,6 +22,7 @@ const _ = grpc.SupportPackageIsVersion7
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type InferenceServiceClient interface {
+	HarnessRound(ctx context.Context, in *HarnessRoundRequest, opts ...grpc.CallOption) (*HarnessRoundResponse, error)
 	ChatGenerateStreamWorker(ctx context.Context, in *ChatGenerateWorkerRequest, opts ...grpc.CallOption) (InferenceService_ChatGenerateStreamWorkerClient, error)
 	ChatGenerateWorker(ctx context.Context, in *ChatGenerateWorkerRequest, opts ...grpc.CallOption) (*ChatGenerateWorkerResponse, error)
 	CodeExecuteWorker(ctx context.Context, in *CodeExecuteWorkerRequest, opts ...grpc.CallOption) (*CodeExecuteWorkerResponse, error)
@@ -33,6 +34,15 @@ type inferenceServiceClient struct {
 
 func NewInferenceServiceClient(cc grpc.ClientConnInterface) InferenceServiceClient {
 	return &inferenceServiceClient{cc}
+}
+
+func (c *inferenceServiceClient) HarnessRound(ctx context.Context, in *HarnessRoundRequest, opts ...grpc.CallOption) (*HarnessRoundResponse, error) {
+	out := new(HarnessRoundResponse)
+	err := c.cc.Invoke(ctx, "/inference.InferenceService/HarnessRound", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *inferenceServiceClient) ChatGenerateStreamWorker(ctx context.Context, in *ChatGenerateWorkerRequest, opts ...grpc.CallOption) (InferenceService_ChatGenerateStreamWorkerClient, error) {
@@ -89,6 +99,7 @@ func (c *inferenceServiceClient) CodeExecuteWorker(ctx context.Context, in *Code
 // All implementations must embed UnimplementedInferenceServiceServer
 // for forward compatibility
 type InferenceServiceServer interface {
+	HarnessRound(context.Context, *HarnessRoundRequest) (*HarnessRoundResponse, error)
 	ChatGenerateStreamWorker(*ChatGenerateWorkerRequest, InferenceService_ChatGenerateStreamWorkerServer) error
 	ChatGenerateWorker(context.Context, *ChatGenerateWorkerRequest) (*ChatGenerateWorkerResponse, error)
 	CodeExecuteWorker(context.Context, *CodeExecuteWorkerRequest) (*CodeExecuteWorkerResponse, error)
@@ -99,6 +110,9 @@ type InferenceServiceServer interface {
 type UnimplementedInferenceServiceServer struct {
 }
 
+func (UnimplementedInferenceServiceServer) HarnessRound(context.Context, *HarnessRoundRequest) (*HarnessRoundResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method HarnessRound not implemented")
+}
 func (UnimplementedInferenceServiceServer) ChatGenerateStreamWorker(*ChatGenerateWorkerRequest, InferenceService_ChatGenerateStreamWorkerServer) error {
 	return status.Errorf(codes.Unimplemented, "method ChatGenerateStreamWorker not implemented")
 }
@@ -119,6 +133,24 @@ type UnsafeInferenceServiceServer interface {
 
 func RegisterInferenceServiceServer(s grpc.ServiceRegistrar, srv InferenceServiceServer) {
 	s.RegisterService(&InferenceService_ServiceDesc, srv)
+}
+
+func _InferenceService_HarnessRound_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(HarnessRoundRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InferenceServiceServer).HarnessRound(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/inference.InferenceService/HarnessRound",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InferenceServiceServer).HarnessRound(ctx, req.(*HarnessRoundRequest))
+	}
+	return interceptor(ctx, in, info, handler)
 }
 
 func _InferenceService_ChatGenerateStreamWorker_Handler(srv interface{}, stream grpc.ServerStream) error {
@@ -185,6 +217,10 @@ var InferenceService_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "inference.InferenceService",
 	HandlerType: (*InferenceServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "HarnessRound",
+			Handler:    _InferenceService_HarnessRound_Handler,
+		},
 		{
 			MethodName: "ChatGenerateWorker",
 			Handler:    _InferenceService_ChatGenerateWorker_Handler,

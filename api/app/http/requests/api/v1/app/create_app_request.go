@@ -20,7 +20,7 @@ func CreateApp(data interface{}, c *gin.Context) map[string][]string {
 	rules := govalidator.MapData{
 		"workspace_id": []string{"required", "snowflake"},
 		"name":         []string{"required"},
-		"mode":         []string{"required", "in:normal,workflow"},
+		"mode":         []string{"required", "in:normal,workflow,harness"},
 	}
 	messages := govalidator.MapData{
 		"workspace_id": []string{

@@ -19,7 +19,8 @@ node scripts/harness/check.mjs api frontend
 node scripts/harness/check.mjs all
 ```
 
-- [入口脚本](../scripts/harness/check.mjs)使用 Node.js 22+ 标准库。默认校验测试目录、工程文档、技能、决策记录和双端协议，并执行[检查器自测](../scripts/harness/tests/)。所有模块检查都包含这一步。原命令 `node .agents/check.mjs` 仍可用。
+- [入口脚本](../scripts/harness/check.mjs)使用 Node.js 22+。默认校验测试目录、工程文档、技能、决策记录和双端协议，并执行[检查器自测](../scripts/harness/tests/)。所有模块检查都包含这一步。原命令 `node .agents/check.mjs` 仍可用。
+- [界面组件检查](../scripts/harness/ui-components.mjs)按[策略](harness.json)检查 `frontend/src` 和 `admin/src`，发现原生弹窗引用、原生下拉标签或业务页面直接渲染复选框时报告文件和行号。组件用法见[弹窗与提醒](skills/floqex-client-ui/SKILL.md#弹窗与提醒)、[复选框](skills/floqex-client-ui/SKILL.md#复选框)和[下拉框](skills/floqex-client-ui/SKILL.md#下拉框)。默认复用任一 Web 包安装的 TypeScript，两端均未安装时明确报告跳过，指定 `frontend`、`admin` 或 `all` 时缺少依赖会失败。
 - 两个 Go 模块分别执行 `go test` 和 `go vet`，按模块只读解析依赖，覆盖本地 `GOFLAGS` 中的 `-run` 和 `-skip` 筛选。准备好 CGO、C/C++ 编译器与模块依赖。API 和微服务的[关键用例和迁移子场景](harness.json)必须实际通过。Redis 用例需显式设置指向隔离实例的 `FLOQEX_TEST_REDIS_ADDR`，缺省时报告跳过。
 - 在需要检查的 Web 包内用 `npm ci` 准备依赖。脚本调用包内 `tsc --noEmit` 和 Vite 生产构建，输出写入临时目录并清理，保留原有 `dist/` 与已跟踪的 `frontend/tsconfig.tsbuildinfo`。
 - `compose` 使用支持 `config --no-env-resolution --quiet` 的 Docker Compose 与示例配置校验两套文件。不会启动或重建容器。

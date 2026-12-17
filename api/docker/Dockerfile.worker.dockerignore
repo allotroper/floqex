@@ -1,0 +1,17 @@
+# BuildKit sends only the API source and the two embedded resource trees.
+**
+!go.mod
+!go.sum
+!main.go
+!app/**/*.go
+!config/**/*.go
+!core/**/*.go
+!database/**/*.go
+!library/**/*.go
+!routes/**/*.go
+!version/**/*.go
+!app/console/commands/make/stubs/**
+!library/mail/templates/*.html
+**/.env*
+**/*.pem
+**/*.key

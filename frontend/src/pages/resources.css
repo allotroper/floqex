@@ -85,6 +85,18 @@
   background: color-mix(in srgb, currentColor 11%, transparent);
 }
 
+.resource-icon[data-agent-mode='workflow'],
+.resource-dialog [data-agent-mode='workflow'] {
+  color: #087b93;
+}
+
+[data-theme='dark'] [data-agent-mode='workflow'] { color: #5ed5e6; }
+
+.resource-dialog .agent-type-card__icon[data-agent-mode='workflow'] {
+  background: color-mix(in srgb, currentColor 11%, transparent);
+  border-color: color-mix(in srgb, currentColor 24%, transparent);
+}
+
 .resource-title {
   min-width: 0;
   color: var(--color-text-muted);

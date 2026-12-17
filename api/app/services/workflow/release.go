@@ -9,6 +9,10 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	"github.com/allotroper/floqex/api/app/models/core_app_release"
 	"github.com/allotroper/floqex/api/app/models/core_app_workflow"
+	"github.com/allotroper/floqex/api/library/database"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 func PublishAppWorkflow(app core_app.CoreApp) (core_app_release.CoreAppRelease, error) {
@@ -39,28 +43,28 @@ func PublishAppWorkflow(app core_app.CoreApp) (core_app_release.CoreAppRelease, 
 	overrideConfigs := json.RawMessage(overrideConfigsData)
 
 	now := time.Now()
-	release := core_app_release.GetMulti(map[string]interface{}{
-		"workspace_id": app.WorkspaceId,
-		"app_id":       app.ID,
+	var release core_app_release.CoreAppRelease
+	err = database.DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
+		var current core_app.CoreApp
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id=? AND workspace_id=? AND mode=?", app.ID, app.WorkspaceId, core_app.AppModeWorkflow).Take(&current).Error; err != nil {
+			return err
+		}
+		version := core_app_release.Version{WorkspaceID: app.WorkspaceId, AppID: app.ID, Mode: core_app.AppModeWorkflow, Snapshot: string(overrideConfigs)}
+		if err := tx.Create(&version).Error; err != nil {
+			return err
+		}
+		err := tx.Where("workspace_id=? AND app_id=?", app.WorkspaceId, app.ID).Take(&release).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		release.WorkspaceId, release.AppId, release.Mode = app.WorkspaceId, app.ID, app.Mode
+		release.OverrideConfigs, release.VersionID, release.LastReleaseAt = &overrideConfigs, &version.ID, &now
+		if release.ID == "" {
+			return tx.Create(&release).Error
+		}
+		return tx.Save(&release).Error
 	})
-	if release.ID == "" {
-		release = core_app_release.CoreAppRelease{
-			WorkspaceId:     app.WorkspaceId,
-			AppId:           app.ID,
-			Mode:            app.Mode,
-			OverrideConfigs: &overrideConfigs,
-			LastReleaseAt:   &now,
-		}
-		if err := release.Create().Error; err != nil {
-			return core_app_release.CoreAppRelease{}, err
-		}
-		return release, nil
-	}
-
-	release.Mode = app.Mode
-	release.OverrideConfigs = &overrideConfigs
-	release.LastReleaseAt = &now
-	if err := release.Save().Error; err != nil {
+	if err != nil {
 		return core_app_release.CoreAppRelease{}, err
 	}
 	return release, nil

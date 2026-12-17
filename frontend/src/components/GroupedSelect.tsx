@@ -71,7 +71,17 @@ export default function GroupedSelect({
   const isDisabled = Boolean(disabled) || (groups.length === 0 && !footerAction)
 
   return (
-    <div className={`tf-select ${isDisabled ? 'tf-select--disabled' : ''}`}>
+    <div
+      className={`tf-select ${isDisabled ? 'tf-select--disabled' : ''}`}
+      onKeyDown={(event) => {
+        if (open && event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          setOpen(false)
+          btnRef.current?.focus()
+        }
+      }}
+    >
       <button
         type="button"
         ref={btnRef}

@@ -79,6 +79,8 @@
       "tests/app/rpc/services/inference/TestChatOptions",
       "tests/app/rpc/services/inference/TestInvalidChatInput",
       "tests/library/deepcore/model_provider/TestEmbeddingCompatibility",
+      "tests/library/deepcore/rerank/TestRerankResponseFormats",
+      "tests/app/rpc/services/dataset/TestSearchSegmentsRerankScoreThreshold",
       "tests/library/deepcore/splitter/TestConvertedTableSplit",
       "tests/app/jobs/listen_document_indexing/TestDocumentIndexingStopsBeforeEmptyWrite",
       "tests/app/jobs/listen_document_indexing/TestDocumentIndexingStopsBeforeEmptyWrite/converted-markdown"

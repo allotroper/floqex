@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -29,11 +29,16 @@ type request struct {
 	ReturnDocuments bool     `json:"return_documents,omitempty"`
 }
 
+type result struct {
+	Index          *int     `json:"index"`
+	RelevanceScore *float32 `json:"relevance_score"`
+}
+
 type response struct {
-	Results []struct {
-		Index          int     `json:"index"`
-		RelevanceScore float64 `json:"relevance_score"`
-	} `json:"results"`
+	Results []result `json:"results"`
+	Output  struct {
+		Results []result `json:"results"`
+	} `json:"output"`
 }
 
 func NewClient(host, secretKey string) *Client {
@@ -99,8 +104,7 @@ func (c *Client) RerankDocuments(query string, docs []document.Document, model s
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		raw, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("rerank request failed: status=%d body=%s", resp.StatusCode, string(raw))
+		return nil, fmt.Errorf("rerank request failed: HTTP %d", resp.StatusCode)
 	}
 
 	var rerankResp response
@@ -108,18 +112,28 @@ func (c *Client) RerankDocuments(query string, docs []document.Document, model s
 		return nil, err
 	}
 
-	ranked := make([]document.Document, 0, len(rerankResp.Results))
-	for _, item := range rerankResp.Results {
-		if item.Index < 0 || item.Index >= len(docs) {
-			continue
+	results := rerankResp.Results
+	if results == nil {
+		results = rerankResp.Output.Results
+	}
+	if results == nil {
+		return nil, errors.New("rerank response missing results")
+	}
+
+	ranked := make([]document.Document, 0, len(results))
+	for _, item := range results {
+		if item.Index == nil || *item.Index < 0 || *item.Index >= len(docs) || item.RelevanceScore == nil {
+			return nil, errors.New("rerank result has an invalid index or relevance score")
 		}
-		doc := docs[item.Index]
-		score := float32(item.RelevanceScore)
-		doc.MetaData.Score = &score
+		doc := docs[*item.Index]
+		doc.MetaData.Score = item.RelevanceScore
 		ranked = append(ranked, doc)
 	}
-	if len(ranked) == 0 {
-		return docs, nil
+	sort.SliceStable(ranked, func(i, j int) bool {
+		return *ranked[i].MetaData.Score > *ranked[j].MetaData.Score
+	})
+	if len(ranked) > topN {
+		ranked = ranked[:topN]
 	}
 	return ranked, nil
 }

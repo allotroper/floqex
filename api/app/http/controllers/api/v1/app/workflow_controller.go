@@ -167,11 +167,12 @@ func runStreamWorkflow(c *gin.Context, appWorkflow core_app_workflow.CoreAppWork
 	moduleName := "runStreamWorkflow"
 
 	runOption := workflow.RunOption{
-		Workers:            1,
-		PerNodeTimeout:     30 * time.Second,
-		CancelOnFirstError: true,
-		RunID:              runID,
-		WorkflowID:         appWorkflow.ID,
+		Workers:              1,
+		PerNodeTimeout:       30 * time.Second,
+		CancelOnFirstError:   true,
+		EmitOutputNodeEvents: true,
+		RunID:                runID,
+		WorkflowID:           appWorkflow.ID,
 	}
 	logger.DebugJSON(moduleName, "run_option", runOption)
 	if graphToRun != nil {

@@ -187,6 +187,8 @@ type RunOption struct {
 	PerNodeTimeout time.Duration
 	// 节点失败是否触发全局取消
 	CancelOnFirstError bool
+	// 调试画布还需要输出消息节点的执行进度，广场仅接收原有事件。
+	EmitOutputNodeEvents bool
 	// 运行标识（用于外部停止）
 	RunID string
 	// 工作流标识
@@ -608,7 +610,15 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 			resolveInputsPlaceholders(n, bus)
 			mu.Unlock()
 
+			if slug != "output_message" || opt.EmitOutputNodeEvents {
+				stream.sendNodeStartedEvent(id, slug, title, nil)
+			}
+			startAt := time.Now()
+
 			if slug == "output_message" {
+				if ctx.Err() != nil {
+					return
+				}
 				ans := getOutputMessageInput(n)
 
 				out := &base.Outputs{Data: make([]base.Output, 0)}
@@ -631,6 +641,9 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				if !bridged && strings.TrimSpace(ans) != "" {
 					stream.sendMessageEvent(ans, []string{id, "output"})
 				}
+				if ctx.Err() != nil {
+					return
+				}
 
 				mu.Lock()
 				results[id] = res
@@ -646,6 +659,11 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				}
 				mu.Unlock()
 
+				if opt.EmitOutputNodeEvents {
+					// 消息正文已通过 message 和最终结果返回，进度事件只携带执行状态。
+					stream.sendNodeFinishedEvent(id, slug, title, base.FinalResult{Status: res.Status}, time.Since(startAt).Seconds())
+				}
+
 				for _, nextID := range readyList {
 					select {
 					case ready <- nextID:
@@ -655,9 +673,6 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				}
 				continue
 			}
-
-			stream.sendNodeStartedEvent(id, slug, title, nil)
-			startAt := time.Now()
 
 			nr := n.Run(ctx)
 

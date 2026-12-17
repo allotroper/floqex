@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { CircleAlert, LocateFixed, ChevronRight } from 'lucide-react'
 import { getNodeFailures, isFailureCurrent, type NodeFailure } from './workflowFailures'
+import { NodeProgress, workflowProgress } from './WorkflowRunProgress'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import {
@@ -1554,6 +1555,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
 
   const [pan, setPan] = useState({ x: 80, y: 80 })
   const canvasRef = useRef<HTMLDivElement>(null)
+  const dockRef = useRef<HTMLDivElement>(null)
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
 
@@ -1569,6 +1571,9 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   const [stopping, setStopping] = useState(false)
   const [currentRunId, setCurrentRunId] = useState('')
   const [runNodeEvents, setRunNodeEvents] = useState<WorkflowRunNode[]>([])
+  const [runEdges, setRunEdges] = useState<WorkflowEdge[]>([])
+  const [followRun, setFollowRun] = useState(false)
+  const progress = useMemo(() => workflowProgress(runNodeEvents, runEdges), [runNodeEvents, runEdges])
   const [runFailures, setRunFailures] = useState(new Map<string, NodeFailure>())
   const [reveal, setReveal] = useState<{ id: string; explicit: boolean } | null>(null)
   const startInputRefs = useRef(new Map<string, HTMLInputElement>())
@@ -1754,6 +1759,40 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
 
   const selectedNode = graph?.nodes.find((n) => n.id === selectedNodeId) ?? null
 
+  // 快速节点的开始与结束可能在同一次渲染中到达，仍要能看到最后经过的节点。
+  const latest = progress.current ?? runNodeEvents[runNodeEvents.length - 1]
+  const followId = followRun && (running || runFinished) ? latest?.node_id : undefined
+  useLayoutEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas || !followId || runPanelFullscreen || reveal) return
+    const pos = graph?.nodes.find((node) => node.id === followId)?.position
+    if (!pos) return
+    const ensureVisible = () => {
+      if (modeRef.current !== 'idle') return
+      const { clientWidth: width, clientHeight: height } = canvas
+      if (!width || !height) return
+      const nodeHeight = nodeHeightsRef.current[followId] ?? NODE_H
+      const dock = dockRef.current
+      const dockRight = dock ? dock.offsetLeft + dock.offsetWidth : 0
+      const dockBottom = dock ? dock.offsetTop + dock.offsetHeight : 0
+      setPan((prev) => {
+        const left = pos.x + prev.x
+        const top = pos.y + prev.y
+        const x = left < 16 || left + NODE_W > width - 16 ? Math.round((width - NODE_W) / 2 - pos.x) : prev.x
+        const inset = pos.x + x < dockRight + 12 ? dockBottom : 0
+        const y = top < inset + 12 || top + nodeHeight > height - 12
+          ? Math.round(inset + Math.max(8, (height - inset - nodeHeight) / 2) - pos.y)
+          : prev.y
+        return x === prev.x && y === prev.y ? prev : { x, y }
+      })
+    }
+    ensureVisible()
+    if (!running) return
+    const observer = new ResizeObserver(ensureVisible)
+    observer.observe(canvas)
+    return () => observer.disconnect()
+  }, [followId, running, graph, activeNav, runPanelFullscreen, reveal])
+
   const activeFailures = new Map<string, NodeFailure>()
   const startFailures = new Map<string, NodeFailure>()
   for (const node of graph?.nodes ?? []) {
@@ -1900,6 +1939,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
 
   const handleCanvasMouseDown = useCallback(
     (e: React.MouseEvent) => {
+      setFollowRun(false)
       const target = e.target as HTMLElement
 
       const outputPort = target.closest('[data-port-out]') as HTMLElement | null
@@ -2051,6 +2091,10 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     if (!saved) return
     setRunFailures(new Map())
     setReveal(null)
+    setRunEdges(graph.edges)
+    setFollowRun(true)
+    setShowNodeDock(false)
+    if (window.matchMedia('(max-width: 820px)').matches) setSelectedNodeId(null)
     setRunning(true)
     setStopping(false)
     setCurrentRunId('')
@@ -2423,7 +2467,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
           <div className="wf-body">
         <div className="wf-body-main">
         {/* 左侧浮动功能坞：添加节点 */}
-        <div className="wf-dock">
+        <div className="wf-dock" ref={dockRef}>
           <button
             type="button"
             className="wf-dock-btn"
@@ -2435,6 +2479,19 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
             </svg>
             <span>添加节点</span>
           </button>
+          {running && (
+            <button
+              type="button"
+              className="wf-dock-btn wf-follow-run"
+              aria-pressed={followRun}
+              title={followRun ? '暂停跟随当前节点' : '定位当前节点并继续跟随'}
+              onClick={() => setFollowRun((value) => !value)}
+            >
+              <LocateFixed size={16} aria-hidden />
+              {followRun ? '跟随中' : '继续跟随'}
+              {latest && <span className="wf-follow-name" aria-live="polite">{latest.title}</span>}
+            </button>
+          )}
 
           {showNodeDock && (
             <>
@@ -2487,7 +2544,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
           style={{ cursor: cursorStyle }}
         >
           <div
-            className="wf-canvas-grid"
+            className={`wf-canvas-grid${followId ? ' wf-canvas-grid--following' : ''}`}
             style={{ transform: `translate(${pan.x}px, ${pan.y}px)` }}
           >
             <svg className="wf-edges-layer" overflow="visible">
@@ -2499,9 +2556,12 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                 const toH = nodeHeightsRef.current[edge.to_node_id] ?? NODE_H
                 const { d, label } = edgePath(from, to, fromH, toH)
                 const intent = intentLabels.get(`${edge.from_node_id}:${edge.to_node_id}`)
+                const traversed = progress.traversed.get(edge)
+                const status = traversed === 'failed' && !activeFailures.has(edge.to_node_id) ? undefined : traversed
                 return (
-                  <g key={`${edge.from_node_id}-${edge.to_node_id}`}>
+                  <g key={`${edge.from_node_id}-${edge.to_node_id}`} data-progress={status}>
                     <path d={d} className="wf-edge-path" />
+                    {status === 'running' && <path d={d} className="wf-edge-flow" />}
                     {label && intent && (
                       <text x={label.x} y={label.y} textAnchor="middle" fontSize={12} fill="var(--color-text-secondary)">
                         {intent.length > 16 ? `${intent.slice(0, 15)}…` : intent}
@@ -2532,6 +2592,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
             {nodes.map((node) => {
               const pos = nodePositionMap[node.id]
               const failure = activeFailures.get(node.id)
+              const event = progress.nodes.get(node.id)
               const isSelected = selectedNodeId === node.id
               const iconSrc = workflowNodeIconSrc(node)
               const cardPortList =
@@ -2545,6 +2606,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                   key={node.id}
                   ref={getNodeRef(node.id)}
                   data-node-id={node.id}
+                  data-progress={event?.incomplete ? undefined : event?.status}
                   className={`wf-node wf-node--${node.slug}${isSelected ? ' wf-node--selected' : ''}${failure ? ' wf-node--failed' : ''}`}
                   style={{ left: pos.x, top: pos.y, width: NODE_W, minHeight: NODE_H }}
                   onContextMenu={(ev) => handleNodeContextMenu(ev, node.id)}
@@ -2562,7 +2624,8 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                     ) : (
                       <span className="wf-node-icon-placeholder">{node.name.charAt(0).toUpperCase()}</span>
                     )}
-                    <span className="wf-node-name">{node.name}</span>
+                    <span className="wf-node-name" title={node.name}>{node.name}</span>
+                    {event && <NodeProgress event={event} />}
                     {node.slug !== 'start' && node.slug !== 'end' && (
                       <button
                         type="button"

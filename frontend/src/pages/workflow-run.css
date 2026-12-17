@@ -1,0 +1,151 @@
+.wf-dock {
+  display: flex;
+  gap: 8px;
+}
+
+.wf-dock-btn.wf-follow-run {
+  padding-inline: 12px;
+  white-space: nowrap;
+}
+
+.wf-follow-run[aria-pressed="true"] {
+  color: var(--color-accent-light);
+  border-color: color-mix(in srgb, var(--color-accent) 45%, var(--color-border));
+}
+
+.wf-follow-name {
+  max-width: 9em;
+  margin-left: 4px;
+  padding-left: 10px;
+  border-left: 1px solid var(--color-border-strong);
+  color: var(--color-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wf-progress {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+.wf-progress--running {
+  padding-inline: 7px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--color-accent-light);
+}
+
+.wf-progress--done { color: var(--color-success); }
+.wf-progress--stopped { color: var(--color-text-muted); }
+
+.wf-node[data-progress="running"] {
+  z-index: 3;
+  border-color: var(--color-accent-light);
+  box-shadow: 0 0 0 2px var(--color-accent), 0 0 0 7px var(--color-accent-glow), var(--shadow-md);
+}
+
+.wf-node[data-progress="succeeded"]:not(.wf-node--selected) {
+  border-color: color-mix(in srgb, var(--color-success) 55%, var(--color-border));
+}
+
+.wf-node[data-progress="succeeded"] .wf-port-circle {
+  stroke: var(--color-success);
+}
+
+.wf-node[data-progress="running"] .wf-port-circle--in {
+  stroke: var(--color-accent-light);
+  fill: var(--color-accent);
+}
+
+.wf-edges-layer [data-progress="succeeded"] {
+  --path-color: var(--color-success);
+}
+
+.wf-edges-layer [data-progress="running"] {
+  --path-color: var(--color-accent-light);
+}
+
+.wf-edges-layer [data-progress="failed"] {
+  --path-color: var(--color-error);
+}
+
+.wf-edges-layer [data-progress] > text {
+  fill: var(--path-color, var(--color-text-secondary));
+  font-weight: 600;
+}
+
+.wf-edges-layer [data-progress]:not(:hover) > .wf-edge-path {
+  stroke: var(--path-color, var(--color-text-muted));
+  stroke-width: 2.5;
+  opacity: 0.85;
+}
+
+.wf-edge-flow {
+  fill: none;
+  stroke: var(--path-color);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 7 11;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wf-canvas-grid--following {
+    transition: transform 280ms cubic-bezier(.22, .65, .28, 1);
+  }
+
+  .wf-node[data-progress="running"]::before {
+    content: "";
+    position: absolute;
+    inset: -3px;
+    border-radius: inherit;
+    box-shadow: 0 0 0 7px var(--color-accent-glow);
+    pointer-events: none;
+    animation: wf-node-pulse 1.6s ease-in-out infinite;
+  }
+
+  .wf-progress--done svg {
+    animation: wf-node-done 320ms ease-out;
+  }
+
+  .wf-edges-layer [data-progress="running"]:not(:hover) > .wf-edge-path {
+    opacity: 0.32;
+  }
+
+  .wf-edge-flow {
+    animation: wf-edge-flow 600ms linear infinite;
+  }
+}
+
+@keyframes wf-node-pulse {
+  0%, 100% { opacity: 0; }
+  50% { opacity: 1; }
+}
+
+@keyframes wf-node-done {
+  from { transform: scale(.65); }
+  60% { transform: scale(1.18); }
+  to { transform: scale(1); }
+}
+
+@keyframes wf-edge-flow {
+  to { stroke-dashoffset: -36; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wf-page .wf-run-spin { animation: none; }
+}
+
+@media (max-width: 450px) {
+  .wf-follow-name { display: none; }
+}
+
+@media (min-width: 821px) and (max-width: 960px) {
+  .wf-body-main:has(.wf-editor-panel) .wf-follow-name { display: none; }
+}

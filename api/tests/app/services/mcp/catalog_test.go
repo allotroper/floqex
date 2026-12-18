@@ -61,11 +61,12 @@ func (s *server) CallTool(_ context.Context, _ string, token, name string, args 
 }
 
 type fixture struct {
-	t   *testing.T
-	db  *gorm.DB
-	ctx context.Context
-	s   *server
-	r   *gin.Engine
+	t          *testing.T
+	db         *gorm.DB
+	ctx        context.Context
+	s          *server
+	r          *gin.Engine
+	adminToken string
 }
 
 func setup(t *testing.T) *fixture {
@@ -114,12 +115,24 @@ func (f *fixture) sql(q string, args ...any) {
 
 func (f *fixture) request(user, method, path string, body any, status int, dst any) {
 	f.t.Helper()
+	if f.adminToken != "" {
+		f.requestAt("", f.adminToken, method, "/admin/v1/mcp/connections"+path, body, status, dst)
+		return
+	}
+	f.requestAt(user, "", method, "/v1/workspace/10/mcp/connections"+path, body, status, dst)
+}
+
+func (f *fixture) requestAt(user, token, method, path string, body any, status int, dst any) {
+	f.t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	r := httptest.NewRequest(method, "/v1/workspace/10/mcp/connections"+path, bytes.NewReader(raw)).WithContext(f.ctx)
+	r := httptest.NewRequest(method, path, bytes.NewReader(raw)).WithContext(f.ctx)
 	r.Header.Set("Test-User", user)
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	f.r.ServeHTTP(w, r)

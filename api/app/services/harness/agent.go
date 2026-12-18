@@ -69,6 +69,8 @@ type agentTask struct {
 	Done                  bool
 }
 type agentState struct {
+	Personal    []model.SkillGrant `json:",omitempty"`
+	SkillNames  map[string]string  `json:",omitempty"`
 	pending     []model.Step
 	invocations []ledger.Invocation
 	References  map[string]applicationRef
@@ -80,8 +82,11 @@ type agentState struct {
 	Missing     []string
 }
 type stepInput struct {
-	Task string `json:"task"`
-	Slot int    `json:"slot,omitempty"` // Older turn inputs include slot=-1.
+	LoadedSkills []string `json:"loaded_skills,omitempty"`
+	SkillName    string   `json:"skill_name,omitempty"`
+	DraftID      string   `json:"draft_id,omitempty"`
+	Task         string   `json:"task"`
+	Slot         int      `json:"slot,omitempty"` // Older turn inputs include slot=-1.
 }
 
 func newState(config cfg.Config, query, history string) *agentState {
@@ -131,7 +136,21 @@ func (a *agentState) scheduleTurn(runID, id, assignment string) error {
 	if a.Steps >= a.Config.Limits.MaxSteps || a.Steps >= 64 {
 		return errBudget
 	}
-	b, _ := json.Marshal(stepInput{Task: id})
+	input := stepInput{Task: id}
+	if t := a.Tasks[id]; t != nil && len(t.History) == 0 {
+		role, _ := a.role(t.RoleID)
+		for _, binding := range role.SkillBindings {
+			if binding.Mode == "always" {
+				input.LoadedSkills = append(input.LoadedSkills, a.SkillNames[binding.VersionID])
+			}
+		}
+		if id == "root" {
+			for _, g := range a.Personal {
+				input.LoadedSkills = append(input.LoadedSkills, a.SkillNames[g.VersionID])
+			}
+		}
+	}
+	b, _ := json.Marshal(input)
 	step := model.Step{ID: snowflake.GetStringID(), RunID: runID, Position: a.Steps, Kind: turnStep, Effect: ReadOnly, Input: string(b), Status: Queued, Assignment: assignment}
 	if a.Steps == 0 {
 		a.FirstStep = step.ID
@@ -210,6 +229,10 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 		}
 		seen[c.ID] = true
 		switch c.Name {
+		case loadSkill, readSkill, runScript, createDraft:
+			if !a.allowedSkillCall(role, c) {
+				return errAction
+			}
 		case "create_assistant":
 			var temp temporary
 			if !role.AllowTemporary || decode(c.Arguments, &temp) != nil || strings.TrimSpace(temp.Name) == "" || strings.TrimSpace(temp.Task) == "" || strings.ContainsRune(temp.Task, 0) || strings.TrimSpace(temp.Prompt) == "" || len(temp.Name) > 128 || len(temp.Task) > 16384 || len(temp.Prompt) > 8192 {
@@ -259,15 +282,6 @@ func (s *Service) executeAgent(ctx context.Context, l *lease) (string, json.RawM
 	if l.step.Kind != turnStep {
 		return Failed, nil, errAction
 	}
-	if l.step.LeaseEpoch > 3 {
-		var expired int64
-		if err := db.Model(&model.Attempt{}).Where("step_id=? AND status=?", l.step.ID, "expired").Count(&expired).Error; err != nil {
-			return "", nil, err
-		}
-		if expired >= 3 {
-			return Failed, nil, errBudget
-		}
-	}
 	_, a, err := loadState(db, l.run.ID)
 	if err != nil {
 		if errors.Is(err, ErrCheckpoint) {
@@ -304,6 +318,9 @@ func (s *Service) executeAgent(ctx context.Context, l *lease) (string, json.RawM
 	req := llm.Request{
 		WorkspaceID: l.run.WorkspaceID, ProviderID: role.ProviderID, ModelID: role.ModelID, ModelParams: params,
 		System: role.Prompt, Query: t.Query, Tools: a.tools(t, role, catalog), History: t.History,
+	}
+	if err := a.attachSkills(db, l.run, role, &req); err != nil {
+		return Failed, nil, err
 	}
 	body, err := json.Marshal(req)
 	if err != nil || len(body) > 512<<10 {

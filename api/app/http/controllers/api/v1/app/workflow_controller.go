@@ -16,6 +16,7 @@ import (
 	appService "github.com/allotroper/floqex/api/app/services/app"
 	svc "github.com/allotroper/floqex/api/app/services/workflow"
 	"github.com/allotroper/floqex/api/library/auth"
+	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
 	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/google/uuid"
@@ -70,7 +71,7 @@ func (con *WorkflowController) Store(c *gin.Context) {
 		return
 	}
 
-	appWorkflow, err := svc.SaveAppWorkflow(app, request.Graph)
+	appWorkflow, err := svc.SaveAppWorkflow(app, auth.CurrentUID(c), request.Graph)
 	if err != nil {
 		response.Error(c, err)
 		return
@@ -126,6 +127,10 @@ func (con *WorkflowController) Run(c *gin.Context) {
 		return
 	}
 	runCtx := buildRunContext(c, app)
+	if err := graphToRun.PrepareSkills(database.DB.WithContext(c.Request.Context()), runCtx.WorkspaceID, runCtx.UserID); err != nil {
+		response.Error(c, err)
+		return
+	}
 	assignedCtx := workflow.AssignGraphRunContext(graphToRun, runCtx)
 	assigned := workflow.AssignStartNodeInputs(graphToRun, startInputs)
 	logger.DebugString("RunAppWorkflow", "start_inputs_assigned", fmt.Sprintf("count=%d", assigned))

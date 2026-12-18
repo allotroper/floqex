@@ -108,13 +108,16 @@ func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 		if previous.Revision != c.Revision {
 			return ErrConflict
 		}
-		// Clients predating MCP must not silently erase a grant. Explicit [] clears it.
-		bound := map[string]bool{}
+		// Clients predating tools or skills must not silently erase a grant. Explicit [] clears it.
+		bound := map[string]Role{}
 		for _, r := range append(previous.Roles, previous.RootRole) {
-			bound[r.ID] = len(r.MCPBindings) > 0
+			bound[r.ID] = r
 		}
 		for _, r := range append(c.Roles, c.RootRole) {
-			if bound[r.ID] && r.MCPBindings == nil {
+			if len(bound[r.ID].SkillBindings) > 0 && r.SkillBindings == nil {
+				return invalid("请刷新页面后重新配置角色技能")
+			}
+			if len(bound[r.ID].MCPBindings) > 0 && r.MCPBindings == nil {
 				return invalid("请刷新页面后重新配置角色工具")
 			}
 		}

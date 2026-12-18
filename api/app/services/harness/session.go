@@ -26,11 +26,15 @@ const (
 )
 
 type Submission struct {
-	RequestID      string `json:"request_id"`
-	Query          string `json:"query"`
-	ConversationID string `json:"conversation_id,omitempty"`
-	DraftRevision  int64  `json:"draft_revision,omitempty"`
-	FailurePolicy  string `json:"failure_policy,omitempty"`
+	ExpectedGrants *[]string   `json:"expected_skill_grants,omitempty"`
+	SkipPersonal   bool        `json:"skip_personal_skills,omitempty"`
+	PersonalSkills []Selection `json:"personal_skills,omitempty"`
+	ExcludedSkills []string    `json:"excluded_skills,omitempty"`
+	RequestID      string      `json:"request_id"`
+	Query          string      `json:"query"`
+	ConversationID string      `json:"conversation_id,omitempty"`
+	DraftRevision  int64       `json:"draft_revision,omitempty"`
+	FailurePolicy  string      `json:"failure_policy,omitempty"`
 }
 
 func validID(id string) bool {
@@ -75,7 +79,7 @@ func authorizeRun(db *gorm.DB, r model.Run) error {
 func (s *Service) SubmitAgent(ctx context.Context, scope model.Scope, origin string, in Submission) (RunView, error) {
 	if !validKey(in.RequestID) || len(in.Query) > 32<<10 || strings.TrimSpace(in.Query) == "" || !utf8.ValidString(in.Query) || strings.ContainsRune(in.Query, 0) ||
 		(in.ConversationID != "" && !validID(in.ConversationID)) ||
-		(origin == model.OriginDebug && (in.ConversationID != "" || in.DraftRevision < 1)) ||
+		(origin == model.OriginDebug && (in.ConversationID != "" || in.DraftRevision < 1 || in.SkipPersonal || in.ExpectedGrants != nil || len(in.PersonalSkills)+len(in.ExcludedSkills) > 0)) ||
 		(origin == model.OriginPlaza && in.DraftRevision != 0) ||
 		(in.FailurePolicy != "" && in.FailurePolicy != "required" && in.FailurePolicy != "fail_fast" && in.FailurePolicy != "best_effort") {
 		return RunView{}, ErrInvalid
@@ -130,6 +134,11 @@ func (s *Service) SubmitAgent(ctx context.Context, scope model.Scope, origin str
 		state := newState(config, in.Query, history)
 		if err = state.pin(tx, scope); err != nil {
 			return err
+		}
+		if session.ConversationID != nil {
+			if err = state.selectSkills(tx, r, *session.ConversationID, in); err != nil {
+				return err
+			}
 		}
 		if err := state.scheduleTurn(r.ID, "root", ""); err != nil {
 			return err

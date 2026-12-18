@@ -17,16 +17,19 @@ type Command struct {
 }
 type StepView struct {
 	*ToolView
-	Position   int    `json:"position"`
-	Kind       string `json:"kind"`
-	Status     string `json:"status"`
-	TaskID     string `json:"task_id"`
-	ParentID   string `json:"parent_id"`
-	RoleID     string `json:"role_id"`
-	RoleName   string `json:"role_name"`
-	Assignment string `json:"assignment,omitempty"`
-	Text       string `json:"text,omitempty"`
-	Thinking   string `json:"thinking,omitempty"`
+	SkillName    string   `json:"skill_name,omitempty"`
+	DraftID      string   `json:"draft_id,omitempty"`
+	LoadedSkills []string `json:"loaded_skills,omitempty"`
+	Position     int      `json:"position"`
+	Kind         string   `json:"kind"`
+	Status       string   `json:"status"`
+	TaskID       string   `json:"task_id"`
+	ParentID     string   `json:"parent_id"`
+	RoleID       string   `json:"role_id"`
+	RoleName     string   `json:"role_name"`
+	Assignment   string   `json:"assignment,omitempty"`
+	Text         string   `json:"text,omitempty"`
+	Thinking     string   `json:"thinking,omitempty"`
 }
 type RunView struct {
 	Origin         string     `json:"origin"`
@@ -98,7 +101,7 @@ func (s *Service) Snapshot(ctx context.Context, scope model.Scope, id string) (R
 			if !ok {
 				return ErrCheckpoint
 			}
-			v.Steps = append(v.Steps, StepView{ToolView: tools[step.ID], Position: step.Position, Kind: step.Kind, Status: step.Status,
+			v.Steps = append(v.Steps, StepView{ToolView: tools[step.ID], SkillName: input.SkillName, DraftID: input.DraftID, LoadedSkills: input.LoadedSkills, Position: step.Position, Kind: step.Kind, Status: step.Status,
 				TaskID: input.Task, ParentID: task.Parent, RoleID: role.ID, RoleName: role.Name,
 				Assignment: step.Assignment, Text: step.PublicText, Thinking: step.PublicThinking})
 		}

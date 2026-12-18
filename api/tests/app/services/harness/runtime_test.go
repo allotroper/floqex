@@ -17,6 +17,7 @@ import (
 	"github.com/allotroper/floqex/api/database/migrations"
 	"github.com/allotroper/floqex/api/library/migrate"
 	"github.com/allotroper/floqex/api/library/snowflake"
+	"github.com/allotroper/floqex/api/tests/internal/skillstore"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -379,6 +380,15 @@ func TestHarnessPostgres(t *testing.T) {
 	testLeaseRace(t, db, other)
 	testAgentParallelJoin(t, db, other)
 	testAgentPostgresSubmission(t, db, other)
+	t.Run("Skills", func(t *testing.T) {
+		db, _ := postgresPair(t)
+		ctx := skillstore.NewContext(t.Context())
+		db = db.WithContext(ctx)
+		if err := db.Exec("UPDATE workspace_has_users SET role=CASE WHEN user_id=20 THEN 'owner' ELSE 'member' END").Error; err != nil {
+			t.Fatal(err)
+		}
+		exerciseScripts(t, ctx, db, setupTeam(t, db))
+	})
 	t.Run("MCP", func(t *testing.T) {
 		left, right := postgresPair(t)
 		f := newTools(t, left)

@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { ArrowRight, Bot, Check, ChevronDown, Copy, GitFork, Lightbulb, LoaderCircle, Locate, Pause, Play, Square, UserRound } from 'lucide-react'
 import { harnessApi, type HarnessRun, type HarnessStep } from '@/api/harness'
 import { policyLabels } from '@/api/mcp'
-import { ApprovalActions, ArgumentSummary } from '../mcp/Approval'
+import { ApprovalActions, ArgumentSummary, ScriptSummary } from '../mcp/Approval'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { showToast } from '@/utils/toast'
 import { checkRun, publicText } from './runStream'
@@ -18,6 +18,8 @@ const states: Record<string, string> = {
   waiting_approval: '等待审批',
 }
 const errors: Record<string, string> = {
+  skill_unavailable: '技能已停用或内容不可用，请核对绑定版本', sandbox_unavailable: '隔离沙箱不可用，脚本未执行',
+  sandbox_cleanup: '沙箱清理失败，请联系管理员', script_failed: '技能脚本执行失败', size_limit: '返回内容超出限制',
   budget_exceeded: '本次任务已达到运行上限', model_error: '模型调用失败，请检查模型配置',
   invalid_action: '模型返回了无效操作', access_denied: '当前用户无权执行该操作',
   timeout: '模型调用超时，请检查角色时限或稍后重试', invalid_input: '请检查输入内容', step_error: '任务步骤执行失败',
@@ -95,7 +97,8 @@ function ToolCall({ step, task }: { step: HarnessStep; task?: LiveTask }) {
   const paused = task?.run?.status === 'paused'
   const operation = step.operation_id
   return <div className="hr-tool">
-    {step.connection_name && <div>{step.connection_name} · {step.auth_mode === 'personal' ? '个人凭据' : '服务账号'}</div>}
+    {step.skill_path && <><strong>{step.skill_name || step.connection_name}</strong><ScriptSummary request={step} /></>}
+    {!step.skill_path && step.connection_name && <div>{step.connection_name} · {step.auth_mode === 'personal' ? '个人凭据' : '服务账号'}</div>}
     <strong>{step.tool_name || 'MCP 工具'}</strong>
     <div>{step.effect === 'write' ? '写入' : step.effect === 'read' ? '只读' : '工具调用'}
       {step.policy && policyLabels[step.policy] && ' · ' + policyLabels[step.policy]}
@@ -115,6 +118,7 @@ function ToolCall({ step, task }: { step: HarnessStep; task?: LiveTask }) {
       <ApprovalActions key={step.approval_id + ':' + step.approval_revision}
         workspace={task.workspace} disabled={task.busy || task.offline} refresh={task.retry}
         request={{ id: step.approval_id, revision: step.approval_revision, role_name: roleName(step),
+          skill_path: step.skill_path, skill_scope: step.skill_scope,
           connection_name: step.connection_name, tool_name: step.tool_name, effect: step.effect }} />}
   </div>
 }
@@ -137,7 +141,7 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
       // The canonical final answer has its own chat bubble (or debug result).
       const final = !step.parent_id && index === steps.length - 1 && run.status === 'succeeded' && !!run.answer
       const known = ['agent.turn', 'model', 'llm'].includes(step.kind)
-      const tool = step.kind === 'mcp.call'
+      const tool = step.kind === 'mcp.call' || step.kind === 'run_skill_script'
       const text = final || !known ? '' : publicText(step.text)
       const thinking = known && step.thinking
       const status = run.status === 'paused' && !done && step.status === 'running' ? 'paused' : step.status
@@ -150,16 +154,21 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
               <strong>{roleName(step)}</strong>
               <span className="hr-state">
                 {done && <Check size={13} aria-hidden />}
-                {writing ? (tool ? '调用中' : '生成中') : final && steps.length > 1 ? '已汇总' : states[status] || '处理中'}
+                {writing ? (tool ? '调用中' : step.skill_name ? '处理中' : '生成中') : final && steps.length > 1 ? '已汇总' : states[status] || '处理中'}
               </span>
             </div>
             {assignment && <div className="hr-assignment">{assignment}</div>}
+            {step.loaded_skills?.length && done ? <div className="hr-assignment">已加载技能 · {step.loaded_skills.join('、')}</div> : null}
+            {step.skill_name && !tool && <div className="hr-tool">
+              {step.kind === 'create_skill_draft' ? '创建个人草稿' : step.kind === 'read_skill_file' ? '读取技能资料' : '加载技能'} · {step.skill_name}
+              {step.draft_id && done && <div><Link to={'/skills?skill=' + encodeURIComponent(step.draft_id)}>查看技能草稿</Link> · 待本人确认后启用</div>}
+            </div>}
             {tool && <ToolCall step={step} task={task} />}
             {thinking && <Thinking text={thinking} writing={writing} hasReply={!!text} />}
             {text && <div className="hr-output" data-writing={writing}>{text}</div>}
             {writing && !text && !thinking && <span className="hr-dots" aria-hidden><i /><i /><i /></span>}
             {writing && <span id={panel + '-live-' + step.position} className="hr-live-end" aria-hidden />}
-            {!known && !tool && <small>历史步骤</small>}
+            {!known && !tool && !step.skill_name && <small>历史步骤</small>}
           </div>
         </li>
       )

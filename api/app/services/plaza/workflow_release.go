@@ -9,6 +9,7 @@ import (
 
 	"github.com/allotroper/floqex/api/app/models/core_app_release"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_conversation"
+	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 )
@@ -80,6 +81,9 @@ func PrepareReleasedWorkflowForStream(
 ) (*ReleasedWorkflowRunState, error) {
 	graph, err := LoadWorkflowGraphFromRelease(release)
 	if err != nil {
+		return nil, err
+	}
+	if err := graph.PrepareSkills(database.DB, release.WorkspaceId, p.UserID); err != nil {
 		return nil, err
 	}
 	queryTrimmed := strings.TrimSpace(p.Query)

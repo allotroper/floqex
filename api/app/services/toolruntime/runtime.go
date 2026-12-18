@@ -57,7 +57,7 @@ func Catalog(db *gorm.DB, workspace, user string, bindings []mcp.Binding) ([]mcp
 
 // Hash the compact representation also used by JSON checkpoints.
 // A private per-call salt prevents guessing low-entropy values from the inbox.
-func digest(salt string, args json.RawMessage) string {
+func Digest(salt string, args json.RawMessage) string {
 	raw, err := json.Marshal(args)
 	if err != nil {
 		return ""
@@ -118,7 +118,7 @@ func Prepare(tx *gorm.DB, o Origin, bindings []mcp.Binding, alias string, args j
 			AuthMode: t.AuthMode, CredentialFingerprint: fingerprint,
 			ToolID: b.ToolID, ToolVersionID: b.ToolVersionID, ToolName: t.Name,
 			Policy: t.Policy, Effect: t.Effect, DispatchState: Ready, Revision: 1, Approval: "automatic",
-			ArgumentSalt: salt, ArgumentDigest: digest(salt, args), ArgumentKeys: keys(t.InputSchema, args),
+			ArgumentSalt: salt, ArgumentDigest: Digest(salt, args), ArgumentKeys: keys(t.InputSchema, args),
 		}
 		if v.Policy != "auto" {
 			v.Approval = Pending
@@ -168,7 +168,7 @@ func eligible(v model.Invocation, operation string, args json.RawMessage) error 
 		return ErrUnconfirmed
 	}
 	if v.DispatchState != Ready && (v.DispatchState != Dispatching || v.OperationID != operation) ||
-		operation == "" || v.ArgumentSalt == "" || digest(v.ArgumentSalt, args) != v.ArgumentDigest || v.ArgumentDigest == "" ||
+		operation == "" || v.ArgumentSalt == "" || Digest(v.ArgumentSalt, args) != v.ArgumentDigest || v.ArgumentDigest == "" ||
 		!(v.Policy == "auto" && v.Approval == "automatic" || (v.Policy == "confirm" || v.Policy == "admin") && v.Approval == Approved) {
 		return mcp.ErrDenied
 	}

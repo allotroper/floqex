@@ -25,7 +25,7 @@ export function useNotice() {
 
 export function LoadState({ error, retry }: { error?: string; retry: () => void }) {
   return <div className="load-state">
-    {error ? <><Message>{error}</Message><button onClick={retry}>重新加载</button></> :
+    {error ? <><Message>{error}</Message><button type="button" onClick={retry}>重新加载</button></> :
       <div role="status"><LoaderCircle className="spin" size={18} /> 正在加载…</div>}
   </div>
 }

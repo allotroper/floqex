@@ -9,7 +9,12 @@
     }
   },
   "frontend": {
-    "requiredTests": ["tests/pages/harness/runStream.spec.ts"]
+    "requiredTests": [
+      "tests/api/catalog.spec.ts",
+      "tests/pages/harness/runStream.spec.ts",
+      "tests/pages/harness/skillChoices.spec.ts",
+      "tests/pages/skills/skills.spec.ts"
+    ]
   },
   "api": {
     "requiredTests": [
@@ -30,6 +35,25 @@
       "tests/app/services/mcp/TestMCPPersonalCredentials",
       "tests/app/services/mcp/TestMCPSyncAtomicity",
       "tests/app/services/mcp/TestMCPWorkspaceAndPolicyRevocation",
+      "tests/app/services/mcp/TestMCPSystemCatalog",
+      "tests/app/services/mcp/TestMCPSystemCredentials",
+      "tests/app/services/skills/TestSkillCatalogLifecycle",
+      "tests/app/services/skills/TestSkillCatalogUpgrade",
+      "tests/app/services/skills/TestSystemSkillCatalog",
+      "tests/app/services/skills/TestSystemSkillDependencies",
+      "tests/app/services/skills/TestSkillIsolationAndReview",
+      "tests/app/services/skills/TestSkillImports",
+      "tests/app/services/skills/TestSkillStorageIntegrity",
+      "tests/app/services/skills/TestSkillReferences",
+      "tests/app/services/skills/TestSkillRequiredTools",
+      "tests/app/services/harness/TestHarnessSkillToolRequirements",
+      "tests/app/services/harness/TestHarnessSkillLoading",
+      "tests/app/services/harness/TestHarnessSkillDraft",
+      "tests/app/services/harness/TestHarnessPersonalSkillScopes",
+      "tests/app/services/harness/TestHarnessSkillScripts",
+      "tests/app/services/harness/TestHarnessSkillDeniedBatch",
+      "tests/app/services/harness/TestHarnessSkillGrantSnapshot",
+      "tests/app/services/harness/TestHarnessSkillSandboxDisabled",
       "tests/app/services/harness/TestHarnessMCPRoleIsolation",
       "tests/app/services/harness/TestHarnessMCPBatchValidation",
       "tests/app/services/harness/TestHarnessMCPBindings",
@@ -136,6 +160,8 @@
       "tests/app/http/controllers/api/v1/provider/TestProviderProtocols",
       "tests/app/http/controllers/api/v1/provider/TestProviderUpdates",
       "tests/app/http/controllers/api/v1/provider/TestProviderConnection",
+      "tests/library/deepcore/workflow/TestWorkflowSkillVersions",
+      "tests/library/deepcore/workflow/TestWorkflowSkillScope",
       "tests/library/deepcore/workflow/TestWorkflowChatProtocol",
       "tests/library/deepcore/workflow/TestWorkflowChatScope",
       "tests/library/deepcore/workflow/TestWorkflowChatUnary",

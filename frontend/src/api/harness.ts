@@ -1,5 +1,6 @@
 import { api, postStream, type ApiResponse } from './client'
 import type { Effect, Policy, ToolBinding } from './mcp'
+import type { SkillBinding } from './skills'
 
 export interface RoleModelParams {
   temperature?: number
@@ -16,6 +17,8 @@ export interface Role {
   model_id: string
   model_params?: RoleModelParams
   mcp_bindings?: ToolBinding[]
+  skill_bindings?: SkillBinding[]
+  allow_skill_drafts?: boolean
   timeout_seconds?: number
   required: boolean
   allow_temporary?: boolean
@@ -38,7 +41,17 @@ export interface HarnessDraft {
 
 export type RunAction = 'pause' | 'resume' | 'cancel'
 export type FailurePolicy = HarnessDraft['failure_policy']
+export type PersonalScope = 'task' | 'conversation' | 'app'
+export type PersonalSelection = { skill_id: string; version_id: string; scope: PersonalScope }
+export type Grant = PersonalSelection & { id: string; target: string }
+export type SkillChoices = { expected_skill_grants?: string[]; skip_personal_skills?: boolean; personal_skills?: PersonalSelection[]; excluded_skills?: string[] }
 export interface HarnessStep {
+  skill_name?: string
+  draft_id?: string
+  loaded_skills?: string[]
+  skill_path?: string
+  skill_scope?: string
+  skill_version_id?: string
   position: number
   kind: string
   status: string
@@ -113,8 +126,20 @@ export function harnessApi(workspace: string, app: string) {
       api.post<ApiResponse<{ release_id: string; version_id: string }>>(base + '/release', { draft_revision }, options),
     debug: (query: string, request_id: string, draft_revision: number, failure_policy?: FailurePolicy) =>
       api.post<ApiResponse<HarnessRun>>(base + '/harness/debug-runs', { query, request_id, draft_revision, failure_policy }, options),
-    submit: (query: string, request_id: string, conversation_id?: string, failure_policy?: FailurePolicy) =>
-      api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy }, options),
+    async grants(conversation_id: string, signal: AbortSignal) {
+      const { data } = await api.get<ApiResponse<{ items: Grant[] }>>(base + '/skill-grants',
+        { ...options, params: { conversation_id: conversation_id || undefined }, signal })
+      const items = data.data.items
+      if (!Array.isArray(items) || items.some(row => !row ||
+        ![row.id, row.skill_id, row.version_id].every(id => typeof id === 'string' && id) ||
+        !(row.scope === 'app' && row.target === app || row.scope === 'conversation' && conversation_id && row.target === conversation_id))) {
+        throw new Error('无法核对技能授权')
+      }
+      return items
+    },
+    revokeGrant: (id: string) => api.delete(base + '/skill-grants', { ...options, params: { id } }),
+    submit: (query: string, request_id: string, conversation_id?: string, failure_policy?: FailurePolicy, skills?: SkillChoices) =>
+      api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy, ...skills }, options),
     run: (id: string, signal: AbortSignal) => api.get<ApiResponse<HarnessRun>>(url(id), { ...options, signal }),
     events: (id: string, signal: AbortSignal) => postStream(url(id) + '/events', { stream: true }, signal),
     submission: (id: string, signal: AbortSignal) =>

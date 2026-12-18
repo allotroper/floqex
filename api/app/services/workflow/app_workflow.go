@@ -53,7 +53,7 @@ func GetAppWorkflow(app core_app.CoreApp) (core_app_workflow.CoreAppWorkflow, er
 	return appWorkflow, nil
 }
 
-func SaveAppWorkflow(app core_app.CoreApp, graphRaw json.RawMessage) (core_app_workflow.CoreAppWorkflow, error) {
+func SaveAppWorkflow(app core_app.CoreApp, userID string, graphRaw json.RawMessage) (core_app_workflow.CoreAppWorkflow, error) {
 	if app.ID == "" || app.Mode == core_app.AppModeHarness {
 		return core_app_workflow.CoreAppWorkflow{}, exceptions.ErrAppNotFound
 	}
@@ -61,6 +61,9 @@ func SaveAppWorkflow(app core_app.CoreApp, graphRaw json.RawMessage) (core_app_w
 	var graph libWorkflow.Graph
 	if err := json.Unmarshal(graphRaw, &graph); err != nil {
 		return core_app_workflow.CoreAppWorkflow{}, errors.New("画板数据格式错误")
+	}
+	if err := graph.PrepareSkills(database.DB, app.WorkspaceId, userID); err != nil {
+		return core_app_workflow.CoreAppWorkflow{}, err
 	}
 	for _, n := range graph.Nodes {
 		kn, ok := n.(*kbNode.Node)

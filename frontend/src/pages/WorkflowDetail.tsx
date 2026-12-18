@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } fr
 import { CircleAlert, LocateFixed, ChevronRight } from 'lucide-react'
 import { getNodeFailures, isFailureCurrent, type NodeFailure } from './workflowFailures'
 import { NodeProgress, workflowProgress } from './WorkflowRunProgress'
+import SkillBindings from './skills/SkillBindings'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import {
@@ -1080,6 +1081,19 @@ function NodeEditorPanel({
                 onChange={(val) => setField('user_prompt', val)}
               />
             </div>
+          </div>
+        )}
+
+        {slug === 'llm' && (
+          <div className="wf-editor-section" {...fieldProps('skill_bindings')}>
+            <div className="wf-editor-section-title">技能</div>
+            <SkillBindings
+              key={`${workspaceId}:${node.id}`}
+              workspaceId={workspaceId}
+              bindings={node.skill_bindings ?? []}
+              onChange={(skill_bindings) => onUpdate({ skill_bindings })}
+              alwaysOnly
+            />
           </div>
         )}
 

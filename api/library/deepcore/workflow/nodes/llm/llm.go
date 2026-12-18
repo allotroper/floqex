@@ -7,6 +7,7 @@ import (
 
 	inferencePb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
 	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
+	"github.com/allotroper/floqex/api/app/services/skills"
 	modelbase "github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"github.com/allotroper/floqex/api/library/deepcore/prompt"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
@@ -18,10 +19,12 @@ import (
 type Node struct {
 	base.Node
 
-	ProviderConfig ProviderConfig                 `json:"provider_config"`
-	ModelParams    ModelParams                    `json:"model_params"`
-	SystemPrompt   string                         `json:"system_prompt"`
-	UserPrompt     string                         `json:"user_prompt"`
+	ProviderConfig ProviderConfig   `json:"provider_config"`
+	ModelParams    ModelParams      `json:"model_params"`
+	SystemPrompt   string           `json:"system_prompt"`
+	UserPrompt     string           `json:"user_prompt"`
+	SkillBindings  []skills.Binding `json:"skill_bindings,omitempty"`
+	pinnedSkills   []skills.Binding
 	PromptTemplate []prompt.ChatCompletionMessage `json:"prompt_template"`
 	Vision         struct {
 		Enable  bool `json:"enable"`
@@ -128,7 +131,10 @@ func (node *Node) generate(ctx context.Context, events chan<- base.Event) (strin
 	if err != nil {
 		return "", nodeutils.ModelError(err, "provider_config", node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID)
 	}
-	req.SystemPrompt = node.SystemPrompt
+	req.SystemPrompt, err = node.systemPrompt(ctx)
+	if err != nil {
+		return "", err
+	}
 	req.UserPrompt = userPrompt
 	req.Prompt = legacyPrompt
 

@@ -1,12 +1,14 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, NavLink, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom'
-import { ArrowRight, FolderOpen, KeyRound, LogOut, Settings2, ShieldCheck, UsersRound } from 'lucide-react'
+import { ArrowRight, FolderOpen, KeyRound, LogOut, Plug, Settings2, ShieldCheck, Sparkles, UsersRound } from 'lucide-react'
 import { errorText, expiredEvent, request, sessionKey, type Account, type LoginResult } from './api'
 import { Brand, LoadState, Message, Password, useNotice } from './ui'
 import SettingsPage, { SettingsLayout } from './Settings'
 import UsersPage from './Users'
 import FilesPage from './Files'
+import SystemSkills from './SystemSkills'
+import SystemMcp from './SystemMcp'
 import FileSettings from './FileSettings'
 import './style.css'
 
@@ -133,6 +135,8 @@ function AdminLayout() {
           <h2 id="sidebar-public-title">前台系统</h2>
           <NavLink to="/users" title="用户管理"><UsersRound aria-hidden="true" /><span>用户管理</span></NavLink>
           <NavLink to="/files" title="文件管理"><FolderOpen aria-hidden="true" /><span>文件管理</span></NavLink>
+          <NavLink to="/skills" title="系统技能"><Sparkles aria-hidden="true" /><span>系统技能</span></NavLink>
+          <NavLink to="/mcp" title="系统 MCP 工具"><Plug aria-hidden="true" /><span>系统 MCP 工具</span></NavLink>
         </section>
         <section className="sidebar-group" aria-labelledby="sidebar-admin-title">
           <h2 id="sidebar-admin-title">管理后台</h2>
@@ -238,6 +242,8 @@ function App() {
           </Route>
           <Route path="/users" element={<UsersPage />} />
           <Route path="/files" element={<FilesPage />} />
+          <Route path="/skills" element={<SystemSkills />} />
+          <Route path="/mcp" element={<SystemMcp />} />
           <Route path="/change-password" element={<Navigate replace to="/settings/account" />} />
         </Route>
         <Route path="*" element={<Navigate replace to="/settings" />} />

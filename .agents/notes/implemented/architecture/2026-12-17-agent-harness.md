@@ -18,6 +18,8 @@ Status: implemented
 
 [公开的智能体入口](../../../../api/app/http/controllers/api/v1/agent/runs.go)只接受业务参数。模型仅能调用获准的工具。私有运维任务有独立的 [工具注册表](../../../../api/app/services/harness/tools.go)。脚本经双向认证发给[独立执行服务](../../../../api/cmd/harness-sandbox/main.go)，运行节点缺失时拒绝执行。
 
+[技能版本](../../../../api/app/services/skills/runtime.go)与角色授权分开解析。[系统技能](../../../../api/app/services/skills/library.go)和[系统 MCP 服务](../../../../api/app/services/mcp/catalog.go)保留空间编号 0。平台管理员经独立认证管理，前台必须通过真实工作空间的成员检查才能读取已开放的内容。成员个人凭据以实际空间和用户为界，后台发现凭据单独保存。旧内置版本的正文随迁移保存以兼容既有绑定，新发布的内容按空间和归属写入私有 MinIO，运行只固定版本。个人选择单独保存在运行快照中，主角色每次加载都要重查授权。持续授权替换时更换标识，防止旧任务或脚本许可继承新授权。模型只能在结算事务内创建个人草稿。脚本按不可变版本、入口和授权范围审批，经现有沙箱接口执行，不能改变 MCP 权限。
+
 模型接口明确返回的可展示思考片段或摘要通过独立的 `thinking_delta` 传输。只有声明 `include_thinking` 的流式客户端会收到新帧，避免旧 Worker 将其误判为空正文。该标记只控制传输，角色的思考模式控制对供应商的请求。Worker 以同一租约更新 `public_thinking` 和正文，SSE 通过 `step.thinking` 与 `step.delta` 分开追加。每轮最多展示 128 KiB 的思考内容，达到上限后继续生成正文。仅允许发起人在协作记录中查看，不将该字段放入操作回执、聊天消息或后续模型上下文。已完成的旧步骤不回填。
 
 [公共工具服务](../../../../api/app/services/toolruntime/runtime.go)在运行受理时固定角色的工具版本，在模型一轮返回后校验整批调用。每次调用按运行、任务实例、轮次和位置唯一登记，参数留在私有检查点。调用前用实际调用身份读取服务目录，匹配已审核定义后，在短事务中复查执行租约、应用、审批人、凭据和工具版本，提交发送标识，再在事务外发送参数。连接变更与发送登记通过同一连接行锁串行化。仅有领取记录的步骤可以恢复，已登记发送的写入没有确认回执时进入待核对。
@@ -35,6 +37,8 @@ Status: implemented
 只读步骤可能重复调用模型并产生费用。写入响应缺失时仅按原操作标识核实，无法确认则进入待核对。新增有外部副作用的工具需要实现权限校验和可验证回执，不能直接套用目前仅适用于只读步骤的暂停和恢复逻辑。更改持久化状态格式时必须兼容旧任务或先排空在途任务。
 
 ## Verification
+
+[技能运行测试](../../../../api/tests/app/services/harness/skills_test.go)覆盖按需读取、草稿隔离、个人范围、脚本审批和撤销。[技能目录测试](../../../../api/tests/app/services/skills/)检查导入、版本完整性、依赖和引用权限。`TestSystemSkillCatalog` 验证系统技能的草稿隔离、版本固定与下架。[系统 MCP 测试](../../../../api/tests/app/services/mcp/system_test.go)验证跨空间投放、成员身份隔离和停用拦截。[工作流测试](../../../../api/tests/library/deepcore/workflow/skills_test.go)验证发布快照与后续调试版本分离。
 
 [MCP 集成测试](../../../../api/tests/app/services/harness/mcp_test.go)用商品服务替身验证文案团队角色隔离、同轮委派和工具乱序汇合、撤权、审批和断点恢复。独立 PostgreSQL 的 `TestHarnessPostgres/MCP` 以两个连接争抢同一次决定。[传输测试](../../../../api/tests/library/deepcore/mcpclient/)使用本地 TLS 服务，覆盖目录分页、目标校验、协议响应与凭据隔离。
 

@@ -20,7 +20,7 @@
 | [部署与账号管理](guides/deployment.md) | Compose、初始化、账号与邮件、升级和回退 |
 | [模型供应与工作流](guides/workflows.md) | 协议配置、模板试用、运行跟随和故障定位 |
 | [知识库导入与文档服务](guides/datasets.md) | 上传策略、去重、预览、索引和 Docling 部署 |
-| [Harness 角色配置与 MCP 工具](guides/harness.md) | 角色参数、任务控制、远程服务接入、凭据与审批 |
+| [Harness 角色、技能与 MCP 工具](guides/harness.md) | 技能导入、版本、个人授权、角色参数、任务控制与审批 |
 | [Harness 运行环境与代码沙箱](guides/harness-operations.md) | 迁移顺序、Worker、后台任务验证和独立沙箱 |
 
 ## 本地执行

@@ -137,7 +137,7 @@ func (con *AppController) Release(c *gin.Context) {
 	case core_app.AppModeHarness:
 		con.publishHarness(c)
 	case core_app.AppModeWorkflow:
-		release, err := workflowSvc.PublishAppWorkflow(appModel)
+		release, err := workflowSvc.PublishAppWorkflow(appModel, auth.CurrentUID(c))
 		if err != nil {
 			response.Error(c, err)
 			return

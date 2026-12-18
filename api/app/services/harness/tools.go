@@ -127,6 +127,8 @@ func refused(err error) bool {
 // Never persist or log provider responses, user input, file names or SQL errors.
 func errorCode(err error) string {
 	switch {
+	case errors.Is(err, errSkill):
+		return "skill_unavailable"
 	case errors.Is(err, mcp.ErrCredentialRequired):
 		return "mcp_credentials_required"
 	case errors.Is(err, mcp.ErrUnavailable), errors.Is(err, mcp.ErrDenied), errors.Is(err, mcp.ErrDisabled):

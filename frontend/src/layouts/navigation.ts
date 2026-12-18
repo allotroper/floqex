@@ -1,4 +1,4 @@
-import { BookOpen, Bot, Boxes, Compass, House, Monitor, Moon, Plug, Settings, Sun, Users, type LucideIcon } from 'lucide-react'
+import { BookOpen, Bot, Boxes, Compass, House, Monitor, Moon, Plug, Settings, Sparkles, Sun, Users, type LucideIcon } from 'lucide-react'
 
 export const themes = [
   { value: 'system', label: '跟随系统', Icon: Monitor },
@@ -12,6 +12,7 @@ export const pages = [
   { to: '/apps', title: '智能体', icon: Bot, group: '开发' },
   { to: '/datasets', title: '知识库', icon: BookOpen },
   { to: '/mcp', title: 'MCP 工具', icon: Plug },
+  { to: '/skills', title: '技能', icon: Sparkles },
   { to: '/providers', title: '模型供应', icon: Boxes },
   { to: '/workspace', title: '工作空间', icon: Users, group: '团队' },
   { to: '/settings', title: '个人设置', icon: Settings },

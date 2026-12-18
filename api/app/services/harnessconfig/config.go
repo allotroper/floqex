@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/services/mcp"
+	"github.com/allotroper/floqex/api/app/services/skills"
 	"github.com/allotroper/floqex/api/app/services/toolruntime"
 	"github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"gorm.io/gorm"
@@ -37,20 +39,22 @@ type Config struct {
 }
 
 type Role struct {
-	ID             string        `json:"id"`
-	Name           string        `json:"name"`
-	Prompt         string        `json:"prompt"`
-	ProviderID     string        `json:"provider_id"`
-	ModelID        string        `json:"model_id"`
-	ModelParams    ModelParams   `json:"model_params,omitzero"`
-	TimeoutSeconds int64         `json:"timeout_seconds,omitempty"`
-	MCPBindings    []mcp.Binding `json:"mcp_bindings,omitempty"`
-	Tools          []string      `json:"tools"` // Legacy wire field. New drafts cannot grant tools.
-	Required       bool          `json:"required"`
-	AllowTemporary bool          `json:"allow_temporary,omitempty"`
-	AppID          string        `json:"app_id,omitempty"`
-	VersionID      string        `json:"version_id,omitempty"`
-	FollowLatest   bool          `json:"follow_latest,omitempty"`
+	ID               string           `json:"id"`
+	Name             string           `json:"name"`
+	Prompt           string           `json:"prompt"`
+	ProviderID       string           `json:"provider_id"`
+	ModelID          string           `json:"model_id"`
+	ModelParams      ModelParams      `json:"model_params,omitzero"`
+	TimeoutSeconds   int64            `json:"timeout_seconds,omitempty"`
+	SkillBindings    []skills.Binding `json:"skill_bindings,omitempty"`
+	AllowSkillDrafts bool             `json:"allow_skill_drafts,omitempty"`
+	MCPBindings      []mcp.Binding    `json:"mcp_bindings,omitempty"`
+	Tools            []string         `json:"tools"` // Legacy wire field. New drafts cannot grant tools.
+	Required         bool             `json:"required"`
+	AllowTemporary   bool             `json:"allow_temporary,omitempty"`
+	AppID            string           `json:"app_id,omitempty"`
+	VersionID        string           `json:"version_id,omitempty"`
+	FollowLatest     bool             `json:"follow_latest,omitempty"`
 }
 
 // Keep omitted fields out of drafts and snapshots, including old roles whose
@@ -88,8 +92,23 @@ func (p ModelParams) ChatParams() (base.ChatParams, error) {
 	return out, nil
 }
 
+// CheckSkillTools enforces requirements against the caller's own role. Only
+// explicit role bindings can make a reviewed MCP tool available.
+func (r Role) CheckSkillTools(items []skills.Resolved) error {
+	for _, item := range items {
+		for _, id := range item.RequiredToolIDs {
+			if !slices.ContainsFunc(r.MCPBindings, func(b mcp.Binding) bool { return b.ToolID == id }) {
+				return ErrSkillDependency
+			}
+		}
+	}
+	return nil
+}
+
+var ErrSkillDependency = invalid("技能所需的 MCP 工具未绑定到当前角色，请检查角色授权或移除该技能")
+
 func (r Role) hasLocalSettings() bool {
-	return len(r.MCPBindings) > 0 || r.AllowTemporary || r.Prompt != "" || r.ProviderID != "" || r.ModelID != "" || r.ModelParams != (ModelParams{}) || len(r.Tools) > 0
+	return r.AllowSkillDrafts || len(r.SkillBindings) > 0 || len(r.MCPBindings) > 0 || r.AllowTemporary || r.Prompt != "" || r.ProviderID != "" || r.ModelID != "" || r.ModelParams != (ModelParams{}) || len(r.Tools) > 0
 }
 
 // RoundTimeout applies only while this role calls its model. Older snapshots
@@ -196,6 +215,17 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 		}
 		if r.VersionID != "" || r.FollowLatest {
 			return invalid("本地角色不能指定应用版本")
+		}
+		if len(r.SkillBindings) > 0 {
+			items, err := skills.Inspect(db, scope.WorkspaceID, scope.UserID, r.SkillBindings, false)
+			if err != nil {
+				return invalid("技能未发布、已停用或版本不可用，请检查角色绑定")
+			}
+			if runnable {
+				if err := r.CheckSkillTools(items); err != nil {
+					return err
+				}
+			}
 		}
 		if _, err := toolruntime.Catalog(db, scope.WorkspaceID, scope.UserID, r.MCPBindings); err != nil {
 			if errors.Is(err, mcp.ErrDenied) || errors.Is(err, mcp.ErrInvalid) {

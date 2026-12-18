@@ -1,0 +1,19 @@
+.plaza-skills { display: flex; position: relative; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 13px; }
+.plaza-skills :is(a, .ps-grants button, .ps-choice > button) { color: var(--color-accent); }
+.plaza-skills .ps-trigger, .ps-chips button { display: inline-flex; align-items: center; flex: none; gap: 5px; border: 1px solid var(--color-border); border-radius: 20px; padding: 6px 10px; color: var(--color-text-secondary); background: var(--color-surface); }
+.plaza-skills .ps-trigger:hover, .plaza-skills .ps-trigger[aria-expanded=true], .ps-chips button { background: var(--color-accent-glow); color: var(--color-accent); }
+.ps-chips { display: flex; overflow-x: auto; gap: 6px; }
+.ps-chips span { max-width: 10em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ps-panel { position: absolute; z-index: 15; left: 0; bottom: calc(100% + 8px); width: min(100%, 460px); max-height: min(60dvh, 480px); display: flex; flex-direction: column; gap: 12px; background: var(--color-surface); border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); box-shadow: var(--shadow-md); padding: 16px; }
+.ps-panel :is(header,footer), .ps-grants > div { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
+.ps-panel input[type=search] { min-height: 34px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--color-border); color: inherit; background: var(--color-bg); }
+.ps-list { min-height: 0; overflow-y: auto; overflow-wrap: anywhere; }
+.ps-choice { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--color-border); }
+.ps-choice > :first-child { min-width: min(100%, 160px); flex: 1; }
+.ps-choice > :nth-child(2) { width: 140px; }
+.ps-choice .fx-checkbox { font-size: 14px; }
+.ps-panel p, .ps-panel footer span { margin: 4px 0 0; font-size: 12px; color: var(--color-text-muted); }
+.ps-panel footer button, .ps-grants button { flex-shrink: 0; }
+.ps-grants { display: grid; gap: 8px; padding: 12px 0; }
+.ps-fallback { font-size: 12px; color: var(--color-text-muted); }
+.ps-fallback button { margin-left: 6px; color: var(--color-accent); }

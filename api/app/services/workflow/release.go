@@ -15,7 +15,7 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-func PublishAppWorkflow(app core_app.CoreApp) (core_app_release.CoreAppRelease, error) {
+func PublishAppWorkflow(app core_app.CoreApp, userID string) (core_app_release.CoreAppRelease, error) {
 	if app.ID == "" {
 		return core_app_release.CoreAppRelease{}, exceptions.ErrAppNotFound
 	}
@@ -47,6 +47,9 @@ func PublishAppWorkflow(app core_app.CoreApp) (core_app_release.CoreAppRelease, 
 	err = database.DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		var current core_app.CoreApp
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id=? AND workspace_id=? AND mode=?", app.ID, app.WorkspaceId, core_app.AppModeWorkflow).Take(&current).Error; err != nil {
+			return err
+		}
+		if err := appWorkflow.GraphData.PrepareSkills(tx, app.WorkspaceId, userID); err != nil {
 			return err
 		}
 		version := core_app_release.Version{WorkspaceID: app.WorkspaceId, AppID: app.ID, Mode: core_app.AppModeWorkflow, Snapshot: string(overrideConfigs)}

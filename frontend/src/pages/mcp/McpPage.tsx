@@ -116,7 +116,7 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
       <h1>MCP 工具</h1>
       {canManage && <button type="button" className="btn btn-primary" disabled={busy}
         onClick={() => open({ kind: 'connection' })}><Plus size={16} />添加服务</button>}
-      <p>接入远程服务，设置智能体可调用的工具和审批方式。</p>
+      <p>查看智能体可调用的工具和审批方式，管理你的个人凭据。</p>
     </header>
     <nav className="mcp-nav" aria-label="MCP 工具">
       <NavLink to="/mcp" end><Server size={16} />服务与工具</NavLink>
@@ -129,7 +129,8 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
       {!catalog && !error && <p role="status">加载服务中…</p>}
       {catalog && !catalog.connections.length && <div className="resource-empty">
         <span className="resource-icon"><Unplug size={28} /></span><h2>还没有 MCP 服务</h2>
-        <p>{canManage ? '添加服务后，测试连接并同步可用工具。' : '工作空间管理员接入服务后，可在这里查看工具。'}</p>
+        <p>{canManage ? '添加服务后，测试连接并同步可用工具。' : '平台或工作空间管理员启用工具后，可在这里查看。'}</p>
+        <button type="button" className="btn btn-secondary" onClick={reload} disabled={busy}><RefreshCw size={15} />刷新服务列表</button>
       </div>}
       {!!catalog?.connections.length && <>
         <div className="mcp-bar">
@@ -142,6 +143,8 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
         {!services.length && <p role="status">没有匹配的服务或工具</p>}
       </>}
       {services.map(({ row, tools }) => {
+        const builtin = row.scope === 'builtin'
+        const editable = canManage && !builtin
         const personal = row.auth_mode === 'personal'
         const ready = row.enabled && (!personal || row.credential_configured)
         return <article key={row.id} className="mcp-card">
@@ -149,25 +152,25 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
             <span className="resource-icon"><Plug size={21} aria-hidden /></span>
             <div className="mcp-heading">
               <h2>{row.name}<span className="mcp-state" data-active={row.enabled}>{row.enabled ? '已启用' : '已停用'}</span></h2>
-              <p>{row.endpoint}</p>
+              <p>{builtin ? '系统提供 · 由平台管理员维护' : row.endpoint}</p>
             </div>
-            {canManage && <button className="btn btn-secondary" disabled={busy} type="button"
+            {editable && <button className="btn btn-secondary" disabled={busy} type="button"
               onClick={() => open({ kind: 'connection', service: row })}><Pencil size={14} />编辑</button>}
           </header>
           <div className="mcp-bar mcp-access">
             <span><KeyRound size={15} />{personal ? '个人凭据' : '服务账号'}
-              {(personal || canManage) && (row.credential_configured ? ' · 已设置' : personal ? ' · 未设置' : ' · 无令牌')}
+              {(personal || editable) && (row.credential_configured ? ' · 已设置' : personal ? ' · 未设置' : ' · 无令牌')}
             </span>
             <div className="mcp-buttons">
               {personal && <button type="button" disabled={busy} className="btn btn-secondary"
                 onClick={() => open({ kind: 'credential', service: row })}>我的凭据</button>}
-              {(canManage || personal) && <button type="button" disabled={busy || !ready} className="btn btn-secondary"
+              {!builtin && (canManage || personal) && <button type="button" disabled={busy || !ready} className="btn btn-secondary"
                 onClick={() => void perform(() => client.test(row), row)}>测试连接</button>}
-              {canManage && <button type="button" disabled={busy || !ready} className="btn btn-secondary"
+              {editable && <button type="button" disabled={busy || !ready} className="btn btn-secondary"
                 onClick={() => void perform(() => client.preview(row), row)}><RefreshCw size={13} />同步工具</button>}
             </div>
           </div>
-          {!tools.length ? <p className="mcp-empty">{canManage ? '暂无工具。启用服务并同步后，可逐项配置策略。' : '暂时没有可用工具。'}</p> :
+          {!tools.length ? <p className="mcp-empty">{editable ? '暂无工具。启用服务并同步后，可逐项配置策略。' : '暂时没有可用工具。'}</p> :
             <div className="mcp-tools">{tools.map(tool => <div key={tool.id} className="mcp-tool">
               <Wrench size={16} aria-hidden />
               <details>
@@ -180,7 +183,7 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
               <span className="mcp-state" data-active={tool.enabled && tool.policy !== 'deny'}>
                 {tool.enabled ? policyLabels[tool.policy] : '未启用'}
               </span>
-              {canManage && <button type="button" className="btn btn-secondary" disabled={busy}
+              {editable && <button type="button" className="btn btn-secondary" disabled={busy}
                 onClick={() => open({ kind: 'policy', service: row, tool })}><Settings2 size={14} />设置策略</button>}
             </div>)}</div>}
         </article>

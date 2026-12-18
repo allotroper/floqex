@@ -63,7 +63,7 @@ func PreviewSync(ctx context.Context, db *gorm.DB, workspaceID, userID, id strin
 	if err != nil {
 		return Preview{}, err
 	}
-	if manager, err := access(db, workspaceID, userID); err != nil {
+	if manager, err := catalogAccess(db, workspaceID, userID); err != nil {
 		return Preview{}, err
 	} else if !manager {
 		return Preview{}, ErrDenied
@@ -72,7 +72,7 @@ func PreviewSync(ctx context.Context, db *gorm.DB, workspaceID, userID, id strin
 	if err != nil {
 		return Preview{}, err
 	}
-	if _, err := get(db, workspaceID, id, revision); err != nil {
+	if _, err := get(db, workspaceID, id, revision, false); err != nil {
 		return Preview{}, err
 	}
 	p := Preview{Added: []string{}, Changed: []string{}, Removed: []string{}, PreviewID: previewID(userID, fingerprint, revision, tools)}

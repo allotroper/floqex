@@ -59,13 +59,16 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 		err = a.deliver(r.ID, t.Parent, t.Slot, "该子任务执行失败，没有可用结果。请在最终回答中明确标注缺失项。", true)
 		eventKind = "task.failed"
 		r.ErrorCode = ""
-	} else if l.step.Kind == mcpStep {
+	} else if l.step.Kind == mcpStep || skillStep(l.step.Kind) {
 		var result string
 		if json.Unmarshal(output, &result) != nil {
 			return fail("invalid_checkpoint")
 		}
 		err = a.deliver(r.ID, in.Task, in.Slot, result, false)
 		eventKind = "mcp.completed"
+		if skillStep(l.step.Kind) {
+			eventKind = "skill.completed"
+		}
 	} else {
 		var turn llm.Turn
 		if json.Unmarshal(output, &turn) != nil {
@@ -95,7 +98,7 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 	}
 	if err != nil {
 		switch {
-		case errors.Is(err, mcp.ErrCredentialRequired), errors.Is(err, mcp.ErrDenied), errors.Is(err, mcp.ErrDisabled), errors.Is(err, mcp.ErrInvalid):
+		case errors.Is(err, errSkill), errors.Is(err, ErrDenied), errors.Is(err, mcp.ErrCredentialRequired), errors.Is(err, mcp.ErrDenied), errors.Is(err, mcp.ErrDisabled), errors.Is(err, mcp.ErrInvalid):
 			return fail(errorCode(err))
 		case errors.Is(err, errBudget), errors.Is(err, errAction), errors.Is(err, ErrCheckpoint):
 			return fail(errorCode(err))
@@ -136,6 +139,11 @@ func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn
 		var d delegation
 		childID := snowflake.GetStringID()
 		switch c.Name {
+		case loadSkill, readSkill, runScript, createDraft:
+			if err := a.planSkill(tx, r, id, childID, i, c); err != nil {
+				return err
+			}
+			continue
 		case "create_assistant":
 			var temp temporary
 			role, ok := a.role(parent.RoleID)

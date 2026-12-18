@@ -1,10 +1,11 @@
 import { useId, type ReactNode } from 'react'
-import { ChevronRight, Cpu, FileText, GitFork, Plug, Plus, Settings2, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { ChevronRight, Cpu, FileText, GitFork, Plug, Plus, Settings2, SlidersHorizontal, Sparkles, type LucideIcon } from 'lucide-react'
 import type { Role, RoleModelParams } from '@/api/harness'
 import type { Provider } from '@/api/workspace'
 import Checkbox from '@/components/Checkbox'
 import WorkspaceGroupedModelSelect from '@/components/WorkspaceGroupedModelSelect'
 import McpBindings from './McpBindings'
+import SkillBindings from '../skills/SkillBindings'
 
 const parameters = [
   { key: 'temperature', label: '温度', range: '0 – 1' },
@@ -13,7 +14,7 @@ const parameters = [
 ] as const
 type Parameter = typeof parameters[number]['key']
 export type RoleField = Parameter | 'timeout_seconds'
-type Group = 'model' | 'params' | 'prompt' | 'tools' | 'team' | 'agent'
+type Group = 'model' | 'params' | 'prompt' | 'tools' | 'skills' | 'team' | 'agent'
 
 // Expansion and unfinished input belong to the editor, never the published role.
 export interface RolePanel {
@@ -37,6 +38,11 @@ export function invalidField(panel?: RolePanel) {
 export function sameSettings(role: Role, saved?: Role) {
   if (!saved || (role.timeout_seconds ?? 0) !== (saved.timeout_seconds ?? 0)) return false
   if (role.model_params?.enable_thinking !== saved.model_params?.enable_thinking) return false
+  if (!!role.allow_skill_drafts !== !!saved.allow_skill_drafts) return false
+  const skills = role.skill_bindings ?? []
+  if (skills.length !== (saved.skill_bindings?.length ?? 0) || skills.some(binding =>
+    !saved.skill_bindings?.some(item => item.skill_id === binding.skill_id && item.mode === binding.mode &&
+      !!item.follow_latest === !!binding.follow_latest && (item.version_id ?? '') === (binding.version_id ?? '')))) return false
   const bindings = role.mcp_bindings ?? []
   if (bindings.length !== (saved.mcp_bindings?.length ?? 0) || bindings.some(binding =>
     !saved.mcp_bindings?.some(item => item.connection_id === binding.connection_id && item.tool_id === binding.tool_id &&
@@ -83,7 +89,7 @@ export default function RoleSettings({ role, panel, changePanel, update, workspa
   const timeoutValid = valid('timeout_seconds', timeout)
   const model = providers.find(p => p.id === role.provider_id)?.models?.find(m => m.id === role.model_id)
   const group = (key: Group) => {
-    const open = expanded[key] ?? (key !== 'agent' && key !== 'params' && key !== 'tools')
+    const open = expanded[key] ?? !['agent', 'params', 'tools', 'skills'].includes(key)
     return { open, toggle: () => changePanel({ ...panel, expanded: { ...expanded, [key]: !open } }) }
   }
   const paramGroup = group('params')
@@ -149,6 +155,14 @@ export default function RoleSettings({ role, panel, changePanel, update, workspa
       <Section title="MCP 工具" icon={Plug} {...group('tools')} summary={role.mcp_bindings?.length ? role.mcp_bindings.length + ' 个' : undefined}>
         <McpBindings workspace={workspace} value={role.mcp_bindings ?? []}
           onChange={mcp_bindings => update({ mcp_bindings })} />
+      </Section>
+      <Section title="技能" icon={Sparkles} {...group('skills')} summary={role.skill_bindings?.length ? role.skill_bindings.length + ' 个' : undefined}>
+        <SkillBindings workspaceId={workspace} bindings={role.skill_bindings ?? []}
+          toolIds={role.mcp_bindings?.map(binding => binding.tool_id)}
+          onChange={skill_bindings => update({ skill_bindings })} />
+        <Checkbox label="允许创建个人技能草稿" checked={!!role.allow_skill_drafts}
+          onChange={allow_skill_drafts => update({ allow_skill_drafts })} />
+        <small className="skill-draft-hint">草稿仅任务发起人可见，确认启用后才能使用。</small>
       </Section>
     </>}
     <Section title="协作设置" icon={GitFork} {...group('team')}>

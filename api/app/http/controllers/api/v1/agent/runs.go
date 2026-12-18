@@ -36,6 +36,10 @@ func failure(c *gin.Context, err error) {
 		response.Abort404(c, "智能体或任务不存在，或你没有访问权限")
 	case errors.Is(err, harness.ErrConflict), errors.Is(err, cfg.ErrConflict):
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"status": 1, "message": "任务、草稿或会话状态已变化，请刷新后重试"})
+	case errors.Is(err, harness.ErrPersonalSkill):
+		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"status": 1, "message": harness.ErrPersonalSkill.Error()})
+	case errors.Is(err, cfg.ErrSkillDependency):
+		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"status": 1, "message": cfg.ErrSkillDependency.Error()})
 	case errors.Is(err, cfg.ErrModelUnavailable):
 		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"status": 1, "message": "请选择当前工作空间内可用的语言模型"})
 	case errors.Is(err, harness.ErrInvalid), errors.Is(err, cfg.ErrInvalid):

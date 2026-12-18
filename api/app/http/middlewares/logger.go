@@ -33,7 +33,7 @@ func Logger() gin.HandlerFunc {
 			path == "/v1/user" || strings.HasPrefix(path, "/v1/user/") ||
 			strings.HasPrefix(path, "/v1/plaza/") ||
 			strings.HasPrefix(path, "/v1/workspace/") && (strings.Contains(path, "/providers") || strings.Contains(path, "/workflows/") ||
-				strings.Contains(path, "/mcp") || strings.Contains(path, "/approvals") || strings.Contains(path, "/skills") ||
+				strings.Contains(path, "/mcp") || strings.Contains(path, "/approvals") || strings.Contains(path, "/skills") || strings.Contains(path, "/skill-grants") ||
 				strings.Contains(path, "/harness/") || strings.Contains(path, "/runs/") || strings.HasSuffix(path, "/release"))
 		if prefix, _, ok := strings.Cut(path, "/harness/submissions/"); ok {
 			path = prefix + "/harness/submissions/:request_id"

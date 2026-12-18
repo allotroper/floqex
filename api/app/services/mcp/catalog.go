@@ -4,21 +4,42 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	model "github.com/allotroper/floqex/api/app/models/mcp"
 	"github.com/allotroper/floqex/api/library/deepcore/mcpclient"
+	"github.com/allotroper/floqex/api/library/deepcore/toolargs"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
+type adminKey struct{}
+
+// WithSystemAdmin is used only by the authenticated administration routes.
+// Supplying workspace 0 alone never grants access, even for a workspace owner.
+func WithSystemAdmin(ctx context.Context, adminID string) context.Context {
+	return context.WithValue(ctx, adminKey{}, adminID)
+}
+
+func catalogAccess(db *gorm.DB, workspaceID, userID string) (bool, error) {
+	if workspaceID != SystemWorkspaceID {
+		return access(db, workspaceID, userID)
+	}
+	if !validID(userID) || db.Statement.Context.Value(adminKey{}) != userID {
+		return false, ErrDenied
+	}
+	return true, nil
+}
+
 // Current versions only. Both sides of the version relation must match.
 func current(db *gorm.DB, ids []string) *gorm.DB {
 	return db.Table("mcp_tools AS t").
 		Select("t.id, t.connection_id, t.name, t.version_id, v.description, v.input_schema, v.enabled, v.policy, v.effect").
+		Joins("JOIN mcp_connections AS c ON c.id=t.connection_id AND c.generation=t.generation").
 		Joins("JOIN mcp_tool_versions AS v ON t.version_id=v.id AND t.id=v.tool_id").
 		Where("t.connection_id IN ? AND t.present=?", ids, true)
 }
@@ -29,7 +50,7 @@ type toolRow struct {
 	Enabled                                                                     bool
 }
 
-func views(db *gorm.DB, userID string, manager bool, rows []model.Connection) ([]Connection, error) {
+func views(db *gorm.DB, workspaceID, userID string, manager bool, rows []model.Connection) ([]Connection, error) {
 	items := make([]Connection, 0, len(rows))
 	if len(rows) == 0 {
 		return items, nil
@@ -39,11 +60,19 @@ func views(db *gorm.DB, userID string, manager bool, rows []model.Connection) ([
 	for _, c := range rows {
 		ids = append(ids, c.ID)
 		index[c.ID] = len(items)
-		items = append(items, Connection{ID: c.ID, Name: c.Name, Endpoint: c.Endpoint, AuthMode: c.AuthMode,
-			Enabled: c.Enabled, Revision: c.Revision, CredentialConfigured: manager && c.AuthMode == "service" && c.ServiceToken != "", Tools: []Tool{}})
+		v := Connection{ID: c.ID, Scope: "workspace", Name: c.Name, AuthMode: c.AuthMode,
+			Enabled: c.Enabled, Revision: c.Revision, Tools: []Tool{}}
+		if c.WorkspaceID == SystemWorkspaceID {
+			v.Scope = "builtin"
+		}
+		if c.WorkspaceID == workspaceID {
+			v.Endpoint = c.Endpoint
+			v.CredentialConfigured = manager && c.AuthMode == "service" && c.ServiceToken != ""
+		}
+		items = append(items, v)
 	}
 	var owned []string
-	if err := db.Model(&model.Credential{}).Where("workspace_id=? AND connection_id IN ? AND user_id=?", rows[0].WorkspaceID, ids, userID).
+	if err := db.Model(&model.Credential{}).Where("workspace_id=? AND connection_id IN ? AND user_id=?", workspaceID, ids, userID).
 		Pluck("connection_id", &owned).Error; err != nil {
 		return nil, err
 	}
@@ -58,30 +87,48 @@ func views(db *gorm.DB, userID string, manager bool, rows []model.Connection) ([
 	}
 	for _, t := range tools {
 		c := &items[index[t.ConnectionID]]
+		if workspaceID != SystemWorkspaceID && c.Scope == "builtin" &&
+			(!t.Enabled || t.Policy == "deny" || !validPolicy(t.Policy, t.Effect) || toolargs.Check(json.RawMessage(t.InputSchema)) != nil) {
+			continue
+		}
 		c.Tools = append(c.Tools, Tool{ID: t.ID, Name: t.Name, VersionID: t.VersionID, Description: t.Description, InputSchema: json.RawMessage(t.InputSchema), Policy: t.Policy, Effect: t.Effect, Enabled: t.Enabled})
+	}
+	if workspaceID != SystemWorkspaceID {
+		items = slices.DeleteFunc(items, func(c Connection) bool {
+			return c.Scope == "builtin" && (!c.Enabled || len(c.Tools) == 0)
+		})
 	}
 	return items, nil
 }
 
+// Workspace callers can see enabled system connections only when listing or
+// changing their own credential. All management and discovery is owner-only.
+func connections(db *gorm.DB, workspaceID string, shared bool) *gorm.DB {
+	if shared && workspaceID != SystemWorkspaceID {
+		return db.Where("(workspace_id=? OR (workspace_id=? AND enabled=?))", workspaceID, SystemWorkspaceID, true)
+	}
+	return db.Where("workspace_id=?", workspaceID)
+}
+
 func List(db *gorm.DB, workspaceID, userID string) (Catalog, error) {
-	manager, err := access(db, workspaceID, userID)
+	manager, err := catalogAccess(db, workspaceID, userID)
 	if err != nil {
 		return Catalog{}, err
 	}
 	var rows []model.Connection
-	if err = db.Where("workspace_id=?", workspaceID).Order("id").Find(&rows).Error; err != nil {
+	if err = connections(db, workspaceID, true).Order("id").Find(&rows).Error; err != nil {
 		return Catalog{}, err
 	}
-	items, err := views(db, userID, manager, rows)
+	items, err := views(db, workspaceID, userID, manager, rows)
 	return Catalog{CanManage: manager, Connections: items}, err
 }
 
-func get(db *gorm.DB, workspaceID, id string, revision int64) (model.Connection, error) {
+func get(db *gorm.DB, workspaceID, id string, revision int64, shared bool) (model.Connection, error) {
 	var c model.Connection
 	if !validID(id) || revision < 1 {
 		return c, ErrInvalid
 	}
-	err := db.Where("workspace_id=? AND id=?", workspaceID, id).Take(&c).Error
+	err := connections(db, workspaceID, shared).Where("id=?", id).Take(&c).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return c, ErrDenied
 	}
@@ -107,7 +154,7 @@ func changed(r *gorm.DB) error {
 func edit(db *gorm.DB, workspaceID, userID, id string, revision int64, personalOnly bool, apply func(*gorm.DB, *model.Connection) error) (Connection, error) {
 	var out Connection
 	err := db.Transaction(func(tx *gorm.DB) error {
-		manager, err := access(tx, workspaceID, userID)
+		manager, err := catalogAccess(tx, workspaceID, userID)
 		if err != nil {
 			return err
 		}
@@ -121,7 +168,7 @@ func edit(db *gorm.DB, workspaceID, userID, id string, revision int64, personalO
 			}
 			c = model.Connection{ID: snowflake.GetStringID(), WorkspaceID: workspaceID}
 		} else {
-			c, err = get(tx.Clauses(clause.Locking{Strength: "UPDATE"}), workspaceID, id, revision)
+			c, err = get(tx.Clauses(clause.Locking{Strength: "UPDATE"}), workspaceID, id, revision, personalOnly)
 			if err != nil {
 				return err
 			}
@@ -141,9 +188,13 @@ func edit(db *gorm.DB, workspaceID, userID, id string, revision int64, personalO
 				return err
 			}
 		}
-		v, err := views(tx, userID, manager, []model.Connection{c})
+		v, err := views(tx, workspaceID, userID, manager, []model.Connection{c})
 		if err != nil {
 			return err
+		}
+		if len(v) != 1 {
+			// Roll back credential edits for unpublished system connections.
+			return ErrDenied
 		}
 		out = v[0]
 		return nil
@@ -159,15 +210,22 @@ func Save(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, in C
 			in.Enabled == nil || (in.AuthMode != "service" && in.AuthMode != "personal") || (in.AuthMode == "personal" && in.Token != nil) {
 			return ErrInvalid
 		}
-		if err := cl.ValidateEndpoint(in.Endpoint); err != nil {
+		reset := id != "" && (c.Endpoint != in.Endpoint || c.AuthMode != in.AuthMode || in.Token != nil)
+		// Allow an unchanged destination to be taken offline even after it
+		// was removed from the server allowlist. Re-enabling always validates.
+		if err := cl.ValidateEndpoint(in.Endpoint); err != nil && (id == "" || reset || *in.Enabled) {
 			if errors.Is(err, mcpclient.ErrDisabled) {
 				return ErrDisabled
 			}
 			return ErrInvalid
 		}
-		reset := id != "" && (c.Endpoint != in.Endpoint || c.AuthMode != in.AuthMode || in.Token != nil)
 		if reset {
-			if err := tx.Where("workspace_id=? AND connection_id=?", workspaceID, id).Delete(&model.Credential{}).Error; err != nil {
+			// A system connection can have credentials in many workspaces.
+			credentials := tx.Where("connection_id=?", id)
+			if workspaceID != SystemWorkspaceID {
+				credentials = credentials.Where("workspace_id=?", workspaceID)
+			}
+			if err := credentials.Delete(&model.Credential{}).Error; err != nil {
 				return err
 			}
 			if err := tx.Model(&model.Tool{}).Where("connection_id=? AND present=?", id, true).Update("present", false).Error; err != nil {
@@ -197,10 +255,12 @@ func SaveCredential(ctx context.Context, db *gorm.DB, workspaceID, userID, id st
 		if c.AuthMode != "personal" {
 			return ErrDenied
 		}
+		principal := *c
+		principal.WorkspaceID = workspaceID
 		if token == "" {
-			return personal(tx, *c, userID).Delete(&model.Credential{}).Error
+			return personal(tx, principal, userID).Delete(&model.Credential{}).Error
 		}
-		sealed, err := seal(client(ctx), *c, userID, token)
+		sealed, err := seal(client(ctx), principal, userID, token)
 		if err != nil {
 			return err
 		}

@@ -5,6 +5,7 @@ import (
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
+	"github.com/allotroper/floqex/api/app/services/skills"
 	"github.com/allotroper/floqex/api/app/services/toolruntime"
 	"gorm.io/gorm"
 )
@@ -14,6 +15,7 @@ import (
 type applicationRef struct{ AppID, VersionID string }
 
 func (a *agentState) pin(tx *gorm.DB, scope model.Scope) error {
+	a.SkillNames = map[string]string{}
 	a.References = make(map[string]applicationRef)
 	floating := make(map[string]string)
 	var expand func(int, []string) error
@@ -71,10 +73,33 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope) error {
 		}
 	}
 	// Freeze tool references on this run copy only, including expanded roles.
+	versions := make(map[string]string)
 	for i := -1; i < len(a.Config.Roles); i++ {
 		role := &a.Config.RootRole
 		if i >= 0 {
 			role = &a.Config.Roles[i]
+		}
+		if len(role.SkillBindings) > 0 {
+			for j, b := range role.SkillBindings {
+				if version := versions[b.SkillID]; b.FollowLatest && version != "" {
+					role.SkillBindings[j].VersionID = version
+					role.SkillBindings[j].FollowLatest = false
+				}
+			}
+			items, err := skills.Inspect(tx, scope.WorkspaceID, scope.UserID, role.SkillBindings, false)
+			if err != nil {
+				return cfg.ErrInvalid
+			}
+			if err := role.CheckSkillTools(items); err != nil {
+				return err
+			}
+			for j, item := range items {
+				if role.SkillBindings[j].FollowLatest {
+					versions[item.Binding.SkillID] = item.Binding.VersionID
+				}
+				role.SkillBindings[j] = item.Binding
+				a.SkillNames[item.Binding.VersionID] = item.Name
+			}
 		}
 		catalog, err := toolruntime.Catalog(tx, scope.WorkspaceID, scope.UserID, role.MCPBindings)
 		if err != nil {

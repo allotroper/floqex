@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getApiErrorMessage } from '@/api/client'
-import { harnessApi, harnessFailure, type FailurePolicy, type HarnessRun, type RunAction } from '@/api/harness'
+import { harnessApi, harnessFailure, type SkillChoices, type FailurePolicy, type HarnessRun, type RunAction } from '@/api/harness'
 import { useAuth } from '@/contexts/AuthContext'
 import { checkRun, followRun, InvalidRun, isActive, isWaiting } from './runStream'
 
@@ -146,19 +146,19 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
     request.current.signature = ''
   }
 
-  async function submit(query: string, revision?: number, conversation?: string) {
+  async function submit(query: string, revision?: number, conversation?: string, skills?: SkillChoices, onConflict?: () => void) {
     if (!query.trim() || !key || locked.current || active || (mode === 'debug' && revision === undefined)) return
     locked.current = true
     setBusy(true)
     setError('')
-    const signature = JSON.stringify([query, revision, conversation, policy])
+    const signature = JSON.stringify([query, revision, conversation, policy, skills])
     if (request.current.signature !== signature) request.current = { signature, id: nonce() }
     const marker = pendingPrefix + request.current.id
     saveBookmark(key, marker)
     try {
       const { data } = mode === 'debug'
         ? await client.debug(query, request.current.id, revision!, policy)
-        : await client.submit(query, request.current.id, conversation || undefined, policy)
+        : await client.submit(query, request.current.id, conversation || undefined, policy, skills)
       const next = data.data
       if (next?.query !== query) throw new InvalidRun()
       accept(next, undefined, conversation)
@@ -169,6 +169,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
       return next
     } catch (e) {
       const status = harnessFailure(e)
+      if (status === 409) onConflict?.()
       const message = status || e instanceof InvalidRun
         ? getApiErrorMessage(e, '提交失败，请重试')
         : '未收到提交确认。可刷新查看任务，或使用相同内容重试。'

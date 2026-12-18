@@ -9,6 +9,7 @@ import (
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/meta"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/plaza"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/provider"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/skills"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/storage"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/workflow"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/workspace"
@@ -64,6 +65,8 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		workspaceWithIdRoutes.Use(middlewares.AuthJWT(), middlewares.CheckWorkspaces())
 
 		mcp.Register(workspaceWithIdRoutes)
+		skills.Register(workspaceWithIdRoutes)
+		workspaceWithIdRoutes.DELETE("/skills/:id/script-grants", agent.RevokeSkillScripts)
 		workspaceWithIdRoutes.GET("/approvals", agent.Approvals)
 		workspaceWithIdRoutes.POST("/approvals/:id/decisions", agent.Decide)
 
@@ -98,6 +101,8 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			appRoutes.DELETE("/:app_id", appController.Destroy)
 			appRoutes.GET("/:app_id/release", appController.ShowRelease)
 			appRoutes.POST("/:app_id/release", appController.Release)
+			appRoutes.GET("/:app_id/skill-grants", agent.ListSkillGrants)
+			appRoutes.DELETE("/:app_id/skill-grants", agent.RevokeSkillGrant)
 			appRoutes.GET("/:app_id/harness/draft", appController.GetHarnessDraft)
 			appRoutes.PUT("/:app_id/harness/draft", appController.SaveHarnessDraft)
 			appRoutes.POST("/:app_id/harness/debug-runs", agent.Submit(harness.OriginDebug))

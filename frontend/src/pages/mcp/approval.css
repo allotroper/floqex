@@ -26,3 +26,7 @@
 .hr-progress .hr-operation button { padding: 4px; color: var(--color-accent-light); }
 .hr-tool [role=alert], .mcp-pending [role=alert] { color: var(--color-error); font-size: 13px; margin-top: 6px; }
 .hr-transcript [data-state=waiting_approval] .hr-state { color: var(--color-accent-light); }
+
+.mcp-script { display: grid; gap: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.mcp-script code { color: var(--color-text); }
+.mcp-script + .fx-checkbox, .hr-tool .fx-checkbox, .mcp-pending .fx-checkbox { margin: 6px 0; font-size: 13px; }

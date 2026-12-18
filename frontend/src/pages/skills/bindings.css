@@ -1,0 +1,31 @@
+.skill-bindings, .skill-binding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 9px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.skill-binding-pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
+.skill-binding-pick .btn { padding: 0 10px; }
+.skill-binding { border: 1px solid var(--color-border); border-radius: 10px; padding: 10px; }
+.skill-binding > div:first-child, .skill-bindings a { display: flex; align-items: center; gap: 6px; }
+.skill-binding > div:first-child { justify-content: space-between; }
+.skill-binding > div:first-child button, .skill-binding small button {
+  background: none;
+  border: none;
+  color: var(--color-accent-light);
+  cursor: pointer;
+  padding: 0;
+}
+.skill-binding > div:first-child button { color: var(--color-text-muted); display: flex; padding: 4px; }
+.skill-binding > div:first-child button:hover { color: var(--color-error); }
+.skill-binding .tf-select-trigger { padding: 7px 10px; font-size: 13px; }
+.skill-bindings small, .he-group-body .skill-draft-hint {
+  line-height: 1.55;
+  white-space: normal;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+.he-group-body .skill-bindings small { white-space: normal; }
+.skill-bindings [role=alert] { color: var(--color-error); }
+.skill-bindings a { width: fit-content; color: var(--color-accent-light); }

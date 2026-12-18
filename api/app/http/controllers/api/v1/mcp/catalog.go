@@ -1,11 +1,13 @@
 package mcp
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 
+	"github.com/allotroper/floqex/api/app/http/controllers/admin"
 	"github.com/allotroper/floqex/api/app/http/response"
 	svc "github.com/allotroper/floqex/api/app/services/mcp"
 	"github.com/allotroper/floqex/api/library/auth"
@@ -15,15 +17,42 @@ import (
 
 // Register requires the authenticated workspace route group.
 func Register(group *gin.RouterGroup) {
+	register(group, false)
+}
+
+// RegisterAdmin must be mounted after the independent admin login, password
+// change and site initialization checks. No workspace URL can enter this path.
+func RegisterAdmin(group *gin.RouterGroup) {
+	register(group, true)
+}
+
+type action func(*gin.Context, context.Context, string, string)
+
+func register(group *gin.RouterGroup, system bool) {
+	handle := func(next action) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			ctx := c.Request.Context()
+			if system {
+				id := admin.CurrentID(c)
+				if id == "" {
+					send(c, nil, svc.ErrDenied)
+					return
+				}
+				next(c, svc.WithSystemAdmin(ctx, id), svc.SystemWorkspaceID, id)
+				return
+			}
+			next(c, ctx, c.Param("workspace_id"), auth.CurrentUID(c))
+		}
+	}
 	g := group.Group("/mcp/connections")
-	g.GET("", list)
-	g.POST("", save)
-	g.PUT("/:connection_id", save)
-	g.PUT("/:connection_id/credential", credential)
-	g.PUT("/:connection_id/tools/:tool_id", review)
-	g.POST("/:connection_id/test", discover("test"))
-	g.POST("/:connection_id/preview", discover("preview"))
-	g.POST("/:connection_id/sync", discover("sync"))
+	g.GET("", handle(list))
+	g.POST("", handle(save))
+	g.PUT("/:connection_id", handle(save))
+	g.PUT("/:connection_id/credential", handle(credential))
+	g.PUT("/:connection_id/tools/:tool_id", handle(review))
+	g.POST("/:connection_id/test", handle(discover("test")))
+	g.POST("/:connection_id/preview", handle(discover("preview")))
+	g.POST("/:connection_id/sync", handle(discover("sync")))
 }
 
 func send(c *gin.Context, data any, err error) {
@@ -62,21 +91,21 @@ func read(c *gin.Context, dst any) bool {
 	return true
 }
 
-func list(c *gin.Context) {
-	v, err := svc.List(database.DB.WithContext(c.Request.Context()), c.Param("workspace_id"), auth.CurrentUID(c))
+func list(c *gin.Context, ctx context.Context, w, u string) {
+	v, err := svc.List(database.DB.WithContext(ctx), w, u)
 	send(c, v, err)
 }
 
-func save(c *gin.Context) {
+func save(c *gin.Context, ctx context.Context, w, u string) {
 	var in svc.ConnectionInput
 	if !read(c, &in) {
 		return
 	}
-	v, err := svc.Save(c.Request.Context(), database.DB, c.Param("workspace_id"), auth.CurrentUID(c), c.Param("connection_id"), in)
+	v, err := svc.Save(ctx, database.DB, w, u, c.Param("connection_id"), in)
 	send(c, v, err)
 }
 
-func credential(c *gin.Context) {
+func credential(c *gin.Context, ctx context.Context, w, u string) {
 	var in struct {
 		Revision int64   `json:"revision"`
 		Token    *string `json:"token"`
@@ -88,21 +117,21 @@ func credential(c *gin.Context) {
 		send(c, nil, svc.ErrInvalid)
 		return
 	}
-	v, err := svc.SaveCredential(c.Request.Context(), database.DB, c.Param("workspace_id"), auth.CurrentUID(c), c.Param("connection_id"), in.Revision, *in.Token)
+	v, err := svc.SaveCredential(ctx, database.DB, w, u, c.Param("connection_id"), in.Revision, *in.Token)
 	send(c, v, err)
 }
 
-func review(c *gin.Context) {
+func review(c *gin.Context, ctx context.Context, w, u string) {
 	var in svc.ReviewInput
 	if !read(c, &in) {
 		return
 	}
-	v, err := svc.Review(c.Request.Context(), database.DB, c.Param("workspace_id"), auth.CurrentUID(c), c.Param("connection_id"), c.Param("tool_id"), in)
+	v, err := svc.Review(ctx, database.DB, w, u, c.Param("connection_id"), c.Param("tool_id"), in)
 	send(c, v, err)
 }
 
-func discover(action string) gin.HandlerFunc {
-	return func(c *gin.Context) {
+func discover(operation string) action {
+	return func(c *gin.Context, ctx context.Context, w, u string) {
 		var in struct {
 			Revision  int64  `json:"revision"`
 			PreviewID string `json:"preview_id,omitempty"`
@@ -110,13 +139,13 @@ func discover(action string) gin.HandlerFunc {
 		if !read(c, &in) {
 			return
 		}
-		ctx, w, u, id := c.Request.Context(), c.Param("workspace_id"), auth.CurrentUID(c), c.Param("connection_id")
-		if action == "preview" {
+		id := c.Param("connection_id")
+		if operation == "preview" {
 			v, err := svc.PreviewSync(ctx, database.DB, w, u, id, in.Revision)
 			send(c, v, err)
 			return
 		}
-		if action == "sync" {
+		if operation == "sync" {
 			v, err := svc.Sync(ctx, database.DB, w, u, id, in.Revision, in.PreviewID)
 			send(c, v, err)
 			return

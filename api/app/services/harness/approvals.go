@@ -17,6 +17,9 @@ import (
 
 // ToolView contains no credential, provider context, argument values or receipt.
 type ToolView struct {
+	SkillPath        string   `json:"skill_path,omitempty"`
+	SkillScope       string   `json:"skill_scope,omitempty"`
+	SkillVersionID   string   `json:"skill_version_id,omitempty"`
 	ConnectionName   string   `json:"connection_name"`
 	AuthMode         string   `json:"auth_mode"`
 	OperationID      string   `json:"operation_id,omitempty"`
@@ -44,6 +47,7 @@ type ApprovalView struct {
 }
 
 type Decision struct {
+	Remember         bool   `json:"remember,omitempty"`
 	CommandID        string `json:"command_id"`
 	ExpectedRevision int64  `json:"expected_revision"`
 	Decision         string `json:"decision"`
@@ -82,6 +86,11 @@ func canDecide(v ledger.Invocation, user string, admin bool) bool {
 
 func toolView(v ledger.Invocation, user string, admin bool, now int64) *ToolView {
 	out := &ToolView{ConnectionName: v.ConnectionName, AuthMode: v.AuthMode, ToolName: v.ToolName, Effect: v.Effect, Policy: v.Policy, ArgumentDigest: v.ArgumentDigest}
+	if v.SkillPath != "" {
+		out.SkillPath = v.SkillPath
+		out.SkillScope = v.SkillScope
+		out.SkillVersionID = v.ToolVersionID
+	}
 	_ = json.Unmarshal([]byte(v.ArgumentKeys), &out.ArgumentKeys)
 	if v.DispatchState == NeedsReconciliation {
 		out.OperationID = v.OperationID
@@ -107,7 +116,7 @@ func toolView(v ledger.Invocation, user string, admin bool, now int64) *ToolView
 func stepTools(tx *gorm.DB, r model.Run, steps []model.Step) (map[string]*ToolView, error) {
 	var ids []string
 	for _, step := range steps {
-		if step.Kind == mcpStep {
+		if step.Kind == mcpStep || step.Kind == runScript {
 			ids = append(ids, step.ID)
 		}
 	}
@@ -207,7 +216,10 @@ func (s *Service) Decide(ctx context.Context, workspace, user, id string, d Deci
 		if !canDecide(v, user, admin) {
 			return ErrDenied
 		}
-		if v.CommandID != nil && *v.CommandID == d.CommandID && v.DecidedBy != nil && *v.DecidedBy == user && v.Approval == status && d.ExpectedRevision == 1 {
+		if d.Remember && (v.SkillPath == "" || v.AuthMode != "personal" || status != rt.Approved) {
+			return ErrInvalid
+		}
+		if v.CommandID != nil && *v.CommandID == d.CommandID && v.DecidedBy != nil && *v.DecidedBy == user && v.Approval == status && v.Remember == d.Remember && d.ExpectedRevision == 1 {
 			return nil
 		}
 		if v.Approval != rt.Pending || v.Revision != d.ExpectedRevision || v.DispatchState != rt.Ready ||
@@ -226,9 +238,12 @@ func (s *Service) Decide(ctx context.Context, workspace, user, id string, d Deci
 		if err := tx.Where("id=? AND run_id=? AND status=?", id, r.ID, WaitingApproval).Take(&step).Error; err != nil {
 			return err
 		}
+		var grant model.ScriptGrant
 		err = authorizeRun(tx, r)
 		if err == nil && status == rt.Approved {
-			if _, err = invocationArgs(tx, r, step, v); err == nil {
+			if step.Kind == runScript {
+				grant, err = checkScript(tx, r, step, v)
+			} else if _, err = invocationArgs(tx, r, step, v); err == nil {
 				err = rt.Check(tx, v)
 			}
 		}
@@ -247,7 +262,7 @@ func (s *Service) Decide(ctx context.Context, workspace, user, id string, d Deci
 			return ErrConflict
 		}
 		result := tx.Model(&ledger.Invocation{}).Where("step_id=? AND approval=? AND revision=?", id, rt.Pending, d.ExpectedRevision).
-			Updates(map[string]any{"approval": status, "revision": v.Revision + 1, "command_id": d.CommandID, "decided_by": user})
+			Updates(map[string]any{"approval": status, "revision": v.Revision + 1, "remember": d.Remember, "command_id": d.CommandID, "decided_by": user})
 		if result.Error != nil {
 			var state interface{ SQLState() string }
 			if errors.Is(result.Error, gorm.ErrDuplicatedKey) || errors.As(result.Error, &state) && state.SQLState() == "23505" {
@@ -256,6 +271,14 @@ func (s *Service) Decide(ctx context.Context, workspace, user, id string, d Deci
 		}
 		if err := one(result); err != nil {
 			return err
+		}
+		if d.Remember {
+			if grant.ID == "" {
+				return ErrDenied
+			}
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&grant).Error; err != nil {
+				return err
+			}
 		}
 		if status == rt.Rejected {
 			return failRun(tx, &r, id, "approval_rejected")

@@ -15,6 +15,7 @@ import PlazaChatMessages, { type ChatMessage } from './PlazaChatMessages'
 import { useHarnessRun } from './harness/useHarnessRun'
 import { isActive, publicText } from './harness/runStream'
 import RunProgress, { HistoricalRun } from './harness/RunProgress'
+import PersonalSkills, { usePersonalSkills } from './harness/PersonalSkills'
 import TaskPolicy from './harness/TaskPolicy'
 import './plaza-chat.css'
 
@@ -154,6 +155,8 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
   const running = streaming || task.active || task.busy
   const runningRef = useRef(false)
   const [conversationId, setConversationId] = useState('')
+  const personal = usePersonalSkills(workspaceId, appId, conversationId, harness)
+  const slash = harness && /^\/[^\s/]*$/.test(input) ? input.slice(1) : undefined
   const [title, setTitle] = useState('')
   const [historyRevision, setHistoryRevision] = useState(0)
   const [collapsed, setCollapsed] = useState(false)
@@ -265,7 +268,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
   }, [showMessages])
 
   function resetHistoryLoad() {
-    if (harness) task.clear()
+    if (harness) { task.clear(); personal.reset() }
     historyVersion.current++
     prependSnap.current = null
     setLoadingOlder(false)
@@ -361,8 +364,9 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     if (harness) {
       setError('')
       followLatest.current = true
-      const result = await task.submit(text, undefined, conversationId)
-      if (result) setInput('')
+      if (slash != null || personal.blocked) return
+      const result = await task.submit(text, undefined, conversationId, personal.choices, personal.reload)
+      if (result) { setInput(''); personal.reset() }
       return
     }
     runningRef.current = true
@@ -498,13 +502,15 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
               <ArrowDown size={18} aria-hidden />
             </button>
           )}
+          {harness && <PersonalSkills key={conversationId} state={personal} disabled={running || opening}
+            slash={slash} clearSlash={() => { setInput(''); inputRef.current?.focus() }} />}
           <form className="plaza-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
             <textarea
               ref={inputRef}
               rows={1}
               className="plaza-chat-input"
               aria-label="输入消息"
-              placeholder="输入消息…"
+              placeholder={harness ? "输入消息，或输入 / 选择技能" : "输入消息…"}
               value={input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
@@ -515,7 +521,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
               disabled={opening}
               readOnly={running}
             />
-            <button type="submit" className="plaza-send" disabled={!input.trim() || running || opening}
+            <button type="submit" className="plaza-send" disabled={!input.trim() || running || opening || slash != null || personal.blocked}
               aria-label={running ? '生成中' : '发送'} title={running ? '生成中…' : '发送'}>
               {running ? <LoaderCircle size={18} className="plaza-spin" aria-hidden /> : <ArrowUp size={21} aria-hidden />}
             </button>

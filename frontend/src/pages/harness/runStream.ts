@@ -19,8 +19,9 @@ export function checkRun(run: HarnessRun, origin: HarnessRun['origin'] | null, i
       (step.duration_ms != null && (!Number.isSafeInteger(step.duration_ms) || step.duration_ms < 0)) ||
       (step.expires_at != null && !Number.isSafeInteger(step.expires_at)) ||
       (step.can_approve != null && typeof step.can_approve !== 'boolean') ||
+      (step.loaded_skills != null && (!Array.isArray(step.loaded_skills) || step.loaded_skills.some(name => typeof name !== 'string'))) ||
       (step.argument_keys != null && (!Array.isArray(step.argument_keys) || step.argument_keys.some(key => typeof key !== 'string'))) ||
-      [step.text, step.thinking, step.assignment, step.role_name, step.role_id, step.task_id, step.parent_id, step.status, step.kind,
+      [step.skill_path, step.skill_name, step.skill_scope, step.skill_version_id, step.draft_id, step.text, step.thinking, step.assignment, step.role_name, step.role_id, step.task_id, step.parent_id, step.status, step.kind,
         step.connection_name, step.auth_mode, step.tool_name, step.policy, step.effect, step.approval_id, step.approval_status, step.operation_id, step.argument_digest]
         .some(value => value != null && typeof value !== 'string'))) {
     throw new InvalidRun('运行记录与当前会话不匹配，请重新打开智能体')

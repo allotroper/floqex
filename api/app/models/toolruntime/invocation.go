@@ -5,6 +5,9 @@ package toolruntime
 import "time"
 
 type Invocation struct {
+	SkillPath             string `gorm:"size:512"`
+	SkillScope            string `gorm:"size:16"`
+	Remember              bool   `gorm:"not null;default:false"`
 	StepID                string `gorm:"type:int8;primaryKey"`
 	RunID                 string `gorm:"type:int8;not null;uniqueIndex:ux_tool_slot"`
 	TaskID                string `gorm:"size:96;not null;uniqueIndex:ux_tool_slot"`

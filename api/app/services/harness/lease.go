@@ -172,6 +172,17 @@ func (s *Service) finish(ctx context.Context, l *lease, status string, output js
 				return err
 			}
 		}
+		if status == Succeeded && step.Kind == createDraft && l.run.Origin != "" {
+			if err := saveAgentDraft(tx, l.run, step); err != nil {
+				if !errors.Is(err, errAction) && !errors.Is(err, ErrDenied) && !errors.Is(err, ErrCheckpoint) {
+					return err
+				}
+				status, output, l.run.ErrorCode = Failed, nil, errorCode(err)
+				if err := one(tx.Model(&model.Step{}).Where("id=?", step.ID).Update("status", Failed)); err != nil {
+					return err
+				}
+			}
+		}
 		if err := one(tx.Model(&model.Attempt{}).Where("step_id = ? AND epoch = ? AND status = ?", step.ID, step.LeaseEpoch, Running).
 			Update("status", status)); err != nil {
 			return err
@@ -186,7 +197,7 @@ func (s *Service) finish(ctx context.Context, l *lease, status string, output js
 				return err
 			}
 		}
-		if step.Kind == mcpStep && l.run.Origin != "" {
+		if (step.Kind == mcpStep || step.Kind == runScript) && l.run.Origin != "" {
 			if err := completeInvocation(tx, l, status); err != nil {
 				return err
 			}

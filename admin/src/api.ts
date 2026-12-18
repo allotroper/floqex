@@ -77,13 +77,14 @@ export function errorText(error: unknown) {
 
 async function send(path: string, method: string, body?: unknown, signal?: AbortSignal) {
   const token = sessionStorage.getItem(sessionKey)
+  const multipart = body instanceof FormData
   const response = await fetch('/api/admin/v1' + path, {
     method,
     headers: {
-      ...(body !== undefined && { 'Content-Type': 'application/json' }),
+      ...(body !== undefined && !multipart && { 'Content-Type': 'application/json' }),
       ...(token && { Authorization: 'Bearer ' + token }),
     },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body: multipart ? body : body !== undefined ? JSON.stringify(body) : undefined,
     cache: 'no-store',
     signal,
   })

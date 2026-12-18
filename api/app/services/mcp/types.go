@@ -6,6 +6,10 @@ import (
 	"errors"
 )
 
+// SystemWorkspaceID is reserved for platform-owned connections. A real
+// workspace and user must both have positive IDs to invoke any tool.
+const SystemWorkspaceID = "0"
+
 var (
 	ErrDenied             = errors.New("mcp: access denied")
 	ErrInvalid            = errors.New("mcp: invalid request")
@@ -37,6 +41,7 @@ type Catalog struct {
 
 type Connection struct {
 	ID                   string `json:"id"`
+	Scope                string `json:"scope"`
 	Name                 string `json:"name"`
 	Endpoint             string `json:"endpoint"`
 	AuthMode             string `json:"auth_mode"`

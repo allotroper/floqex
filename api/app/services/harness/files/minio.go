@@ -21,11 +21,24 @@ type privateMinIO struct {
 // NewMinIO uses the API's already initialized MinIO client. This service
 // never consults the generic disk driver or returns object URLs.
 func NewMinIO(db *gorm.DB) (*Service, error) {
+	if db == nil {
+		return nil, errors.New("harness file database is not initialized")
+	}
+	objects, err := NewMinIOStore()
+	if err != nil {
+		return nil, err
+	}
+	return New(db, objects), nil
+}
+
+// NewMinIOStore serves immutable private objects shared by the run file and
+// skill repositories. Each repository generates keys in its own namespace.
+func NewMinIOStore() (ObjectStore, error) {
 	core, ok := (storage.Disk{}).GetClient().(*minio.Core)
-	if !ok || core == nil || core.Client == nil || db == nil {
+	if !ok || core == nil || core.Client == nil {
 		return nil, errors.New("harness file storage is not initialized")
 	}
-	return New(db, privateMinIO{client: core.Client, bucket: config.GetString("minio.bucket", "floqex")}), nil
+	return privateMinIO{client: core.Client, bucket: config.GetString("minio.bucket", "floqex")}, nil
 }
 
 // MinIO buckets default to private. Refuse custom policies rather than

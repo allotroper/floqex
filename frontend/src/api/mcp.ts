@@ -28,6 +28,7 @@ export interface ConnectionFields {
 }
 export interface Connection extends ConnectionFields {
   id: string
+  scope: 'workspace' | 'builtin'
   revision: number
   credential_configured: boolean
   tools: McpTool[]
@@ -53,6 +54,9 @@ export interface ToolBinding {
 }
 
 export interface Approval {
+  skill_path?: string
+  skill_scope?: string
+  skill_version_id?: string
   id: string
   revision: number
   run_id: string
@@ -73,8 +77,17 @@ export type Decision = 'approve' | 'reject'
 
 const options = { skipSuccessToast: true, skipErrorToast: true, timeout: 30000 }
 
+export function connectionLabel(row: Connection) {
+  return (row.scope === 'builtin' ? '内置' : '工作空间') + ' · ' + row.name
+}
+
+export function toolAvailable(row: Connection, tool: McpTool) {
+  return row.enabled && tool.enabled && tool.policy !== 'deny' && !!tool.version_id
+}
+
 function connection(row: Connection) {
   if (!row?.id || typeof row.id !== 'string' || !Number.isSafeInteger(row.revision) ||
+    (row.scope !== undefined && row.scope !== 'workspace' && row.scope !== 'builtin') ||
     !['service', 'personal'].includes(row.auth_mode) || typeof row.name !== 'string' ||
     typeof row.endpoint !== 'string' || typeof row.enabled !== 'boolean' || typeof row.credential_configured !== 'boolean' ||
     (row.tools != null && (!Array.isArray(row.tools) || row.tools.some(tool => !tool ||
@@ -83,7 +96,12 @@ function connection(row: Connection) {
       !['auto', 'confirm', 'admin', 'deny'].includes(tool.policy) || !['write', 'read'].includes(tool.effect))))) {
     throw new Error('无法读取 MCP 服务信息，请刷新后重试')
   }
-  return { ...row, tools: row.tools ?? [] }
+  const tools = row.tools ?? []
+  if (row.scope === 'builtin') {
+    return { ...row, endpoint: '', tools: tools.filter(tool => toolAvailable(row, tool)) }
+  }
+  // Servers predating system connections returned workspace connections without a scope.
+  return { ...row, scope: row.scope ?? 'workspace', tools }
 }
 
 export function mcpApi(workspace: string) {
@@ -94,7 +112,9 @@ export function mcpApi(workspace: string) {
   return {
     async catalog(signal: AbortSignal): Promise<Catalog> {
       const { data: { data } } = await api.get<ApiResponse<Catalog>>(list, { ...options, signal })
-      return { can_manage: data.can_manage === true, connections: (data.connections ?? []).map(connection) }
+      const connections = (data.connections ?? []).map(connection)
+        .filter(row => row.scope !== 'builtin' || row.tools.length > 0)
+      return { can_manage: data.can_manage === true, connections }
     },
     async save(body: ConnectionFields & { token?: string }, existing?: Connection) {
       const { data } = existing
@@ -102,9 +122,13 @@ export function mcpApi(workspace: string) {
         : await api.post<ApiResponse<Connection>>(list, body, options)
       return connection(data.data)
     },
-    async credential({ id, revision }: Connection, token: string) {
-      const { data } = await api.put<ApiResponse<Connection>>(path(id) + '/credential', { token, revision }, options)
-      return connection(data.data)
+    async credential(row: Connection, token: string) {
+      const { data } = await api.put<ApiResponse<Connection>>(path(row.id) + '/credential', { token, revision: row.revision }, options)
+      const saved = connection(data.data)
+      if (saved.scope !== row.scope || saved.auth_mode !== 'personal' || saved.credential_configured !== !!token) {
+        throw new Error('未能核对个人凭据状态，请刷新后重试')
+      }
+      return saved
     },
     async test({ id, revision }: Connection) {
       const { data } = await api.post<ApiResponse<{ tool_count: number }>>(path(id) + '/test', { revision }, options)
@@ -132,10 +156,10 @@ export function mcpApi(workspace: string) {
       const { data } = await api.get<ApiResponse<{ items: Approval[] }>>(approvals, { ...options, signal })
       return data.data.items ?? []
     },
-    async decide(id: string, revision: number, decision: Decision, command: string) {
+    async decide(id: string, revision: number, decision: Decision, command: string, remember?: boolean) {
       const { data } = await api.post<ApiResponse<{ id: string; status: string }>>(
         approvals + '/' + encodeURIComponent(id) + '/decisions',
-        { expected_revision: revision, decision, command_id: command }, options,
+        { expected_revision: revision, decision, command_id: command, remember }, options,
       )
       if (data.data?.id !== id || data.data.status !== (decision === 'approve' ? 'approved' : 'rejected')) {
         throw new Error('未能核对审批结果，请刷新确认')

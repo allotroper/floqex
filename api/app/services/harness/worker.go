@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	model "github.com/allotroper/floqex/api/app/models/harness"
 )
 
 type Worker struct {
@@ -152,6 +154,18 @@ func (w Worker) execute(ctx context.Context, l *lease) (string, json.RawMessage,
 		return "", nil, err
 	}
 	if l.run.Origin != "" {
+		if l.step.LeaseEpoch > 3 {
+			var expired int64
+			if err := db.Model(&model.Attempt{}).Where("step_id=? AND status=?", l.step.ID, "expired").Count(&expired).Error; err != nil {
+				return "", nil, err
+			}
+			if expired >= 3 {
+				return Failed, nil, errBudget
+			}
+		}
+		if skillStep(step.Kind) {
+			return w.Service.executeSkill(ctx, l)
+		}
 		return w.Service.executeAgent(ctx, l)
 	}
 	t, ok := w.Service.tools[step.Kind]

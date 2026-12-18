@@ -1,5 +1,6 @@
 import { api, postStream, type ApiResponse } from './client'
 import type { AppReleaseInfo } from './workspace'
+import type { SkillBinding } from './skills'
 import { streamEvents } from './sse'
 
 export interface WorkflowNodePosition {
@@ -40,6 +41,7 @@ export interface WorkflowNode {
   inputs?: { data: WorkflowNodeInput[] }
   outputs?: { data: WorkflowNodeOutput[] }
   intent_matching?: { intent: string; node_id: string }[]
+  skill_bindings?: SkillBinding[]
   position?: WorkflowNodePosition
   [key: string]: unknown
 }

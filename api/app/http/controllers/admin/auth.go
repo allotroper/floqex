@@ -5,6 +5,7 @@ package admin
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -112,6 +113,16 @@ func RequireAdmin(c *gin.Context) {
 	c.Set(settingsKey, s)
 	c.Set(digestKey, digest)
 	c.Next()
+}
+
+// CurrentID only reads the site administrator authenticated by RequireAdmin.
+func CurrentID(c *gin.Context) string {
+	v, _ := c.Get(accountKey)
+	a, ok := v.(site.AdminAccount)
+	if !ok || a.ID == 0 {
+		return ""
+	}
+	return strconv.FormatUint(a.ID, 10)
 }
 
 func RequirePasswordChanged(c *gin.Context) {

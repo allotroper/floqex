@@ -392,7 +392,7 @@ func TestWorkflowVersionBackfill(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pub, err := workflow.PublishAppWorkflow(appRow)
+	pub, err := workflow.PublishAppWorkflow(appRow, owner.ID)
 	if err != nil || pub.VersionID == nil {
 		t.Fatalf("workflow publication: %v", err)
 	}

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { X } from 'lucide-react'
-import { mcpApi, policyLabels, type Connection, type McpTool, type Policy, type Effect, type SyncPreview } from '@/api/mcp'
+import { connectionLabel, mcpApi, policyLabels, type Connection, type McpTool, type Policy, type Effect, type SyncPreview } from '@/api/mcp'
 import Select from '@/components/Select'
 import Checkbox from '@/components/Checkbox'
 
@@ -114,7 +114,7 @@ export default function ConnectionDialog({ workspace, edit, busy, error, close, 
             <small>{mode === 'service' ? '此工作空间内的调用使用同一个服务账号。' : '保存后，每位成员需要单独设置自己的凭据。'}</small>
           </div>
         </>}
-        {personal && <p>{service?.name} · 仅供你发起的任务使用</p>}
+        {personal && <p>{connectionLabel(edit.service)} · 仅供你在当前工作空间发起的任务使用</p>}
         {(personal || (edit.kind === 'connection' && mode === 'service')) &&
           <div className="form-group">
             <label htmlFor="mcp-token">{personal ? '个人令牌' : '服务令牌（可选）'}</label>

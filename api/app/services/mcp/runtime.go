@@ -114,10 +114,13 @@ type credential struct {
 	fingerprint string
 }
 
-func credentialFor(db *gorm.DB, cl Client, c model.Connection, userID string) (credential, error) {
+func credentialFor(db *gorm.DB, cl Client, c model.Connection, workspaceID, userID string) (credential, error) {
 	secret := c.ServiceToken
 	switch c.AuthMode {
 	case "personal":
+		// Bind personal tokens to the actual calling workspace both in SQL
+		// and in authenticated encryption. Only admin discovery uses scope 0.
+		c.WorkspaceID = workspaceID
 		var p model.Credential
 		err := personal(db, c, userID).Take(&p).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && p.Token == "") {
@@ -151,11 +154,22 @@ type target struct {
 }
 
 func resolve(db *gorm.DB, workspaceID, userID string, b Binding) (target, error) {
-	if !validID(b.ConnectionID) || !validID(b.ToolID) || b.FollowLatest != (b.ToolVersionID == "") || (!b.FollowLatest && !validID(b.ToolVersionID)) {
-		return target{}, ErrDenied
-	}
 	if _, err := access(db, workspaceID, userID); err != nil {
 		return target{}, err
+	}
+	return resolveFrom(db, []string{workspaceID, SystemWorkspaceID}, b)
+}
+
+// ResolveSystem validates dependencies when publishing a system skill. It
+// cannot return a workspace tool, connection secrets or execution authority.
+func ResolveSystem(db *gorm.DB, b Binding) (Resolved, error) {
+	t, err := resolveFrom(db, []string{SystemWorkspaceID}, b)
+	return t.Resolved, err
+}
+
+func resolveFrom(db *gorm.DB, workspaceIDs []string, b Binding) (target, error) {
+	if !validID(b.ConnectionID) || !validID(b.ToolID) || b.FollowLatest != (b.ToolVersionID == "") || (!b.FollowLatest && !validID(b.ToolVersionID)) {
+		return target{}, ErrDenied
 	}
 	var row struct {
 		model.Connection                                              `gorm:"embedded"`
@@ -165,7 +179,7 @@ func resolve(db *gorm.DB, workspaceID, userID string, b Binding) (target, error)
 		Select("c.*, t.name AS tool_name, t.version_id, v.description, v.input_schema, v.policy, v.effect").
 		Joins("JOIN mcp_tools AS t ON t.connection_id=c.id AND t.generation=c.generation AND t.present=?", true).
 		Joins("JOIN mcp_tool_versions AS v ON v.id=t.version_id AND v.tool_id=t.id AND v.enabled=?", true).
-		Where("c.workspace_id=? AND c.id=? AND t.id=? AND c.enabled=?", workspaceID, b.ConnectionID, b.ToolID, true).
+		Where("c.workspace_id IN ? AND c.id=? AND t.id=? AND c.enabled=?", workspaceIDs, b.ConnectionID, b.ToolID, true).
 		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return target{}, ErrDenied
@@ -198,7 +212,7 @@ func CredentialFingerprint(db *gorm.DB, workspaceID, userID string, b Binding) (
 	if err != nil {
 		return "", err
 	}
-	cred, err := credentialFor(db, client(db.Statement.Context), t.connection, userID)
+	cred, err := credentialFor(db, client(db.Statement.Context), t.connection, workspaceID, userID)
 	return cred.fingerprint, err
 }
 
@@ -221,7 +235,7 @@ func CallGuarded(ctx context.Context, db *gorm.DB, workspaceID, userID string, b
 	if cl.ValidateEndpoint(t.connection.Endpoint) != nil {
 		return "", ErrDisabled
 	}
-	cred, err := credentialFor(db, cl, t.connection, userID)
+	cred, err := credentialFor(db, cl, t.connection, workspaceID, userID)
 	if err != nil {
 		return "", err
 	}

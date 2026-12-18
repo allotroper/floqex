@@ -68,14 +68,14 @@ func Review(ctx context.Context, db *gorm.DB, workspaceID, userID, id, toolID st
 // Discover outside any database transaction. A member may check only their
 // own personal authorization. Only a manager can change a workspace catalog.
 func discover(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, revision int64, publish bool) ([]mcpclient.Tool, string, error) {
-	manager, err := access(db, workspaceID, userID)
+	manager, err := catalogAccess(db, workspaceID, userID)
 	if err != nil {
 		return nil, "", err
 	}
 	if publish && !manager {
 		return nil, "", ErrDenied
 	}
-	c, err := get(db, workspaceID, id, revision)
+	c, err := get(db, workspaceID, id, revision, false)
 	if err != nil {
 		return nil, "", err
 	}
@@ -86,7 +86,7 @@ func discover(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, 
 	if cl.ValidateEndpoint(c.Endpoint) != nil {
 		return nil, "", ErrDisabled
 	}
-	cred, err := credentialFor(db, cl, c, userID)
+	cred, err := credentialFor(db, cl, c, workspaceID, userID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -115,7 +115,7 @@ func Sync(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, revi
 	return edit(db, workspaceID, userID, id, revision, false, func(tx *gorm.DB, c *model.Connection) error {
 		// Personal credential changes don't advance the shared revision.
 		if c.AuthMode == "personal" {
-			now, err := credentialFor(tx, client(ctx), *c, userID)
+			now, err := credentialFor(tx, client(ctx), *c, workspaceID, userID)
 			if err != nil {
 				return err
 			}

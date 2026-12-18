@@ -15,7 +15,10 @@ export default function QuickSearch({ hasWorkspace, close }: { hasWorkspace: boo
     ...(hasWorkspace ? [...actions, harness, approvals] : []),
     ...pages,
     join,
-  ].filter(item => item.title.toLowerCase().includes(query.trim().toLowerCase()))
+  ].filter(item => {
+    const keywords = item.to === '/skills' ? '技能 skills' : item.title
+    return keywords.toLowerCase().includes(query.trim().toLowerCase())
+  })
 
   function choose(index: number) {
     const item = options[index]

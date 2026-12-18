@@ -60,7 +60,7 @@ type Tool struct {
 type Service struct {
 	db       *gorm.DB
 	tools    map[string]Tool
-	generate Generator
+	generate StreamGenerator
 }
 
 func New(db *gorm.DB, tools map[string]Tool) (*Service, error) {

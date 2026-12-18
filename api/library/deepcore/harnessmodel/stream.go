@@ -1,0 +1,95 @@
+package harnessmodel
+
+import (
+	"context"
+	"io"
+	"strings"
+
+	pb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+)
+
+const (
+	maxRoundBytes    = 4 << 20
+	maxThinkingBytes = 128 << 10
+)
+
+func receiveRound(ctx context.Context, client pb.InferenceServiceClient, req *pb.HarnessRoundRequest, onText, onThinking func(string) error) (*pb.HarnessRoundResponse, error) {
+	limit := grpc.MaxCallRecvMsgSize(maxRoundBytes)
+	unary := func() (*pb.HarnessRoundResponse, error) {
+		resp, err := client.HarnessRound(ctx, req, limit)
+		if err != nil {
+			return nil, ErrUnavailable
+		}
+		return resp, nil
+	}
+	if onText == nil {
+		return unary()
+	}
+
+	// Closing the request side of a server-streaming RPC does not stop Recv.
+	// Cancel on every early exit, including a failed callback.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stream, err := client.HarnessRoundStream(ctx, req, limit)
+	var text strings.Builder
+	var thinkingBytes int
+	var final *pb.HarnessRoundResponse
+	for {
+		var frame *pb.HarnessRoundResponse
+		if err == nil {
+			frame, err = stream.Recv()
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if err == io.EOF {
+			if final == nil {
+				return nil, ErrInvalid
+			}
+			return final, nil
+		}
+		if err != nil {
+			// An older server may reject this method before sending any
+			// frames. Never replay a partially received model invocation.
+			if final == nil && text.Len() == 0 && thinkingBytes == 0 && status.Code(err) == codes.Unimplemented {
+				return unary()
+			}
+			return nil, ErrUnavailable
+		}
+		if final != nil {
+			return nil, ErrInvalid
+		}
+		if frame.Done {
+			if frame.Turn == nil || frame.TextDelta != "" || frame.ThinkingDelta != "" || text.Len() > 0 && frame.Turn.Text != text.String() {
+				return nil, ErrInvalid
+			}
+			final = frame
+			continue // Recv must still observe successful gRPC trailers.
+		}
+		if frame.Turn != nil {
+			return nil, ErrInvalid
+		}
+		if progress := frame.ThinkingDelta; progress != "" {
+			thinkingBytes += len(progress)
+			if frame.TextDelta != "" || thinkingBytes > maxThinkingBytes {
+				return nil, ErrInvalid
+			}
+			if onThinking != nil {
+				if err := onThinking(progress); err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
+		if frame.TextDelta == "" || text.Len()+len(frame.TextDelta) > maxRoundBytes {
+			return nil, ErrInvalid
+		}
+		text.WriteString(frame.TextDelta)
+		if err := onText(frame.TextDelta); err != nil {
+			return nil, err
+		}
+	}
+}

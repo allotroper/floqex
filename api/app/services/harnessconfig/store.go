@@ -44,11 +44,16 @@ func authorize(db *gorm.DB, s harness.Scope, owner bool) error {
 }
 
 // Initialize participates in the application creation transaction.
-func Initialize(tx *gorm.DB, s harness.Scope) error {
+func Initialize(tx *gorm.DB, s harness.Scope, c Config) error {
 	if err := authorize(tx, s, true); err != nil {
 		return err
 	}
-	c := initial()
+	if c.Revision != 1 {
+		return ErrInvalid
+	}
+	if err := c.validate(tx, s, false, true); err != nil {
+		return err
+	}
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return err
@@ -68,9 +73,24 @@ func read(tx *gorm.DB, s harness.Scope, lock bool) (Config, error) {
 	if err := q.Take(&d).Error; err != nil {
 		return Config{}, err
 	}
+	return storedConfig(d.Config, d.Revision)
+}
+
+// Normalize only persisted data. A submitted draft must pass validation as sent.
+// Never rewrite an existing release or change a draft revision on read.
+func storedConfig(raw string, revision int64) (Config, error) {
 	var c Config
-	if json.Unmarshal([]byte(d.Config), &c) != nil || c.Revision != d.Revision {
+	if json.Unmarshal([]byte(raw), &c) != nil || c.Revision != revision {
 		return Config{}, ErrInvalid
+	}
+	clearLegacyGrant := func(role *Role) {
+		if slices.Equal(role.Tools, []string{"quote"}) {
+			role.Tools = []string{}
+		}
+	}
+	clearLegacyGrant(&c.RootRole)
+	for i := range c.Roles {
+		clearLegacyGrant(&c.Roles[i])
 	}
 	return c, nil
 }
@@ -193,7 +213,7 @@ func validReference(caller harness.Scope, role Role) bool {
 // Resolve loads exactly one application. Expanding its references and
 // detecting cross-application cycles belong to the run's snapshot builder.
 func Resolve(tx *gorm.DB, caller harness.Scope, role Role) (Config, string, error) {
-	if !validReference(caller, role) {
+	if role.hasLocalSettings() || !validReference(caller, role) {
 		return Config{}, "", ErrInvalid
 	}
 	if err := authorize(tx, caller, false); err != nil {
@@ -225,9 +245,12 @@ func published(tx *gorm.DB, s harness.Scope, versionID string, checkReferences b
 	if err != nil {
 		return Config{}, "", err
 	}
-	var c Config
-	if json.Unmarshal([]byte(v.Snapshot), &c) != nil || v.DraftRevision == nil || c.Revision != *v.DraftRevision {
+	if v.DraftRevision == nil {
 		return Config{}, "", ErrInvalid
+	}
+	c, err := storedConfig(v.Snapshot, *v.DraftRevision)
+	if err != nil {
+		return Config{}, "", err
 	}
 	if err := c.validate(tx, s, true, checkReferences); err != nil {
 		return Config{}, "", err

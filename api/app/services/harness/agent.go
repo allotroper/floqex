@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
@@ -18,9 +17,8 @@ import (
 )
 
 const (
-	turnStep  = "agent.turn"
-	quoteStep = "agent.quote"
-	maxState  = 4 << 20
+	turnStep = "agent.turn"
+	maxState = 4 << 20
 )
 
 var (
@@ -31,15 +29,28 @@ var (
 
 type Generator func(context.Context, *gorm.DB, llm.Request) (llm.Turn, error)
 
+// StreamGenerator separates provider-visible thinking from answer text. Only
+// the returned Turn is eligible for model history, receipts and delegation.
+type StreamGenerator func(ctx context.Context, db *gorm.DB, req llm.Request, onText, onThinking func(string) error) (llm.Turn, error)
+
 // NewAgentService exposes no free-form task execution. Only the trusted worker
 // can generate a model turn. An HTTP submission cannot install a tool registry.
 func NewAgentService(db *gorm.DB, generate Generator) (*Service, error) {
+	if generate == nil {
+		return NewStreamingAgentService(db, nil)
+	}
+	return NewStreamingAgentService(db, func(ctx context.Context, tx *gorm.DB, req llm.Request, _, _ func(string) error) (llm.Turn, error) {
+		return generate(ctx, tx, req)
+	})
+}
+
+func NewStreamingAgentService(db *gorm.DB, generate StreamGenerator) (*Service, error) {
 	if db == nil {
 		return nil, ErrInvalid
 	}
 	s := &Service{db: db.Session(&gorm.Session{Logger: logger.Discard})}
 	if generate == nil {
-		generate = llm.Generate
+		generate = llm.GenerateStreamWithThinking
 	}
 	s.generate = generate
 	return s, nil
@@ -66,7 +77,7 @@ type agentState struct {
 }
 type stepInput struct {
 	Task string `json:"task"`
-	Slot int    `json:"slot"`
+	Slot int    `json:"slot,omitempty"` // Older turn inputs include slot=-1.
 }
 
 func newState(config cfg.Config, query, history string) *agentState {
@@ -112,12 +123,12 @@ func (a *agentState) role(id string) (cfg.Role, bool) {
 	}
 	return cfg.Role{}, false
 }
-func (a *agentState) schedule(runID, id, kind string, slot int) error {
+func (a *agentState) scheduleTurn(runID, id, assignment string) error {
 	if a.Steps >= a.Config.Limits.MaxSteps || a.Steps >= 64 {
 		return errBudget
 	}
-	b, _ := json.Marshal(stepInput{Task: id, Slot: slot})
-	step := model.Step{ID: snowflake.GetStringID(), RunID: runID, Position: a.Steps, Kind: kind, Effect: ReadOnly, Input: string(b), Status: Queued}
+	b, _ := json.Marshal(stepInput{Task: id})
+	step := model.Step{ID: snowflake.GetStringID(), RunID: runID, Position: a.Steps, Kind: turnStep, Effect: ReadOnly, Input: string(b), Status: Queued, Assignment: assignment}
 	if a.Steps == 0 {
 		a.FirstStep = step.ID
 	}
@@ -145,9 +156,6 @@ func (a *agentState) flush(tx *gorm.DB) error {
 
 func (a *agentState) tools(t *agentTask, role cfg.Role) []llm.Tool {
 	var tools []llm.Tool
-	if slices.Contains(role.Tools, "quote") {
-		tools = append(tools, llm.Tool{Name: "quote", Description: "按每件月费（人民币元）、数量和月数计算总价。月费最多两位小数。", Schema: json.RawMessage(`{"type":"object","properties":{"monthly_fee":{"type":"number","minimum":0},"quantity":{"type":"integer","minimum":1},"months":{"type":"integer","minimum":1}},"required":["monthly_fee","quantity","months"],"additionalProperties":false}`)})
-	}
 	var allowed, names []string
 	if t.Depth < a.Config.Limits.MaxDepth && len(a.Tasks)-1 < a.Config.Limits.MaxChildren {
 		if role.AllowTemporary {
@@ -187,16 +195,9 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 		}
 		seen[c.ID] = true
 		switch c.Name {
-		case "quote":
-			if !slices.Contains(role.Tools, "quote") {
-				return errAction
-			}
-			if _, err := quote(c.Arguments); err != nil {
-				return errAction
-			}
 		case "create_assistant":
 			var temp temporary
-			if !role.AllowTemporary || decode(c.Arguments, &temp) != nil || strings.TrimSpace(temp.Name) == "" || strings.TrimSpace(temp.Task) == "" || strings.TrimSpace(temp.Prompt) == "" || len(temp.Name) > 128 || len(temp.Task) > 16384 || len(temp.Prompt) > 8192 {
+			if !role.AllowTemporary || decode(c.Arguments, &temp) != nil || strings.TrimSpace(temp.Name) == "" || strings.TrimSpace(temp.Task) == "" || strings.ContainsRune(temp.Task, 0) || strings.TrimSpace(temp.Prompt) == "" || len(temp.Name) > 128 || len(temp.Task) > 16384 || len(temp.Prompt) > 8192 {
 				return errAction
 			}
 			children++
@@ -205,7 +206,7 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 			}
 		case "delegate":
 			var d delegation
-			if decode(c.Arguments, &d) != nil || strings.TrimSpace(d.Task) == "" || len(d.Task) > 16<<10 || !slices.Contains(a.Config.Delegations, cfg.Delegation{From: role.ID, To: d.RoleID}) {
+			if decode(c.Arguments, &d) != nil || strings.TrimSpace(d.Task) == "" || strings.ContainsRune(d.Task, 0) || len(d.Task) > 16<<10 || !slices.Contains(a.Config.Delegations, cfg.Delegation{From: role.ID, To: d.RoleID}) {
 				return errAction
 			}
 			if _, ok := a.role(d.RoleID); !ok {
@@ -233,35 +234,13 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 	return nil
 }
 
-// quote uses integer cents, rejecting non-decimal syntax and rounding ambiguity.
-func quote(args json.RawMessage) (json.RawMessage, error) {
-	var p struct {
-		Fee      json.RawMessage `json:"monthly_fee"`
-		Quantity int64           `json:"quantity"`
-		Months   int64           `json:"months"`
-	}
-	if decode(args, &p) != nil || p.Quantity < 1 || p.Quantity > 100000 || p.Months < 1 || p.Months > 1200 {
-		return nil, errAction
-	}
-	whole, fraction, _ := strings.Cut(string(p.Fee), ".")
-	if len(whole) == 0 || len(whole) > 8 || len(fraction) > 2 {
-		return nil, errAction
-	}
-	var cents int64
-	for _, ch := range whole + (fraction + "00")[:2] {
-		if ch < '0' || ch > '9' {
-			return nil, errAction
-		}
-		cents = cents*10 + int64(ch-'0')
-	}
-	total := cents * p.Quantity * p.Months
-	return json.RawMessage(fmt.Sprintf(`{"currency":"CNY","monthly_fee":%s,"quantity":%d,"months":%d,"total":%d.%02d}`, p.Fee, p.Quantity, p.Months, total/100, total%100)), nil
-}
-
 func (s *Service) executeAgent(ctx context.Context, l *lease) (string, json.RawMessage, error) {
 	db := s.db.WithContext(ctx)
 	if l.step.Effect != ReadOnly {
 		return Failed, nil, ErrInvalid
+	}
+	if l.step.Kind != turnStep {
+		return Failed, nil, errAction
 	}
 	if l.step.LeaseEpoch > 3 {
 		var expired int64
@@ -297,48 +276,52 @@ func (s *Service) executeAgent(ctx context.Context, l *lease) (string, json.RawM
 	if !ok {
 		return Failed, nil, ErrCheckpoint
 	}
-	switch l.step.Kind {
-	case quoteStep:
-		if !slices.Contains(role.Tools, "quote") || len(t.History) == 0 {
-			return Failed, nil, errAction
-		}
-		last := t.History[len(t.History)-1]
-		if in.Slot < 0 || in.Slot >= len(last.Calls) || last.Calls[in.Slot].Name != "quote" {
-			return Failed, nil, errAction
-		}
-		b, err := quote(last.Calls[in.Slot].Arguments)
-		if err != nil {
-			return Failed, nil, err
-		}
-		return Succeeded, b, nil
-	case turnStep:
-		req := llm.Request{WorkspaceID: l.run.WorkspaceID, ProviderID: role.ProviderID, ModelID: role.ModelID, System: role.Prompt, Query: t.Query, Tools: a.tools(t, role), History: t.History}
-		body, err := json.Marshal(req)
-		if err != nil || len(body) > 512<<10 {
-			return Failed, nil, errBudget
-		}
-		round, cancel := context.WithTimeout(ctx, 90*time.Second)
-		defer cancel()
-		generate := s.generate
-		if generate == nil {
-			generate = llm.Generate
-		}
-		turn, err := generate(round, db, req)
-		if round.Err() != nil {
-			return Failed, nil, round.Err()
-		}
-		if err != nil {
-			return Failed, nil, errModel
-		}
-		output, err := json.Marshal(turn)
-		if err != nil || len(output) > 128<<10 {
-			return Failed, nil, errBudget
-		}
-		if err := a.validateCalls(in.Task, role, turn); err != nil {
-			return Failed, nil, err
-		}
-		return Succeeded, output, nil
-	default:
-		return Failed, nil, errAction
+	params, err := role.ModelParams.ChatParams()
+	if err != nil {
+		return Failed, nil, ErrCheckpoint
 	}
+	req := llm.Request{
+		WorkspaceID: l.run.WorkspaceID, ProviderID: role.ProviderID, ModelID: role.ModelID, ModelParams: params,
+		System: role.Prompt, Query: t.Query, Tools: a.tools(t, role), History: t.History,
+	}
+	body, err := json.Marshal(req)
+	if err != nil || len(body) > 512<<10 {
+		return Failed, nil, errBudget
+	}
+	timeout, err := role.RoundTimeout()
+	if err != nil {
+		return Failed, nil, ErrCheckpoint
+	}
+	round := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		round, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	generate := s.generate
+	if generate == nil {
+		generate = llm.GenerateStreamWithThinking
+	}
+	turn, err := generateTurn(round, db, l, a, req, generate)
+	if round.Err() != nil {
+		return Failed, nil, round.Err()
+	}
+	if err != nil {
+		if errors.Is(err, ErrLeaseLost) {
+			return "", nil, err
+		}
+		if errors.Is(err, ErrDenied) || errors.Is(err, errBudget) {
+			return Failed, nil, err
+		}
+		return Failed, nil, errModel
+	}
+	output, err := json.Marshal(turn)
+	if err != nil || len(output) > 128<<10 {
+		return Failed, nil, errBudget
+	}
+	if err := a.validateCalls(in.Task, role, turn); err != nil {
+		return Failed, nil, err
+	}
+	l.finalText = turn.Text
+	return Succeeded, output, nil
 }

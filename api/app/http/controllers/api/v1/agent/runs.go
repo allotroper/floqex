@@ -101,7 +101,8 @@ func Control(c *gin.Context) {
 // Disconnect only ends this reader, never the task or other subscriptions.
 func Events(c *gin.Context) {
 	var input struct {
-		After int64 `json:"after_seq"`
+		After  int64 `json:"after_seq"`
+		Stream bool  `json:"stream"`
 	}
 	if !read(c, &input) {
 		return
@@ -124,6 +125,10 @@ func Events(c *gin.Context) {
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Accel-Buffering", "no")
 	c.Writer.Flush()
+	if input.Stream {
+		streamRun(c, s, owner, v)
+		return
+	}
 	tick := time.NewTicker(750 * time.Millisecond)
 	defer tick.Stop()
 	timeout := time.NewTimer(25 * time.Second)
@@ -159,6 +164,58 @@ func Events(c *gin.Context) {
 		case <-timeout.C:
 			return
 		case <-tick.C:
+		}
+	}
+}
+
+// Live readers start from an authoritative view on every connection. A slow
+// reader can skip intermediate chunks without dropping any text or commands.
+func streamRun(c *gin.Context, s *harness.Service, owner model.Scope, v harness.RunView) {
+	ctx := c.Request.Context()
+	tick := time.NewTicker(120 * time.Millisecond)
+	heartbeat := time.NewTicker(10 * time.Second)
+	timeout := time.NewTimer(25 * time.Second)
+	defer tick.Stop()
+	defer heartbeat.Stop()
+	defer timeout.Stop()
+	snapshot := func() {
+		response.StreamData(c, gin.H{"run_id": v.RunID, "type": "run.snapshot", "data": v})
+	}
+	snapshot()
+	for v.Status == harness.Queued || v.Status == harness.Running {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timeout.C:
+			return
+		case <-heartbeat.C:
+			if _, err := c.Writer.WriteString(": keep-alive\n\n"); err != nil {
+				return
+			}
+			c.Writer.Flush()
+		case <-tick.C:
+			deltas, refresh, err := s.Preview(ctx, owner, v)
+			if err != nil {
+				return
+			}
+			if refresh {
+				v, err = s.Snapshot(ctx, owner, v.RunID)
+				if err != nil {
+					return
+				}
+				snapshot()
+				continue
+			}
+			for _, d := range deltas {
+				kind := "step.delta"
+				if d.Thinking {
+					kind = "step.thinking"
+					v.Steps[d.Position].Thinking += d.Text
+				} else {
+					v.Steps[d.Position].Text += d.Text
+				}
+				response.StreamData(c, gin.H{"run_id": v.RunID, "type": kind, "data": d})
+			}
 		}
 	}
 }

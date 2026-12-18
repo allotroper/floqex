@@ -45,6 +45,7 @@ export interface PlazaChatConversation {
 
 export interface PlazaChatMessage {
   id: string
+  run_id?: string
   conversation_id?: string
   role: string
   content: string
@@ -156,12 +157,14 @@ interface DatasetsData {
   pager?: Pager
 }
 
-export interface CreateAppBody {
+export type CreateAppBody = {
   name: string
-  mode: 'normal' | 'workflow' | 'harness'
   description?: string
-  workflow_template?: 'knowledge_qa' | 'full_conversation' | 'summary'
-}
+} & (
+  | { mode: 'normal' }
+  | { mode: 'workflow'; workflow_template?: 'knowledge_qa' | 'full_conversation' | 'summary' }
+  | { mode: 'harness'; harness_template?: 'meeting_notes' | 'proposal_review' | 'copywriting' }
+)
 
 export interface UpdateAppBody {
   name: string

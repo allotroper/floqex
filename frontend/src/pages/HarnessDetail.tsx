@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ComponentProps } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { ArrowLeft, Bot, ChevronRight, GitFork, MessageCircle, Network, Play, Plus, RefreshCw, Save, SlidersHorizontal, Trash2, Users, X } from 'lucide-react'
 import { useAuth } from '@/contexts/AuthContext'
@@ -11,9 +11,10 @@ import Checkbox from '@/components/Checkbox'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import PublishMenu from '@/components/PublishMenu'
 import Select from '@/components/Select'
-import WorkspaceGroupedModelSelect from '@/components/WorkspaceGroupedModelSelect'
+import RoleSettings, { invalidField, sameSettings, type RolePanel } from './harness/RoleSettings'
 import RoleGraph from './harness/RoleGraph'
 import RunProgress from './harness/RunProgress'
+import { publicText } from './harness/runStream'
 import TaskPolicy from './harness/TaskPolicy'
 import { useHarnessRun } from './harness/useHarnessRun'
 import './harness/editor.css'
@@ -24,14 +25,10 @@ const limits = [
   ['max_children', '最多子任务数', 16],
 ] as const
 
-const presets = [
-  { name: '调研员', prompt: '核对任务提供的资料，逐项列出关键事实、依据和还需要确认的信息。', tools: [] },
-  { name: '核价员', prompt: '根据每件月费、数量和月数调用核价工具计算总价。缺少输入时列出待确认的项目。', tools: ['quote'] },
-]
+const researcher = { name: '调研员', prompt: '核对任务提供的资料，逐项列出关键事实、依据和还需要确认的信息。' }
 
 function validate(draft: HarnessDraft) {
   const roles = [draft.root_role, ...draft.roles]
-  if (roles.some(role => !role.name.trim())) return '请为每个角色填写名称'
   for (const [key, label, upper] of limits) {
     const n = draft.limits[key]
     if (!Number.isInteger(n) || n < 1 || n > upper) return `${label}需为 1 到 ${upper} 的整数`
@@ -78,6 +75,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   const [targets, setTargets] = useState<ReleasedApp[]>([])
   const [targetsFailed, setTargetsFailed] = useState(false)
   const [selected, setSelected] = useState('root')
+  const [rolePanels, setRolePanels] = useState(new Map<string, RolePanel>())
   const [confirmation, setConfirmation] = useState<Confirmation>()
   const [dirty, setDirty] = useState(false)
   const [pending, setPending] = useState('')
@@ -87,6 +85,19 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   const [query, setQuery] = useState('')
   const task = useHarnessRun(workspace, app, 'debug')
   const [panel, setPanel] = useState<'role' | 'graph' | 'limits' | 'debug'>(task.active ? 'debug' : 'role')
+  const inspector = useRef<HTMLElement>(null)
+  const followDebug = useRef(true)
+  useLayoutEffect(() => {
+    followDebug.current = true
+  }, [panel, task.run?.run_id])
+  useLayoutEffect(() => {
+    const el = inspector.current
+    if (panel === 'debug' && task.run && el && followDebug.current) el.scrollTop = el.scrollHeight
+  }, [panel, task.run])
+  useLayoutEffect(() => {
+    if (panel === 'role' && inspector.current) inspector.current.scrollTop = 0
+  }, [panel, selected])
+
   const mounted = useRef(false)
   const api = harnessApi(workspace, app)
 
@@ -119,6 +130,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
       if (meta.data.data?.mode !== 'harness' || !config.data.data?.root_role) throw new Error('无法读取 Harness 草稿')
       setName(meta.data.data.name)
       setDraft(config.data.data)
+      setRolePanels(new Map())
       setProviders(models.data.data ?? [])
       setSelected('root')
       setConfirmation(undefined)
@@ -156,6 +168,10 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   const publishedGroup = '工作空间已发布的 Harness'
   const disabled = !!pending
   const debug = panel === 'debug'
+  const rolePanel = rolePanels.get(role.id) ?? {}
+  function changePanel(id: string, next: RolePanel) {
+    setRolePanels(previous => new Map(previous).set(id, next))
+  }
 
   function edit(next: HarnessDraft) {
     if (disabled) return
@@ -175,20 +191,21 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     setPanel('role')
   }
 
-  function add(parent: string, preset?: typeof presets[number]) {
+  function add(parent: string, preset?: Pick<Role, 'name' | 'prompt'>) {
     if (data.roles.length >= 16) return
     let number = 1
     while (roles.some(r => r.id === `role_${number}`)) number++
-    const child = { id: `role_${number}`, name: `子智能体 ${number}`, prompt: '', tools: [], required: true, provider_id: '', model_id: '', ...preset }
+    const child = { id: `role_${number}`, name: `子智能体 ${number}`, prompt: '', required: true, provider_id: '', model_id: '', ...preset }
     edit({ ...data, roles: [...data.roles, child], delegations: [...data.delegations, { from: parent, to: child.id }] })
     select(child.id)
   }
 
   function changeTarget(id: string) {
-    if (id && !role.app_id && (role.prompt || role.model_id || role.tools.length || role.allow_temporary)) {
+    if (id && !role.app_id && (role.prompt || role.model_id || role.allow_temporary ||
+      role.model_params || Object.keys(rolePanel.inputs ?? {}).some(k => k !== 'timeout_seconds'))) {
       setConfirmation({
         title: '确认引用已发布的智能体？',
-        description: '引用后将清除当前角色的本地模型、指令和工具配置。',
+        description: '引用后将清除当前角色的本地模型、参数和指令，并关闭创建临时助手的权限。',
         confirmText: '确认引用',
         onConfirm: () => applyTarget(id),
       })
@@ -200,7 +217,8 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   function applyTarget(id: string) {
     const target = targets.find(t => t.app_id === id)
     const name = target && role.name.startsWith('子智能体 ') ? target.name : role.name
-    update({ name, prompt: '', tools: [], provider_id: '', model_id: '', app_id: id || undefined,
+    changePanel(role.id, { ...rolePanel, inputs: { timeout_seconds: rolePanel.inputs?.timeout_seconds } })
+    update({ name, prompt: '', provider_id: '', model_id: '', model_params: undefined, app_id: id || undefined,
       version_id: undefined, follow_latest: id ? false : undefined, allow_temporary: undefined })
   }
 
@@ -217,6 +235,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   function removeRole(id: string) {
     const layout = { ...data.layout }
     delete layout[id]
+    const remaining = new Map(rolePanels)
+    remaining.delete(id)
+    setRolePanels(remaining)
     edit({ ...data, layout, roles: data.roles.filter(r => r.id !== id),
       delegations: data.delegations.filter(e => e.from !== id && e.to !== id) })
     select('root')
@@ -234,6 +255,24 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
 
   async function apply(action: '保存' | '发布' | '调试') {
     if (pending) return
+    for (const item of roles) {
+      const state = rolePanels.get(item.id)
+      const field = invalidField(state)
+      if (!field) continue
+      const timeout = field === 'timeout_seconds'
+      select(item.id)
+      changePanel(item.id, { ...state, expanded: { ...state?.expanded, ...(timeout ? { agent: true } : { model: true, params: true }) } })
+      setError(`请检查「${item.name || '未命名角色'}」的${timeout ? '模型调用超时设置' : '模型参数'}`)
+      requestAnimationFrame(() => inspector.current?.querySelector<HTMLInputElement>('#he-' + field)?.focus())
+      return
+    }
+    const unnamed = roles.find(item => !item.name.trim())
+    if (unnamed) {
+      select(unnamed.id)
+      setError('请为每个角色填写名称')
+      requestAnimationFrame(() => inspector.current?.querySelector<HTMLInputElement>('#he-role-name')?.focus())
+      return
+    }
     const message = validate(data)
     if (message) {
       setError(message)
@@ -241,6 +280,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     }
     if (action !== '保存' && !data.root_role.model_id) {
       select('root')
+      const state = rolePanels.get('root')
+      changePanel('root', { ...state, expanded: { ...state?.expanded, model: true } })
+      requestAnimationFrame(() => inspector.current?.querySelector<HTMLButtonElement>('.he-groups .tf-select-trigger')?.focus())
       setError('请先为主智能体选择语言模型')
       return
     }
@@ -253,7 +295,12 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
         if (!mounted.current) return
         current = res.data.data
         if (!current?.root_role || current.revision <= data.revision) throw new Error('草稿版本未更新，请重新加载')
+        const saved = [current.root_role, ...current.roles]
+        if (roles.some(item => !sameSettings(item, saved.find(r => r.id === item.id)))) {
+          throw new Error('保存结果与角色参数或超时设置不一致，请重新加载草稿后核对')
+        }
         setDraft(current)
+        setRolePanels(previous => new Map([...previous].map(([id, state]) => [id, { expanded: state.expanded }])))
         setDirty(false)
       }
       if (action === '发布') {
@@ -327,9 +374,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
             <Plus size={15} />添加角色
           </button>
           <div className="he-presets"><small>快速添加</small>
-            {presets.map(p => <button key={p.name} aria-label={'快速添加' + p.name} onClick={() => add('root', p)} disabled={disabled || data.roles.length >= 16}>
-              <Plus size={13} />{p.name}
-            </button>)}
+            <button aria-label="快速添加调研员" onClick={() => add('root', researcher)} disabled={disabled || data.roles.length >= 16}>
+              <Plus size={13} />{researcher.name}
+            </button>
           </div>
           <button className="he-settings" aria-pressed={panel === 'limits'} onClick={() => setPanel('limits')}>
             <SlidersHorizontal size={17} />运行策略<ChevronRight size={14} />
@@ -338,7 +385,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
         <div className="he-graph">
           <RoleGraph draft={data} selected={role.id} onSelect={panel === 'graph' ? setSelected : select} onChange={edit} disabled={disabled} />
         </div>
-        <aside className="he-inspector">
+        <aside className="he-inspector" ref={inspector} onScroll={({ currentTarget: el }) => {
+          if (debug) followDebug.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64
+        }}>
           <div className="he-section">
             <h2>{debug ? '草稿调试' : panel === 'limits' ? '运行策略' : root ? '主智能体' : '子智能体'}</h2>
             {(debug || panel === 'limits') ? <button className="he-icon" aria-label="返回角色设置" onClick={() => setPanel('role')}><X size={17} /></button>
@@ -353,9 +402,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
             </div>
             <button className="btn btn-primary" disabled={!query.trim() || task.busy || task.active || disabled} onClick={() => void apply('调试')}>
               <Play size={15} />{dirty ? '保存并运行' : '开始运行'}</button>
-            <RunProgress task={task} />
             {task.run?.query && <div className="he-answer"><h3>任务</h3>{task.run.query}</div>}
-            {task.run?.answer && <div className="he-answer"><h3>{task.run.status === 'succeeded' ? '运行结果' : '部分结果'}</h3>{task.run.answer}</div>}
+            <RunProgress task={task} />
+            {task.run?.answer && !task.active && <div className="he-answer"><h3>{task.run.status === 'succeeded' ? '运行结果' : '部分结果'}</h3>{publicText(task.run.answer)}</div>}
           </div> : panel === 'limits' ? <fieldset className="he-fields" disabled={disabled}>
             {limits.map(([key, label, max]) => <label key={key}>{label} <small>1–{max}</small>
               <input type="number" min={1} max={max} value={data.limits[key] || ''} onChange={e => edit({
@@ -374,7 +423,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
               />
             </div>
           </fieldset> : <fieldset className="he-fields" disabled={disabled}>
-            <label>角色名称<input type="text" maxLength={128} value={role.name} onChange={e => update({ name: e.target.value })} /></label>
+            <label>角色名称<input id="he-role-name" type="text" maxLength={128} value={role.name} onChange={e => update({ name: e.target.value })} /></label>
             {!root && <div className="he-select-field">
               <label htmlFor="he-role-source">角色来源</label>
               <Select id="he-role-source" aria-label="角色来源" disabled={disabled}
@@ -391,28 +440,14 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
               />
               {hasDelegations && <small>请先移除此角色发出的委派，再改为引用。</small>}
             </div>}
-            {role.app_id ? <>
+            {role.app_id && <>
               <Checkbox label="每次运行跟随最新发布版本" checked={!!role.follow_latest}
                 onChange={checked => update({ follow_latest: checked, version_id: undefined })} />
               {!role.follow_latest && <small>{role.version_id ? '已固定发布版本' : '保存时将固定当前发布版本'}</small>}
-            </> : <>
-              <div>
-              <WorkspaceGroupedModelSelect key={role.id} workspaceId={workspace} providers={providers} modelType="llm"
-                label="语言模型" placeholder={root ? '请选择语言模型' : '沿用主智能体的模型'}
-                value={role} disabled={disabled} onProvidersUpdated={setProviders}
-                onChange={m => update({ provider_id: m.provider_id ?? '', model_id: m.model_id ?? '' })} />
-              {!root && role.model_id && <button className="he-link" onClick={() => update({ provider_id: '', model_id: '' })}>改为沿用主智能体模型</button>}
-              </div>
-            <label>角色指令<textarea rows={7} placeholder={root ? '描述目标、何时委派任务，以及如何汇总各角色的结果。' : '说明该角色负责什么，以及需要交付的结果。'}
-              maxLength={16384} value={role.prompt} onChange={e => update({ prompt: e.target.value })} /></label>
-            <Checkbox label="允许使用核价工具" checked={role.tools.includes('quote')}
-              onChange={checked => update({ tools: checked ? ['quote'] : [] })} />
-            <Checkbox label="允许创建临时助手" checked={!!role.allow_temporary}
-              onChange={checked => update({ allow_temporary: checked })} />
             </>}
-            {!root && <Checkbox label="设为必需角色" checked={role.required}
-              onChange={checked => update({ required: checked })} />}
-            {!role.app_id && <button className="btn btn-secondary" disabled={data.roles.length >= 16} onClick={() => add(role.id)}><Plus size={15} />添加下级角色</button>}
+            <RoleSettings key={role.id} role={role} workspace={workspace} providers={providers} setProviders={setProviders}
+              panel={rolePanel} changePanel={next => changePanel(role.id, next)} update={update} disabled={disabled}
+              canAdd={data.roles.length < 16} onAdd={() => add(role.id)} />
           </fieldset>}
         </aside>
       </div>

@@ -11,6 +11,28 @@ import (
 )
 
 func (p *Service) HarnessRound(ctx context.Context, req *pb.HarnessRoundRequest) (*pb.HarnessRoundResponse, error) {
+	return harnessRound(ctx, req, nil, nil)
+}
+
+func (p *Service) HarnessRoundStream(req *pb.HarnessRoundRequest, stream pb.InferenceService_HarnessRoundStreamServer) error {
+	// Old workers treat an unknown delta as an invalid empty frame. This
+	// capability flag never changes what we ask the model to generate.
+	var onThinking func(string) error
+	if req.GetIncludeThinking() {
+		onThinking = func(text string) error {
+			return stream.Send(&pb.HarnessRoundResponse{ThinkingDelta: text})
+		}
+	}
+	final, err := harnessRound(stream.Context(), req, func(text string) error {
+		return stream.Send(&pb.HarnessRoundResponse{TextDelta: text})
+	}, onThinking)
+	if err != nil {
+		return err
+	}
+	return stream.Send(final)
+}
+
+func harnessRound(ctx context.Context, req *pb.HarnessRoundRequest, onText, onThinking func(string) error) (*pb.HarnessRoundResponse, error) {
 	model := req.GetModel()
 	var tools []chat.Tool
 	for _, t := range req.GetTools() {
@@ -24,7 +46,7 @@ func (p *Service) HarnessRound(ctx context.Context, req *pb.HarnessRoundRequest)
 		}
 		history = append(history, t)
 	}
-	t, err := chat.GenerateRound(ctx, model.GetProvider(), chatInput(model), tools, history)
+	t, err := chat.GenerateRoundWithPreviews(ctx, model.GetProvider(), chatInput(model), tools, history, onText, onThinking)
 	if errors.Is(err, chat.ErrRoundInput) {
 		return nil, status.Error(codes.InvalidArgument, "invalid harness request")
 	}

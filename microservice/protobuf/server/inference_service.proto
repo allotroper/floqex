@@ -62,11 +62,17 @@ message HarnessRoundRequest {
   ChatGenerateWorkerRequest model = 1;
   repeated HarnessTool tools = 2;
   repeated HarnessTurn history = 3;
+  // Opt in only when the streaming client understands separate thinking frames.
+  bool include_thinking = 4;
 }
 
 message HarnessRoundResponse {
   HarnessTurn turn = 1;
   bool done = 2;
+  // Public answer text only. A stream ends with one complete turn and done=true.
+  string text_delta = 3;
+  // Optional provider-visible progress, never part of turn text or history.
+  string thinking_delta = 4;
 }
 
 service InferenceService{
@@ -74,4 +80,5 @@ service InferenceService{
   rpc ChatGenerateStreamWorker(ChatGenerateWorkerRequest) returns (stream ChatGenerateWorkerResponse);
   rpc ChatGenerateWorker(ChatGenerateWorkerRequest) returns (ChatGenerateWorkerResponse);
   rpc CodeExecuteWorker(CodeExecuteWorkerRequest) returns (CodeExecuteWorkerResponse);
+  rpc HarnessRoundStream(HarnessRoundRequest) returns (stream HarnessRoundResponse);
 }

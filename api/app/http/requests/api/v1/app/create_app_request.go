@@ -5,6 +5,7 @@ import (
 	"github.com/thedevsaddam/govalidator"
 
 	"github.com/allotroper/floqex/api/app/http/requests"
+	"github.com/allotroper/floqex/api/app/models/core_app"
 )
 
 type CreateAppRequest struct {
@@ -13,6 +14,7 @@ type CreateAppRequest struct {
 	Mode             string `json:"mode" valid:"mode"`
 	Description      string `json:"description" valid:"description"`
 	WorkflowTemplate string `json:"workflow_template"`
+	HarnessTemplate  string `json:"harness_template"`
 }
 
 func CreateApp(data interface{}, c *gin.Context) map[string][]string {
@@ -34,5 +36,15 @@ func CreateApp(data interface{}, c *gin.Context) map[string][]string {
 			"required:模式为必填项",
 		},
 	}
-	return requests.Validation(data, rules, messages)
+	if errs := requests.Validation(data, rules, messages); len(errs) > 0 {
+		return errs
+	}
+	req := data.(*CreateAppRequest)
+	if req.WorkflowTemplate != "" && req.Mode != core_app.AppModeWorkflow {
+		return map[string][]string{"workflow_template": {"工作流模板仅适用于工作流智能体"}}
+	}
+	if req.HarnessTemplate != "" && req.Mode != core_app.AppModeHarness {
+		return map[string][]string{"harness_template": {"Harness 模板仅适用于 Harness 智能体"}}
+	}
+	return nil
 }

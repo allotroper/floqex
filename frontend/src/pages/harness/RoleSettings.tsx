@@ -1,0 +1,172 @@
+import { useId, type ReactNode } from 'react'
+import { ChevronRight, Cpu, FileText, GitFork, Plus, Settings2, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import type { Role, RoleModelParams } from '@/api/harness'
+import type { Provider } from '@/api/workspace'
+import Checkbox from '@/components/Checkbox'
+import WorkspaceGroupedModelSelect from '@/components/WorkspaceGroupedModelSelect'
+
+const parameters = [
+  { key: 'temperature', label: '温度', range: '0 – 1' },
+  { key: 'top_p', label: 'Top P', range: '0 – 1' },
+  { key: 'max_tokens', label: '最大 Tokens', range: '1 – 128000' },
+] as const
+type Parameter = typeof parameters[number]['key']
+export type RoleField = Parameter | 'timeout_seconds'
+type Group = 'model' | 'params' | 'prompt' | 'team' | 'agent'
+
+// Expansion and unfinished input belong to the editor, never the published role.
+export interface RolePanel {
+  expanded?: Partial<Record<Group, boolean>>
+  inputs?: Partial<Record<RoleField, string>>
+}
+
+function valid(field: RoleField, value: string) {
+  if (value === '') return true
+  if (field === 'timeout_seconds') return /^\d+$/.test(value) && Number(value) <= 9_223_372_036
+  if (field === 'max_tokens') return /^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 128000
+  return /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value) && Number(value) <= 1
+}
+
+export function invalidField(panel?: RolePanel) {
+  const inputs = panel?.inputs
+  if (!inputs) return
+  return (Object.keys(inputs) as RoleField[]).find(field => !valid(field, inputs[field] ?? ''))
+}
+
+export function sameSettings(role: Role, saved?: Role) {
+  if (!saved || (role.timeout_seconds ?? 0) !== (saved.timeout_seconds ?? 0)) return false
+  if (role.model_params?.enable_thinking !== saved.model_params?.enable_thinking) return false
+  return parameters.every(({ key }) => role.model_params?.[key] === saved.model_params?.[key])
+}
+
+function Section({ title, icon: Icon, summary, open, toggle, children }: {
+  title: string; icon: LucideIcon; summary?: string; open: boolean; toggle: () => void; children: ReactNode
+}) {
+  const id = useId()
+  return <section className="he-group">
+    <h3>
+      <button type="button" aria-expanded={open} aria-controls={id}
+        aria-describedby={!open && summary ? id + '-summary' : undefined} onClick={toggle}>
+        <Icon size={16} aria-hidden />
+        {title}
+        <small id={id + '-summary'} aria-hidden title={summary}>{!open && summary}</small>
+        <ChevronRight size={15} aria-hidden />
+      </button>
+    </h3>
+    <div id={id} hidden={!open} className="he-group-body">{open && children}</div>
+  </section>
+}
+
+interface SettingsProps {
+  role: Role
+  panel: RolePanel
+  changePanel: (next: RolePanel) => void
+  update: (patch: Partial<Role>) => void
+  workspace: string
+  providers: Provider[]
+  setProviders: (list: Provider[]) => void
+  disabled: boolean
+  canAdd: boolean
+  onAdd: () => void
+}
+
+export default function RoleSettings({ role, panel, changePanel, update, workspace, providers, setProviders, disabled, canAdd, onAdd }: SettingsProps) {
+  const root = role.id === 'root'
+  const params = role.model_params
+  const { expanded = {}, inputs = {} } = panel
+  const timeout = inputs.timeout_seconds ?? String(role.timeout_seconds || '')
+  const timeoutValid = valid('timeout_seconds', timeout)
+  const model = providers.find(p => p.id === role.provider_id)?.models?.find(m => m.id === role.model_id)
+  const group = (key: Group) => {
+    const open = expanded[key] ?? (key !== 'agent' && key !== 'params')
+    return { open, toggle: () => changePanel({ ...panel, expanded: { ...expanded, [key]: !open } }) }
+  }
+  const paramGroup = group('params')
+  const paramId = useId()
+
+  function setParams(next: RoleModelParams) {
+    update({ model_params: Object.values(next).some(v => v !== undefined) ? next : undefined })
+  }
+
+  function input(field: RoleField, value: string) {
+    changePanel({ ...panel, inputs: { ...inputs, [field]: value } })
+    // Preserve invalid input across role switches, while keeping it off the wire.
+    if (!valid(field, value)) return update({})
+    if (field === 'timeout_seconds') return update({ timeout_seconds: Number(value) || undefined })
+    setParams({ ...params, [field]: value === '' ? undefined : Number(value) })
+  }
+
+  return <div className="he-groups">
+    {!role.app_id && <>
+      <Section title="模型配置" icon={Cpu} {...group('model')}
+        summary={model?.model_name ?? (root ? '未选择' : '沿用主模型')}>
+        <div>
+          <WorkspaceGroupedModelSelect key={role.id} workspaceId={workspace} providers={providers} modelType="llm"
+            label="语言模型" placeholder={root ? '请选择语言模型' : '沿用主智能体的模型'}
+            value={role} disabled={disabled} onProvidersUpdated={setProviders}
+            onChange={m => update({ provider_id: m.provider_id ?? '', model_id: m.model_id ?? '' })}
+            selectTrailing={<button type="button" className="he-params-toggle" aria-label="模型参数"
+              aria-expanded={paramGroup.open} aria-controls={paramId} onClick={paramGroup.toggle}>
+              <SlidersHorizontal size={14} aria-hidden />参数
+              {params && <i aria-hidden />}
+            </button>} />
+          {!root && role.model_id && <button type="button" className="he-link"
+            onClick={() => update({ provider_id: '', model_id: '' })}>改为沿用主智能体模型</button>}
+        </div>
+        <div id={paramId} hidden={!paramGroup.open} className="he-params">
+          <div className="he-params-heading">
+            模型参数
+            <button type="button" className="he-link" onClick={() => {
+              changePanel({ ...panel, inputs: { timeout_seconds: inputs.timeout_seconds } })
+              update({ model_params: undefined })
+            }}>恢复默认</button>
+          </div>
+          {parameters.map(({ key, label, range }) => {
+            const value = inputs[key] ?? String(params?.[key] ?? '')
+            const bad = !valid(key, value)
+            return <div className="he-param" key={key}>
+              <label htmlFor={'he-' + key}>{label}</label>
+              <input id={'he-' + key} type="text" inputMode={key === 'max_tokens' ? 'numeric' : 'decimal'}
+                autoComplete="off" placeholder={range} value={value} aria-invalid={bad}
+                aria-describedby={bad ? 'he-error-' + key : undefined} onChange={e => input(key, e.target.value)} />
+              {bad && <small id={'he-error-' + key}>请输入 {range} {key === 'max_tokens' ? '的整数' : '之间的数值'}</small>}
+            </div>
+          })}
+          <Checkbox label="思考模式" checked={!!params?.enable_thinking}
+            onChange={checked => setParams({ ...params, enable_thinking: checked })} />
+          <small>留空沿用默认值。开启思考模式后，只有模型返回思考过程或摘要时才会显示。</small>
+        </div>
+      </Section>
+      <Section title="角色指令" icon={FileText} {...group('prompt')} summary={role.prompt ? '已填写' : '未填写'}>
+        <textarea rows={7} aria-label="角色指令" placeholder={root ? '描述目标、何时委派任务，以及如何汇总各角色的结果。' : '说明该角色负责什么，以及需要交付的结果。'}
+          maxLength={16384} value={role.prompt} onChange={e => update({ prompt: e.target.value })} />
+      </Section>
+    </>}
+    <Section title="协作设置" icon={GitFork} {...group('team')}>
+      {!role.app_id && <Checkbox label="允许创建临时助手" checked={!!role.allow_temporary}
+        onChange={checked => update({ allow_temporary: checked })} />}
+      {!root && <Checkbox label="设为必需角色" checked={role.required}
+        onChange={checked => update({ required: checked })} />}
+      {!role.app_id && <button type="button" className="btn btn-secondary" disabled={!canAdd} onClick={onAdd}>
+        <Plus size={15} />添加下级角色</button>}
+    </Section>
+    <Section title="智能体配置" icon={Settings2} {...group('agent')}>
+      <div className="he-timeout">
+        <label htmlFor="he-timeout_seconds">单轮模型调用超时</label>
+        <div className="he-timeout-input">
+          <input id="he-timeout_seconds" type="text" inputMode="numeric" autoComplete="off"
+            placeholder={role.app_id ? '沿用所选智能体的时限' : '不限时'}
+            aria-describedby="he-timeout-unit he-timeout-hint" aria-invalid={!timeoutValid}
+            value={timeout} onChange={e => input('timeout_seconds', e.currentTarget.value)} />
+          <span id="he-timeout-unit">秒</span>
+        </div>
+        <small id="he-timeout-hint">
+          {!timeoutValid ? '请输入 0 到 9223372036 之间的整数，或留空' :
+            role.app_id ? '留空或填 0 沿用所选智能体的时限。两边都设置时取较短值。' :
+            '留空或填 0 不限时。等待其他角色不计时。'}
+          {timeoutValid && !role.app_id && role.allow_temporary && <><br />临时助手沿用此设置。</>}
+        </small>
+      </div>
+    </Section>
+  </div>
+}

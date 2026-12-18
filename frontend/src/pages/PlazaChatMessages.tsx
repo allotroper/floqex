@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useState } from 'react'
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Check, ChevronDown, CircleCheck, CircleX, Copy, Lightbulb, LoaderCircle, Sparkles } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
@@ -7,6 +7,7 @@ import { showToast } from '@/utils/toast'
 
 export type ChatMessage = {
   id: string
+  runId?: string
   role: 'assistant' | 'user'
   content: string
   /** ISO 8601，来自服务端 created_at 或本地发送时刻 */
@@ -208,15 +209,16 @@ interface Props {
   appName: string
   userName: string
   running: boolean
+  renderRun?: (runId: string) => ReactNode
 }
 
-export default function PlazaChatMessages({ messages, appName, userName, running }: Props) {
+export default function PlazaChatMessages({ messages, appName, userName, running, renderRun }: Props) {
   const today = messageCalendarKey(new Date().toISOString())
   return messages.map((message, index) => {
     const day = messageCalendarKey(message.sentAt)
     const previous = index ? messageCalendarKey(messages[index - 1].sentAt) : today
     return (
-      <Fragment key={message.id}>
+      <Fragment key={message.runId ? message.runId + ':' + message.role : message.id}>
         {day && day !== previous && (
           <div className="plaza-day" role="separator">{day === today ? '今天' : formatPlazaDateDividerLabel(day)}</div>
         )}
@@ -225,6 +227,7 @@ export default function PlazaChatMessages({ messages, appName, userName, running
           name={message.role === 'user' ? userName : appName}
           generating={running && index === messages.length - 1}
         />
+        {message.role === 'user' && message.runId && renderRun?.(message.runId)}
       </Fragment>
     )
   })

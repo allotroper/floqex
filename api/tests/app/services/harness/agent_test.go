@@ -41,7 +41,11 @@ func setupTeam(t *testing.T, db *gorm.DB) cfg.Config {
 }
 func initTeam(t *testing.T, db *gorm.DB, scope model.Scope) cfg.Config {
 	t.Helper()
-	if err := cfg.Initialize(db, scope); err != nil {
+	blank, ok := cfg.NewTemplate("")
+	if !ok {
+		t.Fatal("missing blank team template")
+	}
+	if err := cfg.Initialize(db, scope, blank); err != nil {
 		t.Fatal(err)
 	}
 	c, err := cfg.Get(db, scope)
@@ -75,6 +79,11 @@ func agentService(t *testing.T, db *gorm.DB, fn func(llm.Request) (llm.Turn, err
 		if req.WorkspaceID != "10" || req.ProviderID != "40" || req.ModelID != "41" {
 			t.Errorf("incorrect model scope")
 		}
+		for _, tool := range req.Tools {
+			if tool.Name == "quote" {
+				t.Error("removed quote tool advertised to model")
+			}
+		}
 		return fn(req)
 	})
 	if err != nil {
@@ -105,27 +114,37 @@ func delegate(id, role, task string) llm.Call {
 	data, _ := json.Marshal(map[string]string{"role_id": role, "task": task})
 	return call(id, "delegate", string(data))
 }
-func quoteTurn() llm.Turn {
-	return llm.Turn{Calls: []llm.Call{call("q", "quote", `{"monthly_fee":100,"quantity":3,"months":12}`)}}
-}
 
 func TestAgentPlazaRecovery(t *testing.T) {
 	db := database(t)
-	c := save(t, db, owner, setupTeam(t, db))
+	c := save(t, db, owner, team(setupTeam(t, db)))
 	release := publish(t, db, owner, c)
-	in := harness.Submission{RequestID: "once", Query: "总价"}
+	in := harness.Submission{RequestID: "once", Query: "请评审迁移方案"}
+	const task = "检查回滚计划"
+	const finding = "缺少恢复演练"
+	const answer = "建议上线前补充恢复演练"
 	ctx := t.Context()
 	gen := func(req llm.Request) (llm.Turn, error) {
+		if req.System == "sub" {
+			if req.Query != task || len(req.History) != 0 || len(req.Tools) != 0 {
+				t.Error("reviewer received unexpected context or capabilities")
+			}
+			return llm.Turn{Text: finding}, nil
+		}
 		if req.System != "private prompt" {
-			t.Error("running task switched version")
+			return llm.Turn{}, errors.New("running task switched version")
 		}
 		if len(req.History) == 0 {
-			return quoteTurn(), nil
+			if len(req.Tools) != 1 || req.Tools[0].Name != "delegate" {
+				t.Error("expected only the configured delegation capability")
+			}
+			return llm.Turn{Calls: []llm.Call{delegate("review", "reviewer", task)}}, nil
 		}
-		if len(req.History) != 1 || len(req.History[0].Results) != 1 || !strings.Contains(req.History[0].Results[0], `"total":3600.00`) {
-			return llm.Turn{}, errors.New("lost quote")
+		if len(req.History) != 1 || len(req.History[0].Calls) != 1 || req.History[0].Calls[0].ID != "review" ||
+			len(req.History[0].Results) != 1 || req.History[0].Results[0] != finding {
+			return llm.Turn{}, errors.New("lost delegated review")
 		}
-		return llm.Turn{Text: "3 件 × 100 元 × 12 个月，共 3600 元"}, nil
+		return llm.Turn{Text: answer}, nil
 	}
 	s := agentService(t, db, gen)
 	v, err := s.SubmitAgent(ctx, member, model.OriginPlaza, in)
@@ -133,6 +152,7 @@ func TestAgentPlazaRecovery(t *testing.T) {
 		t.Fatal("submit", err)
 	}
 	c.RootRole.Prompt = "new"
+	c.Roles[0].Prompt = "new reviewer"
 	c = save(t, db, owner, c)
 	publish(t, db, owner, c)
 	replay, err := s.SubmitAgent(ctx, member, model.OriginPlaza, in)
@@ -158,10 +178,13 @@ func TestAgentPlazaRecovery(t *testing.T) {
 	}
 	runStep(t, worker(s, "before"))
 	runStep(t, worker(s, "before"))
+	count(t, db, &model.Checkpoint{}, 2)
+	count(t, db, &msg.PlazaChatMessage{}, 1)
 	s = agentService(t, db, gen)
 	runStep(t, worker(s, "after"))
 	final := snapshot(t, s, member, v.RunID)
-	if final.Status != harness.Succeeded || !strings.Contains(final.Answer, "3600") || final.VersionID != release.VersionID || len(final.Steps) != 3 {
+	if final.Status != harness.Succeeded || final.Answer != answer || final.VersionID != release.VersionID || len(final.Steps) != 3 ||
+		final.Steps[1].RoleID != "reviewer" || final.Steps[1].ParentID != "root" || final.Steps[2].TaskID != "root" {
 		t.Fatal("final", final.Status, final.ErrorCode)
 	}
 	count(t, db, &model.Checkpoint{}, 3)
@@ -174,7 +197,7 @@ func TestAgentPlazaRecovery(t *testing.T) {
 		}
 	}
 	s = agentService(t, db, func(req llm.Request) (llm.Turn, error) {
-		if !strings.Contains(req.Query, "3600") || req.System != "new" {
+		if !strings.Contains(req.Query, answer) || strings.Contains(req.Query, finding) || req.System != "new" {
 			t.Error("missing history or wrong version")
 		}
 		return llm.Turn{Text: "follow-up"}, nil

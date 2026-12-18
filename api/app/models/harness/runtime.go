@@ -25,16 +25,19 @@ func (Run) TableName() string { return "harness_runs" }
 
 // Times used for leasing are Unix milliseconds read from the database clock.
 type Step struct {
-	ID         string `gorm:"type:int8;primaryKey"`
-	RunID      string `gorm:"type:int8;not null;uniqueIndex:ux_harness_step"`
-	Position   int    `gorm:"not null;uniqueIndex:ux_harness_step"`
-	Kind       string `gorm:"size:64;not null"`
-	Effect     string `gorm:"size:16;not null"`
-	Input      string `gorm:"type:text;not null"`
-	Status     string `gorm:"size:32;not null;index:ix_harness_ready"`
-	LeaseUntil int64  `gorm:"not null;index:ix_harness_ready"`
-	LeaseEpoch int64  `gorm:"not null"`
-	LeaseOwner string `gorm:"size:128"`
+	ID             string `gorm:"type:int8;primaryKey"`
+	RunID          string `gorm:"type:int8;not null;uniqueIndex:ux_harness_step"`
+	Position       int    `gorm:"not null;uniqueIndex:ux_harness_step"`
+	Kind           string `gorm:"size:64;not null"`
+	Effect         string `gorm:"size:16;not null"`
+	Input          string `gorm:"type:text;not null"`
+	Assignment     string `gorm:"type:text" json:"-"`
+	PublicText     string `gorm:"type:text" json:"-"`
+	PublicThinking string `gorm:"type:text" json:"-"`
+	Status         string `gorm:"size:32;not null;index:ix_harness_ready"`
+	LeaseUntil     int64  `gorm:"not null;index:ix_harness_ready"`
+	LeaseEpoch     int64  `gorm:"not null"`
+	LeaseOwner     string `gorm:"size:128"`
 }
 
 func (Step) TableName() string { return "harness_steps" }

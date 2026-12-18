@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/allotroper/floqex/api/app/models/file_policy"
+	"github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
 	"github.com/allotroper/floqex/api/app/models/upload_storage"
 	"github.com/allotroper/floqex/api/database/migrations"
 	"github.com/allotroper/floqex/api/library/migrate"
@@ -43,6 +45,12 @@ func TestInstallOriginAndRepeatMigration(t *testing.T) {
 			for pass := range 2 {
 				if err := m.Up(); err != nil {
 					t.Fatal(err)
+				}
+				if !db.Migrator().HasColumn(&harness.Step{}, "Assignment") ||
+					!db.Migrator().HasColumn(&harness.Step{}, "PublicText") ||
+					!db.Migrator().HasColumn(&harness.Step{}, "PublicThinking") ||
+					!db.Migrator().HasColumn(&plaza_chat_message.PlazaChatMessage{}, "RunID") {
+					t.Fatalf("missing harness stream columns on migration pass %d", pass)
 				}
 				if !db.Migrator().HasColumn(&upload_storage.UploadStorage{}, "ContentSHA256") ||
 					!db.Migrator().HasIndex(&upload_storage.UploadStorage{}, "idx_upload_content") {

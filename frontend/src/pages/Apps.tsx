@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { BookOpen, Bot, FilePlus2, FileText, Info, MessagesSquare, Workflow, X } from 'lucide-react'
+import { BookOpen, Bot, ClipboardCheck, FilePenLine, FilePlus2, FileText, Info, MessagesSquare, NotebookPen, Workflow, X } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import ResourceList from '@/components/ResourceList'
 import { workspaceApi } from '@/api/workspace'
@@ -26,6 +26,29 @@ const workflowTemplates = [
     id: 'summary', title: '文本摘要', Icon: FileText,
     description: '概括原文并提取要点',
     hint: '运行前，请在 LLM 节点选择语言模型。',
+  },
+] as const
+
+const harnessTemplates = [
+  {
+    id: '', title: '空白团队', Icon: FilePlus2,
+    description: '从一个主智能体开始',
+    hint: '创建后可添加角色、选择模型并设置委派关系。',
+  },
+  {
+    id: 'meeting_notes', title: '会议纪要', Icon: NotebookPen,
+    description: '梳理会议决定与待办',
+    hint: '记录员提炼要点，行动项整理员列出待办。创建后请为主智能体选择模型。',
+  },
+  {
+    id: 'proposal_review', title: '方案评审', Icon: ClipboardCheck,
+    description: '评估可行性与风险',
+    hint: '方案评审员和风险分析员分别审阅方案。创建后请为主智能体选择模型。',
+  },
+  {
+    id: 'copywriting', title: '文案创作', Icon: FilePenLine,
+    description: '撰写初稿并校对润色',
+    hint: '撰稿人起草文案，审校员核对事实和措辞。创建后请为主智能体选择模型。',
   },
 ] as const
 
@@ -90,9 +113,13 @@ function CreateAgentDialog({ workspaceId, initialHarness, onClose }: { workspace
   const nameRef = useRef<HTMLInputElement>(null)
   const submitting = useRef(false)
   const [name, setName] = useState('')
-  const [template, setTemplate] = useState<(typeof workflowTemplates)[number]>(workflowTemplates[0])
-  const [harness, setHarness] = useState(initialHarness)
-  const defaultName = harness ? '未命名 Harness 智能体' : template.id ? template.title : '未命名工作流智能体'
+  const [mode, setMode] = useState<'harness' | 'workflow'>(initialHarness ? 'harness' : 'workflow')
+  const [selected, setSelected] = useState({ workflow: '', harness: '' })
+  const harness = mode === 'harness'
+  const workflowTemplate = workflowTemplates.find(item => item.id === selected.workflow) ?? workflowTemplates[0]
+  const harnessTemplate = harnessTemplates.find(item => item.id === selected.harness) ?? harnessTemplates[0]
+  const template = harness ? harnessTemplate : workflowTemplate
+  const defaultName = template.id ? template.title : harness ? '未命名 Harness 智能体' : '未命名工作流智能体'
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
 
@@ -112,12 +139,13 @@ function CreateAgentDialog({ workspaceId, initialHarness, onClose }: { workspace
     try {
       const { data } = await workspaceApi.createApp(workspaceId, {
         name: name.trim() || defaultName,
-        mode: harness ? 'harness' : 'workflow',
-        workflow_template: harness ? undefined : template.id || undefined,
+        ...(harness
+          ? { mode: 'harness', harness_template: harnessTemplate.id || undefined }
+          : { mode: 'workflow', workflow_template: workflowTemplate.id || undefined }),
       })
       if (!dialogRef.current?.open) return
       if (!data.data?.id) throw new Error('创建智能体失败')
-      navigate(`/workspaces/${workspaceId}/apps/${data.data.id}/${harness ? 'harness' : 'workflow'}`)
+      navigate(`/workspaces/${workspaceId}/apps/${data.data.id}/${mode}`)
     } catch (err) {
       submitting.current = false
       setError(getApiErrorMessage(err, '创建智能体失败'))
@@ -138,11 +166,11 @@ function CreateAgentDialog({ workspaceId, initialHarness, onClose }: { workspace
         if (!creating && event.target === event.currentTarget) onClose()
       }}
     >
-      <form onSubmit={handleSubmit}>
+      <form onSubmit={handleSubmit} onChange={() => setError('')}>
         <h2 id="create-agent-title">创建智能体</h2>
         <div className="agent-type-grid" role="radiogroup" aria-label="智能体类型">
           <label className={`agent-type-card${!harness ? ' agent-type-card--selected' : ''}`}>
-            <input type="radio" name="mode" value="workflow" checked={!harness} onChange={() => setHarness(false)} disabled={creating} />
+            <input type="radio" name="mode" value="workflow" checked={!harness} onChange={() => setMode('workflow')} disabled={creating} />
             <AgentIcon mode="workflow" inDialog />
             <span className="agent-type-card__body">
               <span className="agent-type-card__title">工作流</span>
@@ -150,11 +178,11 @@ function CreateAgentDialog({ workspaceId, initialHarness, onClose }: { workspace
             </span>
           </label>
           <label className={`agent-type-card${harness ? ' agent-type-card--selected' : ''}`}>
-            <input type="radio" name="mode" value="harness" checked={harness} onChange={() => setHarness(true)} disabled={creating} />
+            <input type="radio" name="mode" value="harness" checked={harness} onChange={() => setMode('harness')} disabled={creating} />
             <AgentIcon mode="harness" inDialog />
             <span className="agent-type-card__body">
               <span className="agent-type-card__title">Harness</span>
-              <span className="agent-type-card__subtitle">由主智能体调度角色和工具</span>
+              <span className="agent-type-card__subtitle">由主智能体协调角色分工</span>
             </span>
           </label>
         </div>
@@ -171,19 +199,19 @@ function CreateAgentDialog({ workspaceId, initialHarness, onClose }: { workspace
             disabled={creating}
           />
         </div>
-        {!harness && <fieldset className="agent-templates" disabled={creating}>
-          <legend className="agent-create-form__label">工作流模板</legend>
+        <fieldset className="agent-templates" disabled={creating}>
+          <legend className="agent-create-form__label">{harness ? 'Harness 模板' : '工作流模板'}</legend>
           <div className="agent-templates__grid">
-            {workflowTemplates.map((item) => (
+            {(harness ? harnessTemplates : workflowTemplates).map((item) => (
               <label key={item.id} className="agent-template">
                 <item.Icon size={18} aria-hidden />
                 <span className="agent-template__title">{item.title}</span>
                 <input
                   type="radio"
-                  name="workflow-template"
+                  name={`${mode}-template`}
                   value={item.id}
                   checked={template.id === item.id}
-                  onChange={() => setTemplate(item)}
+                  onChange={() => setSelected({ ...selected, [mode]: item.id })}
                 />
                 <span className="agent-template__description">{item.description}</span>
               </label>
@@ -192,7 +220,7 @@ function CreateAgentDialog({ workspaceId, initialHarness, onClose }: { workspace
           <div className="agent-templates__hint" aria-live="polite">
             <Info size={14} aria-hidden />{template.hint}
           </div>
-        </fieldset>}
+        </fieldset>
         {error && <div className="error-msg agent-create-error" role="alert">{error}</div>}
         <div className="modal-actions agent-create-actions">
           <button type="submit" className="btn btn-primary" disabled={creating}>

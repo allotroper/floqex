@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"errors"
 
 	"github.com/allotroper/floqex/api/app/exceptions"
@@ -55,8 +56,8 @@ func (con *AppController) Store(c *gin.Context) {
 	}
 
 	appModel, err := app.CreateApp(request.WorkspaceId, auth.CurrentUser(c),
-		request.Name, request.Mode, request.Description, request.WorkflowTemplate)
-	if errors.Is(err, exceptions.ErrInvalidWorkflowTemplate) {
+		request.Name, request.Mode, request.Description, cmp.Or(request.WorkflowTemplate, request.HarnessTemplate))
+	if errors.Is(err, exceptions.ErrInvalidWorkflowTemplate) || errors.Is(err, exceptions.ErrInvalidHarnessTemplate) {
 		response.Error(c, err)
 		return
 	}

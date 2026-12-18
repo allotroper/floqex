@@ -64,18 +64,17 @@ func (s *stub) HarnessRound(ctx context.Context, req *pb.HarnessRoundRequest) (*
 	case "unknown":
 		out.Turn.Calls = []*pb.HarnessCall{{Id: "a", Name: "write", Arguments: []byte("{}")}}
 	case "bad-args":
-		out.Turn.Calls = []*pb.HarnessCall{{Id: "a", Name: "quote", Arguments: []byte("[]")}}
+		out.Turn.Calls = []*pb.HarnessCall{{Id: "a", Name: "example_tool", Arguments: []byte("[]")}}
 	case "already-used":
-		out.Turn.Calls = []*pb.HarnessCall{{Id: "second", Name: "quote", Arguments: []byte("{}")}}
+		out.Turn.Calls = []*pb.HarnessCall{{Id: "second", Name: "example_tool", Arguments: []byte("{}")}}
 	case "old-service":
 		return nil, status.Error(codes.Unimplemented, "private detail")
 	}
 	return out, nil
 }
 
-func TestHarnessModelGenerate(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
+func modelFixture(t *testing.T, fake pb.InferenceServiceServer) (*gorm.DB, llm.Request) {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +83,7 @@ func TestHarnessModelGenerate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer sqlDB.Close()
+	t.Cleanup(func() { sqlDB.Close() })
 	sqlDB.SetMaxOpenConns(1)
 	if err := db.AutoMigrate(&core_provider.CoreProvider{}, &core_provider_model.CoreProviderModel{}); err != nil {
 		t.Fatal(err)
@@ -99,20 +98,27 @@ func TestHarnessModelGenerate(t *testing.T) {
 		t.Fatal(err)
 	}
 	server := grpc.NewServer(grpc.WaitForHandlers(true))
-	fake := &stub{t: t}
 	pb.RegisterInferenceServiceServer(server, fake)
 	listener := bufconn.Listen(1 << 20)
 	done := make(chan struct{})
 	go func() { defer close(done); _ = server.Serve(listener) }()
-	defer func() { server.Stop(); listener.Close(); <-done }()
+	t.Cleanup(func() { server.Stop(); listener.Close(); <-done })
 	conn, err := grpc.NewClient("passthrough:///harness", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return listener.DialContext(ctx) }))
 	if err != nil {
 		t.Fatal(err)
 	}
 	old := rpc.Connection
 	rpc.Connection = conn
-	defer func() { rpc.Connection = old; conn.Close() }()
+	t.Cleanup(func() { rpc.Connection = old; conn.Close() })
 	q := llm.Request{WorkspaceID: "42", ProviderID: "1", ModelID: "2", System: "rules", Query: "question", Tools: []llm.Tool{{Name: "delegate", Description: "delegate", Schema: json.RawMessage(`{"type":"object"}`)}}}
+	return db, q
+}
+
+func TestHarnessModelGenerate(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	fake := &stub{t: t}
+	db, q := modelFixture(t, fake)
 	first, err := llm.Generate(ctx, db, q)
 	if err != nil || len(first.Calls) != 2 || first.Text != "" {
 		t.Fatalf("tool round failed: %v", err)
@@ -136,7 +142,7 @@ func TestHarnessModelGenerate(t *testing.T) {
 	}
 	for _, query := range []string{"partial", "unknown", "bad-args", "already-used", "old-service"} {
 		bad := q
-		bad.Tools = []llm.Tool{{Name: "quote", Schema: json.RawMessage(`{"type":"object"}`)}}
+		bad.Tools = []llm.Tool{{Name: "example_tool", Schema: json.RawMessage(`{"type":"object"}`)}}
 		bad.Query = query
 		got, err := llm.Generate(ctx, db, bad)
 		if err == nil || got.Text != "" || len(got.Calls) > 0 || strings.Contains(err.Error(), "private detail") {

@@ -41,6 +41,10 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope) error {
 		a.References[r.ID] = applicationRef{AppID: r.AppID, VersionID: version}
 		root := c.RootRole
 		root.ID, root.Name, root.Required = r.ID, r.Name, r.Required
+		// An alias may shorten a published role's limit but never relax it.
+		if r.TimeoutSeconds > 0 && (root.TimeoutSeconds == 0 || r.TimeoutSeconds < root.TimeoutSeconds) {
+			root.TimeoutSeconds = r.TimeoutSeconds
+		}
 		a.Config.Roles[index] = root
 		alias := func(id string) string {
 			if id == "root" {

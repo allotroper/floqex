@@ -58,7 +58,7 @@ func GetApp(workspaceId string, appId string) (core_app.CoreApp, error) {
 	return core_app.GetMulti(map[string]interface{}{"id": appId, "workspace_id": workspaceId}), nil
 }
 
-func CreateApp(workspaceId string, user user.User, appName, appMode, appDescription, workflowTemplate string) (core_app.CoreApp, error) {
+func CreateApp(workspaceId string, user user.User, appName, appMode, appDescription, template string) (core_app.CoreApp, error) {
 	app := core_app.CoreApp{
 		BaseModel: models.BaseModel{
 			ID: snowflake.GetStringID(),
@@ -70,19 +70,23 @@ func CreateApp(workspaceId string, user user.User, appName, appMode, appDescript
 		Mode:        appMode,
 	}
 
-	if appMode == core_app.AppModeHarness && workflowTemplate == "" {
+	if appMode == core_app.AppModeHarness {
+		draft, ok := harnessconfig.NewTemplate(template)
+		if !ok {
+			return core_app.CoreApp{}, exceptions.ErrInvalidHarnessTemplate
+		}
 		err := database.DB.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Create(&app).Error; err != nil {
 				return err
 			}
-			return harnessconfig.Initialize(tx, harness.Scope{WorkspaceID: workspaceId, UserID: user.ID, AppID: app.ID})
+			return harnessconfig.Initialize(tx, harness.Scope{WorkspaceID: workspaceId, UserID: user.ID, AppID: app.ID}, draft)
 		})
 		if err != nil {
 			return core_app.CoreApp{}, err
 		}
 		return app, nil
 	}
-	if workflowTemplate == "" {
+	if template == "" {
 		err := database.DB.Create(&app).Error
 		return app, err
 	}
@@ -90,7 +94,7 @@ func CreateApp(workspaceId string, user user.User, appName, appMode, appDescript
 	if appMode != core_app.AppModeWorkflow {
 		return core_app.CoreApp{}, exceptions.ErrInvalidWorkflowTemplate
 	}
-	graph, ok := workflow.NewTemplateGraph(workflowTemplate)
+	graph, ok := workflow.NewTemplateGraph(template)
 	if !ok {
 		return core_app.CoreApp{}, exceptions.ErrInvalidWorkflowTemplate
 	}

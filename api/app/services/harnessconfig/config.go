@@ -8,9 +8,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"gorm.io/gorm"
 )
 
@@ -33,17 +35,67 @@ type Config struct {
 }
 
 type Role struct {
-	ID             string   `json:"id"`
-	Name           string   `json:"name"`
-	Prompt         string   `json:"prompt"`
-	ProviderID     string   `json:"provider_id"`
-	ModelID        string   `json:"model_id"`
-	Tools          []string `json:"tools"`
-	Required       bool     `json:"required"`
-	AllowTemporary bool     `json:"allow_temporary,omitempty"`
-	AppID          string   `json:"app_id,omitempty"`
-	VersionID      string   `json:"version_id,omitempty"`
-	FollowLatest   bool     `json:"follow_latest,omitempty"`
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	Prompt         string      `json:"prompt"`
+	ProviderID     string      `json:"provider_id"`
+	ModelID        string      `json:"model_id"`
+	ModelParams    ModelParams `json:"model_params,omitzero"`
+	TimeoutSeconds int64       `json:"timeout_seconds,omitempty"`
+	Tools          []string    `json:"tools"` // Legacy wire field. New drafts cannot grant tools.
+	Required       bool        `json:"required"`
+	AllowTemporary bool        `json:"allow_temporary,omitempty"`
+	AppID          string      `json:"app_id,omitempty"`
+	VersionID      string      `json:"version_id,omitempty"`
+	FollowLatest   bool        `json:"follow_latest,omitempty"`
+}
+
+// Keep omitted fields out of drafts and snapshots, including old roles whose
+// sampling values come entirely from the selected provider model.
+type ModelParams struct {
+	Temperature    *float64 `json:"temperature,omitempty"`
+	TopP           *float64 `json:"top_p,omitempty"`
+	MaxTokens      *int     `json:"max_tokens,omitempty"`
+	EnableThinking *bool    `json:"enable_thinking,omitempty"`
+}
+
+// Check the original values before narrowing them to the provider's float32s.
+func (p ModelParams) ChatParams() (base.ChatParams, error) {
+	var out base.ChatParams
+	for _, v := range []*float64{p.Temperature, p.TopP} {
+		if v != nil && (math.IsNaN(*v) || *v < 0 || *v > 1) {
+			return out, invalid("温度和 Top P 必须在 0 到 1 之间")
+		}
+	}
+	if p.MaxTokens != nil {
+		if *p.MaxTokens < 1 || *p.MaxTokens > 128000 {
+			return out, invalid("最大输出 Token 数必须是 1 到 128000 之间的整数")
+		}
+		out.MaxTokens = *p.MaxTokens
+	}
+	if p.Temperature != nil {
+		out.Temperature = new(float32(*p.Temperature))
+	}
+	if p.TopP != nil {
+		out.TopP = new(float32(*p.TopP))
+	}
+	if p.EnableThinking != nil {
+		out.EnableThinking = *p.EnableThinking
+	}
+	return out, nil
+}
+
+func (r Role) hasLocalSettings() bool {
+	return r.AllowTemporary || r.Prompt != "" || r.ProviderID != "" || r.ModelID != "" || r.ModelParams != (ModelParams{}) || len(r.Tools) > 0
+}
+
+// RoundTimeout applies only while this role calls its model. Older snapshots
+// and cleared inputs both use zero, leaving cancellation to the worker.
+func (r Role) RoundTimeout() (time.Duration, error) {
+	if r.TimeoutSeconds < 0 || r.TimeoutSeconds > math.MaxInt64/int64(time.Second) {
+		return 0, invalid("单轮超时秒数超出有效范围")
+	}
+	return time.Duration(r.TimeoutSeconds) * time.Second, nil
 }
 
 type Limits struct {
@@ -60,11 +112,6 @@ type Delegation struct {
 type Position struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
-}
-
-func initial() Config {
-	return Config{Revision: 1, RootRole: Role{ID: "root", Name: "主智能体", Required: true, Tools: []string{"quote"}},
-		Roles: []Role{}, Delegations: []Delegation{}, Limits: Limits{MaxSteps: 16, MaxDepth: 3, MaxChildren: 4}, FailurePolicy: "required", Layout: map[string]Position{}}
 }
 
 func validID(id string) bool {
@@ -111,12 +158,19 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 			return invalid("角色标识需唯一，名称为 1–128 字符，提示词最多 16384 字符")
 		}
 		ids[r.ID] = *r
-		if r.Tools == nil {
-			r.Tools = []string{}
+		if _, err := r.RoundTimeout(); err != nil {
+			return err
 		}
+		if _, err := r.ModelParams.ChatParams(); err != nil {
+			return err
+		}
+		if len(r.Tools) != 0 {
+			return invalid("不支持为角色配置内置工具，请重新加载草稿")
+		}
+		r.Tools = []string{}
 		if r.AppID != "" {
-			if i < 0 || r.AllowTemporary || r.Prompt != "" || r.ProviderID != "" || r.ModelID != "" || len(r.Tools) > 0 {
-				return invalid("已发布智能体只能配置引用、名称和必需标记")
+			if i < 0 || r.hasLocalSettings() {
+				return invalid("已发布智能体只能配置引用、名称、单轮超时和必需标记")
 			}
 			// Only a newly saved fixed reference may omit its version.
 			lookup := *r
@@ -139,9 +193,6 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 		}
 		if r.VersionID != "" || r.FollowLatest {
 			return invalid("本地角色不能指定应用版本")
-		}
-		if len(r.Tools) > 1 || len(r.Tools) == 1 && r.Tools[0] != "quote" {
-			return invalid("角色工具必须来自可用工具列表且不能重复")
 		}
 		if r.ProviderID == "" && r.ModelID == "" {
 			if !runnable {

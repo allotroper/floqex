@@ -14,8 +14,8 @@ import (
 )
 
 func team(c cfg.Config) cfg.Config {
-	c.Roles = []cfg.Role{{ID: "buyer", Name: "核价员", Prompt: "sub", Required: true, Tools: []string{"quote"}}}
-	c.Delegations = []cfg.Delegation{{From: "root", To: "buyer"}}
+	c.Roles = []cfg.Role{{ID: "reviewer", Name: "评审员", Prompt: "sub", Required: true, Tools: []string{}}}
+	c.Delegations = []cfg.Delegation{{From: "root", To: "reviewer"}}
 	return c
 }
 func TestAgentParallelJoin(t *testing.T) {
@@ -38,7 +38,7 @@ func testAgentParallelJoin(t *testing.T, db, other *gorm.DB) {
 			return llm.Turn{Text: "result " + req.Query}, nil
 		}
 		if len(req.History) == 0 {
-			return llm.Turn{Calls: []llm.Call{delegate("a", "buyer", "A"), delegate("b", "buyer", "B")}}, nil
+			return llm.Turn{Calls: []llm.Call{delegate("a", "reviewer", "A"), delegate("b", "reviewer", "B")}}, nil
 		}
 		if len(req.History) != 1 || strings.Join(req.History[0].Results, ",") != "result A,result B" {
 			t.Error("misordered or incomplete results")
@@ -135,12 +135,50 @@ func TestAgentSources(t *testing.T) {
 }
 
 func TestAgentPolicy(t *testing.T) {
+	t.Run("legacy-turn", func(t *testing.T) {
+		db := database(t)
+		s := agentService(t, db, func(req llm.Request) (llm.Turn, error) {
+			if len(req.Tools) != 0 || req.Query != "confidential" {
+				t.Error("legacy permissions or incorrect query after recovery")
+			}
+			return llm.Turn{Text: "resumed"}, nil
+		})
+		id := legacyStep(t, db, s, "agent.turn", `{"task":"root","slot":-1}`, `[]`)
+		runStep(t, worker(s, "replacement"))
+		if v := snapshot(t, s, owner, id); v.Status != harness.Succeeded || v.Answer != "resumed" {
+			t.Fatal("legacy model step not resumed", v.Status, v.ErrorCode)
+		}
+		count(t, db, &model.Checkpoint{}, 1)
+	})
+	t.Run("legacy-pending-quote", func(t *testing.T) {
+		db := database(t)
+		const history = `[{"calls":[{"id":"q","name":"quote","arguments":{"monthly_fee":100,"quantity":3,"months":12}}],"results":[""]}]`
+		s := agentService(t, db, func(llm.Request) (llm.Turn, error) {
+			t.Error("retired tool dispatched to model")
+			return llm.Turn{}, nil
+		})
+		id := legacyStep(t, db, s, "agent.quote", `{"task":"root","slot":0}`, history)
+		if ok, err := worker(s, "replacement").Once(t.Context()); !ok || err == nil {
+			t.Fatal("retired step was not rejected", ok, err)
+		}
+		v := snapshot(t, s, owner, id)
+		if v.Status != harness.Failed || v.ErrorCode != "invalid_action" || v.Answer != "" ||
+			len(v.Steps) != 1 || v.Steps[0].Status != harness.Failed {
+			t.Fatal("retired step left a result or scheduled more work", v.Status, v.ErrorCode)
+		}
+		var op model.Operation
+		if err := db.Take(&op).Error; err != nil || op.Status != harness.Failed || op.Receipt != "" {
+			t.Fatal("unexpected retired tool receipt", op.Status, err)
+		}
+		count(t, db, &model.Checkpoint{}, 0)
+	})
 	for _, tc := range []struct {
 		name, policy, code string
 		optional           bool
 	}{
 		{"unknown", "required", "invalid_action", false},
 		{"shell", "best_effort", "invalid_action", false},
+		{"quote", "best_effort", "invalid_action", false},
 		{"temporary", "required", "invalid_action", false},
 		{"budget", "required", "budget_exceeded", false},
 		{"required", "required", "model_error", false},
@@ -167,12 +205,14 @@ func TestAgentPolicy(t *testing.T) {
 				if len(req.History) > 0 {
 					return llm.Turn{Text: "summary"}, nil
 				}
-				calls := []llm.Call{delegate("c1", "buyer", "first"), delegate("c2", "buyer", "second")}
+				calls := []llm.Call{delegate("c1", "reviewer", "first"), delegate("c2", "reviewer", "second")}
 				switch tc.name {
 				case "unknown":
 					calls[1] = delegate("c2", "unlisted", "second")
 				case "shell":
 					calls[1] = call("c2", "sandbox.python", `{"code":"blocked"}`)
+				case "quote":
+					calls[1] = call("c2", "quote", `{"monthly_fee":100,"quantity":3,"months":12}`)
 				case "temporary":
 					calls[1] = call("c2", "create_assistant", `{"name":"x","task":"x","prompt":"x"}`)
 				}
@@ -193,19 +233,37 @@ func TestAgentPolicy(t *testing.T) {
 				if tc.code != "model_error" && len(v.Steps) != 1 {
 					t.Fatal("partial dispatch before authorization")
 				}
-			} else if v.Status != harness.Succeeded || !strings.Contains(v.Answer, "核价员") {
+			} else if v.Status != harness.Succeeded || !strings.Contains(v.Answer, "评审员") {
 				t.Fatal("partial delivery not marked", v.Status, v.ErrorCode)
 			}
 		})
 	}
 }
 
+// Recreate the pre-removal fields in the persisted session and the queued
+// step. No current draft is granted an obsolete tool.
+func legacyStep(t *testing.T, db *gorm.DB, s *harness.Service, kind, input, history string) string {
+	t.Helper()
+	c := save(t, db, owner, setupTeam(t, db))
+	v := debug(t, s, c)
+	if res := db.Exec(`UPDATE harness_sessions
+		SET state = json_set(state, '$.Config.root_role.tools', json('["quote"]'), '$.Tasks.root.History', json(?))
+		WHERE run_id = ?`, history, v.RunID); res.Error != nil || res.RowsAffected != 1 {
+		t.Fatal("restore legacy session", res.Error)
+	}
+	if res := db.Model(&model.Step{}).Where("run_id = ?", v.RunID).
+		Updates(map[string]any{"kind": kind, "input": input}); res.Error != nil || res.RowsAffected != 1 {
+		t.Fatal("restore legacy step", res.Error)
+	}
+	return v.RunID
+}
+
 func TestAgentNestedJoin(t *testing.T) {
 	db := database(t)
 	c := team(setupTeam(t, db))
 	c.FailurePolicy = "best_effort"
-	c.Roles = append(c.Roles, cfg.Role{ID: "compare", Name: "比价", Prompt: "compare"})
-	c.Delegations = append(c.Delegations, cfg.Delegation{From: "buyer", To: "compare"})
+	c.Roles = append(c.Roles, cfg.Role{ID: "compare", Name: "资料对照", Prompt: "compare", Tools: []string{}})
+	c.Delegations = append(c.Delegations, cfg.Delegation{From: "reviewer", To: "compare"})
 	c = save(t, db, owner, c)
 	s := agentService(t, db, func(req llm.Request) (llm.Turn, error) {
 		if req.System == "compare" {
@@ -218,7 +276,7 @@ func TestAgentNestedJoin(t *testing.T) {
 			return llm.Turn{Text: "available B"}, nil
 		}
 		if len(req.History) == 0 {
-			return llm.Turn{Calls: []llm.Call{delegate("a", "buyer", "A"), delegate("b", "buyer", "B")}}, nil
+			return llm.Turn{Calls: []llm.Call{delegate("a", "reviewer", "A"), delegate("b", "reviewer", "B")}}, nil
 		}
 		if req.History[0].Results[1] != "available B" {
 			t.Error("lost branch B")
@@ -232,7 +290,7 @@ func TestAgentNestedJoin(t *testing.T) {
 		}
 	}
 	v = snapshot(t, s, owner, v.RunID)
-	if v.Status != harness.Succeeded || !strings.Contains(v.Answer, "比价") {
+	if v.Status != harness.Succeeded || !strings.Contains(v.Answer, "资料对照") {
 		t.Fatal("independent branch discarded", v.Status, v.ErrorCode)
 	}
 }
@@ -279,7 +337,7 @@ func TestAgentLimitsAndRecovery(t *testing.T) {
 			}
 			var calls []llm.Call
 			for _, id := range []string{"a", "b", "c", "d", "e", "f"} {
-				calls = append(calls, delegate(id, "buyer", id))
+				calls = append(calls, delegate(id, "reviewer", id))
 			}
 			return llm.Turn{Calls: calls}, nil
 		})

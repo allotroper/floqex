@@ -12,6 +12,7 @@ var (
 
 	ErrAppNotFound             = errors.New("应用不存在")
 	ErrInvalidWorkflowTemplate = errors.New("请选择有效的工作流模板")
+	ErrInvalidHarnessTemplate  = errors.New("请选择有效的 Harness 模板")
 
 	ErrMemoryLibraryNotFound = errors.New("记忆库不存在")
 

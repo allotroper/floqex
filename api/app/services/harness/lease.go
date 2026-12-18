@@ -16,9 +16,11 @@ import (
 var errNoWork = errors.New("no due step")
 
 type lease struct {
-	step      model.Step
-	run       model.Run
-	operation model.Operation
+	step          model.Step
+	run           model.Run
+	operation     model.Operation
+	finalText     string
+	finalThinking string
 }
 
 // clock_timestamp advances even while waiting for a row lock in a transaction.
@@ -82,7 +84,7 @@ func (s *Service) claim(ctx context.Context, owner string, ttl time.Duration, n 
 		}
 		if err := one(tx.Model(&model.Step{}).
 			Where("id = ? AND status = ? AND lease_epoch = ? AND lease_until <= "+clock(tx), step.ID, step.Status, step.LeaseEpoch).
-			Updates(map[string]any{"status": Running, "lease_owner": owner, "lease_epoch": step.LeaseEpoch + 1,
+			Updates(map[string]any{"status": Running, "lease_owner": owner, "lease_epoch": step.LeaseEpoch + 1, "public_text": "", "public_thinking": "",
 				"lease_until": gorm.Expr(clock(tx)+" + ?", ttl.Milliseconds())})); err != nil {
 			return err
 		}
@@ -155,7 +157,14 @@ func (s *Service) finish(ctx context.Context, l *lease, status string, output js
 			l.run.ErrorCode = code
 		}
 		// Fence the entire transaction before persisting any result or scheduling the next step.
-		if err := one(l.owned(tx).Updates(map[string]any{"status": status, "lease_until": 0, "lease_owner": ""})); err != nil {
+		var text, thinking string
+		if status == Succeeded {
+			text, thinking = l.finalText, l.finalThinking
+		}
+		if err := one(l.owned(tx).Updates(map[string]any{
+			"status": status, "lease_until": 0, "lease_owner": "",
+			"public_text": text, "public_thinking": thinking,
+		})); err != nil {
 			return err
 		}
 		if status == Succeeded {

@@ -1,4 +1,11 @@
-import { api, type ApiResponse } from './client'
+import { api, postStream, type ApiResponse } from './client'
+
+export interface RoleModelParams {
+  temperature?: number
+  top_p?: number
+  max_tokens?: number
+  enable_thinking?: boolean
+}
 
 export interface Role {
   id: string
@@ -6,7 +13,8 @@ export interface Role {
   prompt: string
   provider_id: string
   model_id: string
-  tools: string[]
+  model_params?: RoleModelParams
+  timeout_seconds?: number
   required: boolean
   allow_temporary?: boolean
   app_id?: string
@@ -28,6 +36,19 @@ export interface HarnessDraft {
 
 export type RunAction = 'pause' | 'resume' | 'cancel'
 export type FailurePolicy = HarnessDraft['failure_policy']
+export interface HarnessStep {
+  position: number
+  kind: string
+  status: string
+  role_id: string
+  role_name: string
+  task_id: string
+  parent_id: string
+  text?: string
+  thinking?: string
+  assignment?: string
+}
+
 export interface HarnessRun {
   run_id: string
   origin: 'debug' | 'plaza'
@@ -39,7 +60,7 @@ export interface HarnessRun {
   last_seq: number
   answer: string
   error_code: string
-  steps: Array<{ position: number; kind: string; status: string; role_id: string; role_name: string; task_id: string; parent_id: string }>
+  steps: HarnessStep[]
 }
 
 // The shared Axios interceptor rejects business failures in HTTP 200 responses
@@ -53,6 +74,14 @@ export function harnessFailure(err: unknown) {
 }
 
 const options = { skipSuccessToast: true, skipErrorToast: true, timeout: 20000 }
+
+// Older drafts may still include grants. Never send them back on save.
+function roleForSave(role: Role & { tools?: unknown }) {
+  const fields = { ...role }
+  delete fields.tools
+  return fields
+}
+
 export function harnessApi(workspace: string, app: string) {
   const path = `/workspace/${encodeURIComponent(workspace)}/apps/${encodeURIComponent(app)}`
   const base = '/v1' + path
@@ -61,7 +90,9 @@ export function harnessApi(workspace: string, app: string) {
 
   return {
     draft: () => api.get<ApiResponse<HarnessDraft>>(draft, options),
-    save: (body: HarnessDraft) => api.put<ApiResponse<HarnessDraft>>(draft, body, options),
+    save: (body: HarnessDraft) => api.put<ApiResponse<HarnessDraft>>(draft, {
+      ...body, root_role: roleForSave(body.root_role), roles: body.roles.map(roleForSave),
+    }, options),
     release: (draft_revision: number) =>
       api.post<ApiResponse<{ release_id: string; version_id: string }>>(base + '/release', { draft_revision }, options),
     debug: (query: string, request_id: string, draft_revision: number, failure_policy?: FailurePolicy) =>
@@ -69,6 +100,7 @@ export function harnessApi(workspace: string, app: string) {
     submit: (query: string, request_id: string, conversation_id?: string, failure_policy?: FailurePolicy) =>
       api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy }, options),
     run: (id: string, signal: AbortSignal) => api.get<ApiResponse<HarnessRun>>(url(id), { ...options, signal }),
+    events: (id: string, signal: AbortSignal) => postStream(url(id) + '/events', { stream: true }, signal),
     submission: (id: string, signal: AbortSignal) =>
       api.get<ApiResponse<HarnessRun>>(base + '/harness/submissions/' + encodeURIComponent(id), { ...options, signal }),
     command: (id: string, action: RunAction, command_id: string, expected_revision: number) =>

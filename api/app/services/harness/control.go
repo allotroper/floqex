@@ -16,13 +16,16 @@ type Command struct {
 	Action           string `json:"action"`
 }
 type StepView struct {
-	Position int    `json:"position"`
-	Kind     string `json:"kind"`
-	Status   string `json:"status"`
-	TaskID   string `json:"task_id"`
-	ParentID string `json:"parent_id"`
-	RoleID   string `json:"role_id"`
-	RoleName string `json:"role_name"`
+	Position   int    `json:"position"`
+	Kind       string `json:"kind"`
+	Status     string `json:"status"`
+	TaskID     string `json:"task_id"`
+	ParentID   string `json:"parent_id"`
+	RoleID     string `json:"role_id"`
+	RoleName   string `json:"role_name"`
+	Assignment string `json:"assignment,omitempty"`
+	Text       string `json:"text,omitempty"`
+	Thinking   string `json:"thinking,omitempty"`
 }
 type RunView struct {
 	Origin         string     `json:"origin"`
@@ -53,8 +56,8 @@ func agentRun(tx *gorm.DB, scope model.Scope, id, strength string) (model.Run, e
 	return r, authorizeRun(tx, r)
 }
 
-// Snapshot deliberately omits prompts, model reasoning, call arguments, task
-// payloads, raw receipts and every other user's messages.
+// Only explicit public fields are projected. Never serialize internal task
+// queries (which may contain conversation history), prompts or raw receipts.
 func (s *Service) Snapshot(ctx context.Context, scope model.Scope, id string) (RunView, error) {
 	var v RunView
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -90,7 +93,9 @@ func (s *Service) Snapshot(ctx context.Context, scope model.Scope, id string) (R
 			if !ok {
 				return ErrCheckpoint
 			}
-			v.Steps = append(v.Steps, StepView{Position: step.Position, Kind: step.Kind, Status: step.Status, TaskID: input.Task, ParentID: task.Parent, RoleID: role.ID, RoleName: role.Name})
+			v.Steps = append(v.Steps, StepView{Position: step.Position, Kind: step.Kind, Status: step.Status,
+				TaskID: input.Task, ParentID: task.Parent, RoleID: role.ID, RoleName: role.Name,
+				Assignment: step.Assignment, Text: step.PublicText, Thinking: step.PublicThinking})
 		}
 		return nil
 	})

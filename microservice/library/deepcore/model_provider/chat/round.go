@@ -32,6 +32,8 @@ type Turn struct {
 	EncryptedReasoning []string
 }
 
+const roundLimit = 4 << 20
+
 var (
 	ErrRoundInput = errors.New("invalid harness request")
 	toolName      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,63}$`)
@@ -99,9 +101,21 @@ func validTurn(t Turn, seen map[string]bool) bool {
 	return true
 }
 
-// GenerateRound is deliberately unary. No tool is exposed before a complete
-// body, terminal provider status and all calls in the batch have been checked.
+// GenerateRound preserves the non-streaming wire format for unary callers.
 func GenerateRound(ctx context.Context, provider string, raw base.ChatGenerateInput, tools []Tool, history []Turn) (Turn, error) {
+	return GenerateRoundStream(ctx, provider, raw, tools, history, nil)
+}
+
+// GenerateRoundStream emits only public text while the provider is running.
+// Calls are returned together after the entire batch passes the same checks as
+// a unary response. A nil callback requests a non-streaming provider response.
+func GenerateRoundStream(ctx context.Context, provider string, raw base.ChatGenerateInput, tools []Tool, history []Turn, onText func(string) error) (Turn, error) {
+	return GenerateRoundWithPreviews(ctx, provider, raw, tools, history, onText, nil)
+}
+
+// GenerateRoundWithPreviews forwards provider-supplied summaries separately.
+// Previews are never part of a Turn, its tool calls, or subsequent history.
+func GenerateRoundWithPreviews(ctx context.Context, provider string, raw base.ChatGenerateInput, tools []Tool, history []Turn, onText, onThinking func(string) error) (Turn, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	p, ok := protocols[provider]
 	if !ok || len(tools) > 128 || len(history) > 128 {
@@ -128,38 +142,50 @@ func GenerateRound(ctx context.Context, provider string, raw base.ChatGenerateIn
 	if err != nil {
 		return Turn{}, ErrRoundInput
 	}
-	spec, err := p.request(i, false)
+	stream := onText != nil
+	spec, err := p.request(i, stream)
 	if err != nil {
 		return Turn{}, ErrRoundInput
 	}
 	addRound(provider, spec.body, i.user, tools, history)
-	body, err := p.send(ctx, i, spec, false)
+	body, err := p.send(ctx, roundClient, i, spec, stream)
 	if err != nil {
 		return Turn{}, err
 	}
 	defer body.Close()
-	const limit = 4 << 20
-	data, err := io.ReadAll(io.LimitReader(body, limit+1))
+	turn, err := readRound(body, provider, len(history), onText, onThinking)
 	if ctx.Err() != nil {
 		return Turn{}, ctx.Err()
 	}
-	if err != nil || len(data) > limit || !uniqueJSON(data) {
-		return Turn{}, errInvalid
-	}
-	turn, err := decodeRound(provider, data, len(history))
 	if err != nil {
 		return Turn{}, err
 	}
 	if !validTurn(turn, seen) {
 		return Turn{}, errInvalid
 	}
+	size := len(turn.Text)
 	for _, c := range turn.Calls {
 		if !names[c.Name] {
 			return Turn{}, errInvalid
 		}
+		size += len(c.ID) + len(c.Name) + len(c.Arguments) + len(c.Signature)
+	}
+	for _, opaque := range turn.EncryptedReasoning {
+		size += len(opaque)
+	}
+	if size > roundLimit {
+		return Turn{}, errInvalid
 	}
 	if ctx.Err() != nil {
 		return Turn{}, ctx.Err()
 	}
 	return turn, nil
+}
+
+func (s *streamedTurn) readCompleteRound(body io.Reader, provider string, round int) (Turn, error) {
+	data, err := io.ReadAll(io.LimitReader(body, roundLimit+1))
+	if err != nil || len(data) > roundLimit || !uniqueJSON(data) {
+		return Turn{}, errInvalid
+	}
+	return s.decodeRound(provider, data, round)
 }

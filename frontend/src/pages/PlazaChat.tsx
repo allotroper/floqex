@@ -12,8 +12,9 @@ import { getApiErrorMessage } from '@/api/client'
 import { harnessFailure } from '@/api/harness'
 import PlazaChatHistory from './PlazaChatHistory'
 import PlazaChatMessages, { type ChatMessage } from './PlazaChatMessages'
-import { useHarnessRun, isActive } from './harness/useHarnessRun'
-import RunProgress from './harness/RunProgress'
+import { useHarnessRun } from './harness/useHarnessRun'
+import { isActive, publicText } from './harness/runStream'
+import RunProgress, { HistoricalRun } from './harness/RunProgress'
 import TaskPolicy from './harness/TaskPolicy'
 import './plaza-chat.css'
 
@@ -50,13 +51,41 @@ function mergeStartFieldsFromSavedInputs(base: StartInputField[], inputs: unknow
   })
 }
 
-function mapPlazaHistoryToChat(rows: PlazaChatMessage[]): ChatMessage[] {
+function mapPlazaHistoryToChat(rows: PlazaChatMessage[], conversation: string, harness: boolean): ChatMessage[] {
+  if (rows.some(row => row.conversation_id && row.conversation_id !== conversation)) throw new Error('会话不匹配')
   return rows.map((m) => ({
+    runId: harness && typeof m.run_id === 'string' ? m.run_id : undefined,
     id: m.id,
     role: m.role === 'assistant' ? 'assistant' : 'user',
-    content: m.content ?? '',
+    content: harness && m.role === 'assistant' ? publicText(m.content) : m.content ?? '',
     sentAt: m.created_at,
   }))
+}
+
+// Keep a single user/assistant pair while the authenticated history catches up.
+// Streaming role text lives exclusively inside the run transcript.
+function withTurn(rows: ChatMessage[], runId: string, query: string, answer: string, fromServer = false) {
+  const next = [...rows]
+  let user = next.findIndex(row => row.runId === runId && row.role === 'user')
+  if (user < 0 && fromServer) {
+    // Legacy messages had no run ID. Only associate an exact, trailing turn.
+    const index = next.length - (next[next.length - 1]?.role === 'assistant' ? 2 : 1)
+    const row = next[index]
+    if (row?.role === 'user' && !row.runId && row.content === query &&
+      (!next[index + 1] || next[index + 1].content === answer)) {
+      next[index] = { ...row, runId }
+      user = index
+    } else if (answer && next.length) return rows
+  }
+  if (user < 0) {
+    user = next.length
+    next.push({ id: runId + '-user', role: 'user', content: query, runId })
+  }
+  const reply = next[user + 1]
+  if (answer && !(reply?.role === 'assistant' && (reply.runId === runId || (!reply.runId && reply.content === answer)))) {
+    next.splice(user + 1, 0, { id: runId + '-assistant', role: 'assistant', content: answer, runId })
+  }
+  return next
 }
 
 const PLAZA_MESSAGES_PER_PAGE = 30
@@ -153,37 +182,39 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
   const runConversation = task.run?.conversation_id
   const finished = task.run && !isActive(task.run)
   const runQuery = task.run?.query
-  const finalAnswer = task.run?.answer
+  const finalAnswer = task.run?.status === 'succeeded' ? publicText(task.run.answer) : ''
+  const deny = task.deny
   useEffect(() => {
-    if (!runId || !runConversation) return
+    if (!runId || !runConversation || !runQuery) return
     let ignore = false
     setConversationId(runConversation)
     setHistoryRevision(n => n + 1)
+    setMessages(prev => withTurn(prev, runId, runQuery, finalAnswer))
     workspaceApi.getPlazaConversation(workspaceId, appId, runConversation, { per_page: PLAZA_MESSAGES_PER_PAGE })
       .then(({ data }) => {
-        if (ignore || data.data?.conversation?.id !== runConversation) return
-        setTitle(data.data.conversation.title || runQuery || '')
-        setMessages(mapPlazaHistoryToChat(data.data.messages ?? []))
+        if (ignore) return
+        const conversation = data.data?.conversation
+        if (conversation?.id !== runConversation || (conversation.workspace_id && conversation.workspace_id !== workspaceId) ||
+          (conversation.app_id && conversation.app_id !== appId)) return deny()
+        const rows = mapPlazaHistoryToChat(data.data.messages ?? [], runConversation, true)
+        setTitle(conversation.title || runQuery)
+        // History can commit slightly ahead of the terminal stream frame.
+        const visible = finished ? rows : rows.filter(m => m.runId !== runId || m.role === 'user')
+        const turn = withTurn(visible, runId, runQuery, finalAnswer, true)
+        setMessages(previous => {
+          const first = previous.findIndex(m => m.id === turn[0]?.id)
+          return first > 0 ? [...previous.slice(0, first), ...turn] : turn
+        })
         setHasMore(Boolean(data.data.has_more))
         setError('')
       })
       .catch((err) => {
         if (ignore) return
-        if ([401, 403, 404].includes(harnessFailure(err))) {
-          setMessages([])
-          setTitle('')
-          setConversationId('')
-          setError('此对话已不可访问，请返回广场。')
-          return
-        }
-        const rows: ChatMessage[] = []
-        if (runQuery) rows.push({ id: runId + '-user', role: 'user', content: runQuery })
-        if (finished && finalAnswer) rows.push({ id: runId + '-assistant', role: 'assistant', content: finalAnswer })
-        setMessages(rows)
+        if ([401, 403, 404].includes(harnessFailure(err))) return deny()
         setError('暂时无法同步历史消息，请稍后重新打开此对话。')
       })
     return () => { ignore = true }
-  }, [workspaceId, appId, runId, runConversation, finished, runQuery, finalAnswer])
+  }, [workspaceId, appId, runId, runConversation, finished, runQuery, finalAnswer, deny])
 
   useEffect(() => {
     const resize = () => {
@@ -218,7 +249,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     } else if (followLatest.current) {
       goToLatest()
     }
-  }, [messages, opening])
+  }, [messages, opening, task.run])
 
   // 图片加载、输入框增高或窗口缩放时，仅在用户正阅读最新消息时跟随底部。
   useLayoutEffect(() => {
@@ -268,11 +299,13 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
       })
       const payload = data.data
       const conv = payload?.conversation
-      if (!conv || conv.id !== row.id) throw new Error('无法读取该会话')
+      if (!conv || conv.id !== row.id || (conv.workspace_id && conv.workspace_id !== workspaceId) ||
+        (conv.app_id && conv.app_id !== appId)) throw new Error('无法读取该会话')
+      const rows = mapPlazaHistoryToChat(payload.messages ?? [], row.id, harness)
       setConversationId(conv.id)
       setTitle(conv.title?.trim() || '未命名会话')
       setInput('')
-      setMessages(mapPlazaHistoryToChat(payload.messages ?? []))
+      setMessages(rows)
       setHasMore(Boolean(payload.has_more))
       setFields(mergeStartFieldsFromSavedInputs(defaultFields, conv.inputs))
     } catch (err) {
@@ -297,7 +330,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
       if (version !== historyVersion.current) return
       if (data.data?.conversation?.id !== conversationId) throw new Error('无法读取历史消息')
       const seen = new Set(messages.map((m) => m.id))
-      const older = mapPlazaHistoryToChat(data.data.messages ?? []).filter((m) => !seen.has(m.id))
+      const older = mapPlazaHistoryToChat(data.data.messages ?? [], conversationId, harness).filter((m) => !seen.has(m.id))
       setHasMore(!!data.data.has_more && older.length > 0)
       if (!older.length) return
       const el = scrollRef.current
@@ -329,10 +362,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
       setError('')
       followLatest.current = true
       const result = await task.submit(text, undefined, conversationId)
-      if (result) {
-        setInput('')
-        setMessages(prev => [...prev, { id: result.run_id + '-user', role: 'user', content: text }])
-      }
+      if (result) setInput('')
       return
     }
     runningRef.current = true
@@ -453,8 +483,12 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
                   {loadingOlder ? '加载更早消息…' : olderError ? '加载失败，点击重试' : '查看更早消息'}
                 </button>
               )}
-              <PlazaChatMessages messages={messages} userName={userName || '我'} appName={appName} running={streaming} />
-              {harness && <RunProgress task={task} />}
+              <PlazaChatMessages messages={messages} userName={userName || '我'} appName={appName} running={streaming}
+                renderRun={id => id === runId && conversationId === runConversation
+                  ? <RunProgress task={task} />
+                  : <HistoricalRun key={conversationId + ':' + id} workspace={workspaceId} app={appId}
+                    conversation={conversationId} id={id} />} />
+              {harness && !task.run && <RunProgress task={task} />}
             </section>
           )}
         </div>

@@ -19,7 +19,7 @@ function endSession(authorization?: string) {
 }
 
 /** Streaming requests cannot use the normal JSON interceptor. */
-export async function postStream(path: string, body: unknown) {
+export async function postStream(path: string, body: unknown, signal?: AbortSignal) {
   const token = localStorage.getItem('token')
   const authorization = token ? `Bearer ${token}` : undefined
   const response = await fetch(`${API_BASE}${path}`, {
@@ -29,6 +29,7 @@ export async function postStream(path: string, body: unknown) {
       ...(authorization ? { Authorization: authorization } : {}),
     },
     body: JSON.stringify(body),
+    signal,
   })
   if (response.status === 401) endSession(authorization)
   return response

@@ -21,6 +21,7 @@ import (
 
 type Request struct {
 	WorkspaceID, ProviderID, ModelID, System, Query string
+	ModelParams                                     base.ChatParams `json:"model_params,omitzero"`
 	Tools                                           []Tool
 	History                                         []Turn
 }
@@ -66,13 +67,32 @@ func validCall(seen map[string]bool, call Call) bool {
 }
 
 func Generate(ctx context.Context, db *gorm.DB, req Request) (Turn, error) {
+	return generate(ctx, db, req, nil, nil)
+}
+
+// GenerateStream reports provisional public text in order. Calls and opaque
+// provider state belong only to a complete, validated turn.
+func GenerateStream(ctx context.Context, db *gorm.DB, req Request, onText func(string) error) (Turn, error) {
+	return GenerateStreamWithThinking(ctx, db, req, onText, nil)
+}
+
+// GenerateStreamWithThinking optionally receives provider-visible progress.
+// Progress is never included in the returned turn or subsequent requests.
+func GenerateStreamWithThinking(ctx context.Context, db *gorm.DB, req Request, onText, onThinking func(string) error) (Turn, error) {
+	if onText == nil {
+		onText = func(string) error { return nil }
+	}
+	return generate(ctx, db, req, onText, onThinking)
+}
+
+func generate(ctx context.Context, db *gorm.DB, req Request, onText, onThinking func(string) error) (Turn, error) {
 	if err := ctx.Err(); err != nil {
 		return Turn{}, err
 	}
 	if strings.TrimSpace(req.Query) == "" || len(req.Tools) > 128 || len(req.History) > 128 {
 		return Turn{}, ErrInvalid
 	}
-	wire := &pb.HarnessRoundRequest{}
+	wire := &pb.HarnessRoundRequest{IncludeThinking: onThinking != nil}
 	names, seen := map[string]bool{}, map[string]bool{}
 	for _, tool := range req.Tools {
 		if !toolName.MatchString(tool.Name) || names[tool.Name] || !object(tool.Schema) {
@@ -94,7 +114,7 @@ func Generate(ctx context.Context, db *gorm.DB, req Request) (Turn, error) {
 		}
 		wire.History = append(wire.History, t)
 	}
-	model, err := provider.NewChatRequestDB(ctx, db, req.WorkspaceID, req.ProviderID, req.ModelID, base.ChatParams{})
+	model, err := provider.NewChatRequestDB(ctx, db, req.WorkspaceID, req.ProviderID, req.ModelID, req.ModelParams)
 	if ctx.Err() != nil {
 		return Turn{}, ctx.Err()
 	}
@@ -103,16 +123,16 @@ func Generate(ctx context.Context, db *gorm.DB, req Request) (Turn, error) {
 	}
 	model.SystemPrompt, model.UserPrompt = req.System, req.Query
 	wire.Model = model
-	resp, err := pb.NewInferenceServiceClient(grpc.Connection).HarnessRound(ctx, wire)
+	resp, err := receiveRound(ctx, pb.NewInferenceServiceClient(grpc.Connection), wire, onText, onThinking)
 	if ctx.Err() != nil {
 		return Turn{}, ctx.Err()
 	}
-	// Never fall back to text generation on a mixed-version deployment.
 	if err != nil {
-		return Turn{}, ErrUnavailable
+		return Turn{}, err
 	}
 	t := resp.GetTurn()
-	if !resp.GetDone() || t == nil || len(t.Results) != 0 || len(t.Calls) > 64 || len(t.Calls) == 0 && strings.TrimSpace(t.Text) == "" {
+	if !resp.GetDone() || resp.GetTextDelta() != "" || resp.GetThinkingDelta() != "" || t == nil ||
+		len(t.Results) != 0 || len(t.Calls) > 64 || len(t.Calls) == 0 && strings.TrimSpace(t.Text) == "" {
 		return Turn{}, ErrInvalid
 	}
 	out := Turn{Text: t.Text, EncryptedReasoning: t.EncryptedReasoning}

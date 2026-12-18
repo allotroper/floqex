@@ -59,9 +59,6 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 		err = a.deliver(r.ID, t.Parent, t.Slot, "该子任务执行失败，没有可用结果。请在最终回答中明确标注缺失项。", true)
 		eventKind = "task.failed"
 		r.ErrorCode = ""
-	} else if l.step.Kind == quoteStep {
-		err = a.deliver(r.ID, in.Task, in.Slot, string(output), false)
-		eventKind = "tool.completed"
 	} else {
 		var turn llm.Turn
 		if json.Unmarshal(output, &turn) != nil {
@@ -130,31 +127,30 @@ func (a *agentState) dispatch(runID, id string, turn llm.Turn) error {
 	parent.History = append(parent.History, turn)
 	parent.Failures = 0
 	for i, c := range turn.Calls {
+		var d delegation
+		childID := snowflake.GetStringID()
 		switch c.Name {
-		case "quote":
-			if err := a.schedule(runID, id, quoteStep, i); err != nil {
-				return err
-			}
-		case "delegate", "create_assistant":
-			var d delegation
-			childID := snowflake.GetStringID()
-			if c.Name == "create_assistant" {
-				var temp temporary
-				role, ok := a.role(parent.RoleID)
-				if !ok || !role.AllowTemporary || decode(c.Arguments, &temp) != nil {
-					return errAction
-				}
-				d.RoleID, d.Task = "temp:"+childID, temp.Task
-				a.Config.Roles = append(a.Config.Roles, cfg.Role{ID: d.RoleID, Name: temp.Name, Prompt: temp.Prompt, Required: true, ProviderID: role.ProviderID, ModelID: role.ModelID})
-			} else if decode(c.Arguments, &d) != nil {
+		case "create_assistant":
+			var temp temporary
+			role, ok := a.role(parent.RoleID)
+			if !ok || !role.AllowTemporary || decode(c.Arguments, &temp) != nil {
 				return errAction
 			}
-			a.Tasks[childID] = &agentTask{RoleID: d.RoleID, Parent: id, Query: d.Task, Depth: parent.Depth + 1, Slot: i}
-			if err := a.schedule(runID, childID, turnStep, -1); err != nil {
-				return err
+			d.RoleID, d.Task = "temp:"+childID, temp.Task
+			a.Config.Roles = append(a.Config.Roles, cfg.Role{
+				ID: d.RoleID, Name: temp.Name, Prompt: temp.Prompt, Required: true,
+				ProviderID: role.ProviderID, ModelID: role.ModelID, ModelParams: role.ModelParams, TimeoutSeconds: role.TimeoutSeconds,
+			})
+		case "delegate":
+			if decode(c.Arguments, &d) != nil {
+				return errAction
 			}
 		default:
 			return errAction
+		}
+		a.Tasks[childID] = &agentTask{RoleID: d.RoleID, Parent: id, Query: d.Task, Depth: parent.Depth + 1, Slot: i}
+		if err := a.scheduleTurn(runID, childID, publicText(d.Task, true)); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -190,7 +186,7 @@ func (a *agentState) deliver(runID, id string, slot int, result string, failed b
 		a.Missing = append(a.Missing, role.Name)
 		return a.deliver(runID, t.Parent, t.Slot, "该分支没有可用结果，请注明缺失项。", true)
 	}
-	return a.schedule(runID, id, turnStep, -1)
+	return a.scheduleTurn(runID, id, "")
 }
 
 // Only agent steps can be interrupted this way. They have no external writes.
@@ -209,5 +205,5 @@ func interruptSteps(tx *gorm.DB, id, action string) error {
 			return err
 		}
 	}
-	return tx.Model(&model.Step{}).Where("run_id=? AND status IN ?", id, []string{Running, Queued}).Updates(map[string]any{"status": next, "lease_until": 0, "lease_owner": ""}).Error
+	return tx.Model(&model.Step{}).Where("run_id=? AND status IN ?", id, []string{Running, Queued}).Updates(map[string]any{"status": next, "lease_until": 0, "lease_owner": "", "public_text": "", "public_thinking": ""}).Error
 }

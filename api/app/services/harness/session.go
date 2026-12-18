@@ -131,7 +131,7 @@ func (s *Service) SubmitAgent(ctx context.Context, scope model.Scope, origin str
 		if err = state.pin(tx, scope); err != nil {
 			return err
 		}
-		if err := state.schedule(r.ID, "root", turnStep, -1); err != nil {
+		if err := state.scheduleTurn(r.ID, "root", ""); err != nil {
 			return err
 		}
 		session.State, err = state.encode()
@@ -214,7 +214,7 @@ func chatMessage(tx *gorm.DB, r model.Run, session model.AgentSession, role, con
 	if session.ConversationID == nil || session.ReleaseID == nil {
 		return ErrCheckpoint
 	}
-	row := msg.PlazaChatMessage{WorkspaceId: r.WorkspaceID, AppId: r.AppID, AppReleaseId: *session.ReleaseID, ConversationId: *session.ConversationID, Role: role, Content: content, IsFinal: true}
+	row := msg.PlazaChatMessage{WorkspaceId: r.WorkspaceID, AppId: r.AppID, AppReleaseId: *session.ReleaseID, ConversationId: *session.ConversationID, RunID: &r.ID, Role: role, Content: content, IsFinal: true}
 	if err := tx.Create(&row).Error; err != nil {
 		return err
 	}

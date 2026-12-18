@@ -129,12 +129,13 @@ var (
 	errInvalid     = errors.New("invalid model response")
 	errUpstream    = errors.New("provider reported a generation error")
 	errIncomplete  = errors.New("generation interrupted or output limit reached")
-	// A redirect must never forward a workspace API key to another service.
-	client = &http.Client{
-		Timeout:       10 * time.Minute,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	chatClient     = &http.Client{Timeout: 10 * time.Minute, CheckRedirect: rejectRedirect}
+	// Both streaming and unary Harness rounds follow the caller's deadline.
+	roundClient = &http.Client{CheckRedirect: rejectRedirect}
 )
+
+// A redirect must never forward a workspace API key to another service.
+func rejectRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func (p protocol) ChatGenerate(ctx context.Context, raw base.ChatGenerateInput) (string, string, error) {
 	return p.generate(ctx, raw, false, &output{})
@@ -144,7 +145,7 @@ func (p protocol) ChatGenerateStream(ctx context.Context, raw base.ChatGenerateI
 	return p.generate(ctx, raw, true, &output{onText: onText, onThought: onThought})
 }
 
-func (p protocol) send(ctx context.Context, i input, spec request, stream bool) (io.ReadCloser, error) {
+func (p protocol) send(ctx context.Context, client *http.Client, i input, spec request, stream bool) (io.ReadCloser, error) {
 	payload, err := json.Marshal(spec.body)
 	if err != nil {
 		return nil, err
@@ -184,7 +185,7 @@ func (p protocol) generate(ctx context.Context, raw base.ChatGenerateInput, stre
 	if err != nil {
 		return "", "", fmt.Errorf("%s: %w", p.name, err)
 	}
-	body, err := p.send(ctx, i, spec, stream)
+	body, err := p.send(ctx, chatClient, i, spec, stream)
 	if err != nil {
 		return "", "", err
 	}

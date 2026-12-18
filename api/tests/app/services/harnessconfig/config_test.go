@@ -123,6 +123,7 @@ func TestHarnessDraftCAS(t *testing.T) {
 	if _, err := app.CreateApp(workspace, owner, "bad", core_app.AppModeHarness, "", ""); err == nil {
 		t.Fatal("creation succeeded without draft")
 	}
+	harnessHTTP(t)("POST", "/apps", gin.H{"mode": "harness", "name": "bad", "harness_template": "meeting_notes"}, http.StatusInternalServerError, nil)
 	var n int64
 	if err := db.Table("core_apps").Count(&n).Error; err != nil || n != 1 {
 		t.Fatal("partial app persisted")
@@ -330,41 +331,59 @@ func TestHarnessRoleReferences(t *testing.T) {
 	}
 }
 
-func TestHarnessDraftHTTP(t *testing.T) {
-	_, s, d := setup(t)
+func harnessHTTP(t *testing.T) func(method, path string, body any, status int, dst any) string {
+	t.Helper()
 	r := gin.New()
 	r.Use(func(c *gin.Context) { c.Set("current_user_id", owner.ID); c.Set("current_user", owner) })
 	ac := new(apphttp.AppController)
 	pc := new(plazahttp.PlazaController)
-	r.POST("/:workspace_id/apps", ac.Store)
-	r.GET("/:workspace_id/apps/:app_id/draft", ac.GetHarnessDraft)
-	r.PUT("/:workspace_id/apps/:app_id/draft", ac.SaveHarnessDraft)
-	r.POST("/:workspace_id/apps/:app_id/release", ac.Release)
-	r.GET("/:workspace_id/released", pc.ShowReleasedApps)
-	r.POST("/:workspace_id/apps/:app_id/run", pc.RunReleasedApp)
-	call := func(method, path string, body any, status int) string {
+	group := r.Group("/v1/workspace/:workspace_id")
+	group.POST("/apps", ac.Store)
+	group.GET("/apps/:app_id/harness/draft", ac.GetHarnessDraft)
+	group.PUT("/apps/:app_id/harness/draft", ac.SaveHarnessDraft)
+	group.POST("/apps/:app_id/release", ac.Release)
+	group.GET("/released", pc.ShowReleasedApps)
+	group.POST("/apps/:app_id/run", pc.RunReleasedApp)
+	return func(method, path string, body any, status int, dst any) string {
 		t.Helper()
-		data, _ := json.Marshal(body)
-		req := httptest.NewRequest(method, "/"+workspace+path, bytes.NewReader(data))
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, "/v1/workspace/"+workspace+path, bytes.NewReader(data))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != status {
-			t.Fatalf("%s %d: %s", path, w.Code, w.Body.String())
+			t.Fatalf("%s %s: expected HTTP %d, got %d: %s", method, path, status, w.Code, w.Body.String())
+		}
+		result := struct {
+			Status *int `json:"status"`
+			Data   any  `json:"data"`
+		}{Data: dst}
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Status == nil || (*result.Status == 0) != (status < 400) {
+			t.Fatalf("%s %s: business status inconsistent with HTTP %d: %s", method, path, status, w.Body.String())
 		}
 		return w.Body.String()
 	}
-	call("POST", "/apps", gin.H{"mode": "harness", "name": "new"}, http.StatusCreated)
+}
+
+func TestHarnessDraftHTTP(t *testing.T) {
+	_, s, d := setup(t)
+	call := harnessHTTP(t)
 	path := "/apps/" + s.AppID
-	call("GET", path+"/draft", nil, 200)
-	call("PUT", path+"/draft", configured(d), 200)
-	call("PUT", path+"/draft", configured(d), 409)
-	call("POST", path+"/release", gin.H{"draft_revision": 2}, 200)
-	rows := call("GET", "/released", nil, 200)
+	call("GET", path+"/harness/draft", nil, 200, nil)
+	call("PUT", path+"/harness/draft", configured(d), 200, nil)
+	call("PUT", path+"/harness/draft", configured(d), 409, nil)
+	call("POST", path+"/release", gin.H{"draft_revision": 2}, 200, nil)
+	rows := call("GET", "/released", nil, 200, nil)
 	if strings.Contains(rows, "override_configs") || strings.Contains(rows, "private draft marker") || !strings.Contains(rows, "\"execution_mode\":\"harness\"") {
 		t.Fatalf("unsafe plaza row: %s", rows)
 	}
-	call("POST", path+"/run", gin.H{"query": "check"}, 422)
+	call("POST", path+"/run", gin.H{"query": "check"}, 422, nil)
 }
 
 func TestWorkflowVersionBackfill(t *testing.T) {

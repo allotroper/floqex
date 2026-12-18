@@ -1,5 +1,6 @@
 import { api, postStream, type ApiResponse } from './client'
 import type { AppReleaseInfo } from './workspace'
+import { streamEvents } from './sse'
 
 export interface WorkflowNodePosition {
   x: number
@@ -190,33 +191,6 @@ interface WorkflowEvent {
   data?: Partial<WorkflowRunNode> & { id?: string }
 }
 
-// 服务端按 SSE 事件写入。网络分块可能切开 UTF-8 字符、换行或同一事件的多条 data 行。
-async function* workflowEvents(body: ReadableStream<Uint8Array>) {
-  const reader = body.getReader()
-  const decoder = new TextDecoder('utf-8', { fatal: true })
-  let buffer = ''
-  let lines: string[] = []
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      buffer += decoder.decode(value, { stream: !done })
-      const parts = buffer.split('\n')
-      buffer = done ? '' : parts.pop() ?? ''
-      for (const line of parts) {
-        if (line.startsWith('data:')) lines.push(line.slice(5).trimStart())
-        if (!line.trim() && lines.length) {
-          yield JSON.parse(lines.join('\n')) as WorkflowEvent
-          lines = []
-        }
-      }
-      if (done) return
-    }
-  } finally {
-    void reader.cancel().catch(() => {})
-    reader.releaseLock()
-  }
-}
-
 /** 调试与广场共用同一终态。message 是增量，只有 workflow_finished 能确认运行成功。 */
 export async function consumeWorkflowStream(response: Response, handlers: StreamHandlers): Promise<RunResult> {
   if (!response.ok) {
@@ -229,7 +203,7 @@ export async function consumeWorkflowStream(response: Response, handlers: Stream
   let nodes: WorkflowRunNode[] = []
   let result: RunResult = { status: 'failed', message: '响应中断，未收到完整运行结果，请重试' }
   try {
-    for await (const event of workflowEvents(response.body)) {
+    for await (const event of streamEvents<WorkflowEvent>(response.body)) {
       const data = event.data
       if (event.event === 'workflow_finished') {
         const detail = typeof data?.error === 'string' ? data.error.trim() : ''

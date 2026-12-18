@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	"github.com/allotroper/floqex/api/app/services/harness/files"
 	"github.com/allotroper/floqex/api/library/config"
@@ -110,7 +111,11 @@ func InitHarness() error {
 	if snowflake.Node == nil {
 		return errors.New("invalid APP_SNOWFLAKE_MACHINE_ID")
 	}
-	if !database.DB.Migrator().HasTable(&model.Run{}) || !database.DB.Migrator().HasTable(&model.Outbox{}) || !database.DB.Migrator().HasTable(&model.AgentSession{}) {
+	m := database.DB.Migrator()
+	if !m.HasTable(&model.Run{}) || !m.HasTable(&model.Outbox{}) || !m.HasTable(&model.AgentSession{}) ||
+		!m.HasColumn(&model.Step{}, "Assignment") || !m.HasColumn(&model.Step{}, "PublicText") ||
+		!m.HasColumn(&model.Step{}, "PublicThinking") ||
+		!m.HasColumn(&plaza_chat_message.PlazaChatMessage{}, "RunID") {
 		return errors.New("harness schema missing, run migrate up first")
 	}
 	return nil

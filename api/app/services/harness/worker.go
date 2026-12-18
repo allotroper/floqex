@@ -33,6 +33,9 @@ func (w Worker) run(ctx context.Context, wake <-chan delivery) error {
 			return ctx.Err()
 		case d = <-wake:
 		case <-poll.C:
+			if _, err := w.Service.expireApproval(ctx); err != nil && w.OnError != nil {
+				w.OnError(errorCode(err))
+			}
 		case <-drain:
 		}
 		worked, err := w.process(ctx, d)
@@ -57,6 +60,9 @@ func (w Worker) valid() bool {
 func (w Worker) Once(ctx context.Context) (bool, error) {
 	if !w.valid() {
 		return false, ErrInvalid
+	}
+	if expired, err := w.Service.expireApproval(ctx); expired || err != nil {
+		return expired, err
 	}
 	return w.process(ctx, delivery{})
 }
@@ -128,6 +134,11 @@ func (w Worker) process(ctx context.Context, d delivery) (bool, error) {
 
 func (w Worker) execute(ctx context.Context, l *lease) (string, json.RawMessage, error) {
 	step := l.step
+	// Public tools have a durable dispatch marker. Reclaiming a lease before
+	// the call was sent does not make the result of a write uncertain.
+	if l.run.Origin != "" && step.Kind == mcpStep {
+		return w.Service.executeMCP(ctx, l)
+	}
 	uncertain := step.Effect == ExternalWrite && step.LeaseEpoch > 1
 	rejected := Failed
 	if uncertain {

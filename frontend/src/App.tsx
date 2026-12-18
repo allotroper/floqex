@@ -23,6 +23,7 @@ import Settings from '@/pages/Settings'
 const PlazaChat = lazy(() => import('@/pages/PlazaChat'))
 const WorkflowDetail = lazy(() => import('@/pages/WorkflowDetail'))
 const HarnessDetail = lazy(() => import('@/pages/HarnessDetail'))
+const McpPage = lazy(() => import('@/pages/mcp/McpPage'))
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuth()
@@ -53,6 +54,8 @@ function AppRoutes({ settings, refresh }: { settings: Bootstrap; refresh: () => 
         <Route path="plaza/apps/:appId/chat" element={<PlazaChat />} />
         <Route path="apps" element={<Apps />} />
         <Route path="datasets" element={<Datasets />} />
+        <Route path="mcp" element={<McpPage />} />
+        <Route path="mcp/approvals" element={<McpPage approvals />} />
         <Route path="providers" element={<Providers />} />
         <Route path="workspace" element={<Workspace />} />
         <Route path="settings" element={<Settings />} />

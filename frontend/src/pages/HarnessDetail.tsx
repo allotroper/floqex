@@ -201,11 +201,11 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   }
 
   function changeTarget(id: string) {
-    if (id && !role.app_id && (role.prompt || role.model_id || role.allow_temporary ||
+    if (id && !role.app_id && (role.prompt || role.model_id || role.allow_temporary || role.mcp_bindings?.length ||
       role.model_params || Object.keys(rolePanel.inputs ?? {}).some(k => k !== 'timeout_seconds'))) {
       setConfirmation({
         title: '确认引用已发布的智能体？',
-        description: '引用后将清除当前角色的本地模型、参数和指令，并关闭创建临时助手的权限。',
+        description: '引用后将清除当前角色的本地模型、参数、指令和 MCP 工具绑定，并关闭创建临时助手的权限。',
         confirmText: '确认引用',
         onConfirm: () => applyTarget(id),
       })
@@ -219,7 +219,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     const name = target && role.name.startsWith('子智能体 ') ? target.name : role.name
     changePanel(role.id, { ...rolePanel, inputs: { timeout_seconds: rolePanel.inputs?.timeout_seconds } })
     update({ name, prompt: '', provider_id: '', model_id: '', model_params: undefined, app_id: id || undefined,
-      version_id: undefined, follow_latest: id ? false : undefined, allow_temporary: undefined })
+      version_id: undefined, follow_latest: id ? false : undefined, allow_temporary: undefined, mcp_bindings: [] })
   }
 
   function requestRemove() {
@@ -297,7 +297,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
         if (!current?.root_role || current.revision <= data.revision) throw new Error('草稿版本未更新，请重新加载')
         const saved = [current.root_role, ...current.roles]
         if (roles.some(item => !sameSettings(item, saved.find(r => r.id === item.id)))) {
-          throw new Error('保存结果与角色参数或超时设置不一致，请重新加载草稿后核对')
+          throw new Error('保存结果与角色参数、工具绑定或超时设置不一致，请重新加载草稿后核对')
         }
         setDraft(current)
         setRolePanels(previous => new Map([...previous].map(([id, state]) => [id, { expanded: state.expanded }])))

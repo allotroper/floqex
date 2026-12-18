@@ -101,8 +101,22 @@ func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 	// Resolving a new fixed alias must not mutate the caller on a failed CAS.
 	c.Roles = slices.Clone(c.Roles)
 	err := private(db).Transaction(func(tx *gorm.DB) error {
-		if err := authorize(tx, s, true); err != nil {
+		previous, err := read(tx, s, true)
+		if err != nil {
 			return err
+		}
+		if previous.Revision != c.Revision {
+			return ErrConflict
+		}
+		// Clients predating MCP must not silently erase a grant. Explicit [] clears it.
+		bound := map[string]bool{}
+		for _, r := range append(previous.Roles, previous.RootRole) {
+			bound[r.ID] = len(r.MCPBindings) > 0
+		}
+		for _, r := range append(c.Roles, c.RootRole) {
+			if bound[r.ID] && r.MCPBindings == nil {
+				return invalid("请刷新页面后重新配置角色工具")
+			}
 		}
 		if err := c.validate(tx, s, false, true); err != nil {
 			return err

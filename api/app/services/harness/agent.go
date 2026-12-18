@@ -9,7 +9,10 @@ import (
 	"strings"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
+	ledger "github.com/allotroper/floqex/api/app/models/toolruntime"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
+	"github.com/allotroper/floqex/api/app/services/mcp"
+	"github.com/allotroper/floqex/api/app/services/toolruntime"
 	llm "github.com/allotroper/floqex/api/library/deepcore/harnessmodel"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"gorm.io/gorm"
@@ -66,14 +69,15 @@ type agentTask struct {
 	Done                  bool
 }
 type agentState struct {
-	pending    []model.Step
-	References map[string]applicationRef
-	Schema     int
-	Config     cfg.Config
-	FirstStep  string
-	Steps      int
-	Tasks      map[string]*agentTask
-	Missing    []string
+	pending     []model.Step
+	invocations []ledger.Invocation
+	References  map[string]applicationRef
+	Schema      int
+	Config      cfg.Config
+	FirstStep   string
+	Steps       int
+	Tasks       map[string]*agentTask
+	Missing     []string
 }
 type stepInput struct {
 	Task string `json:"task"`
@@ -146,7 +150,15 @@ func (a *agentState) flush(tx *gorm.DB) error {
 	if err := tx.Create(&a.pending).Error; err != nil {
 		return err
 	}
+	if len(a.invocations) > 0 {
+		if err := tx.Create(&a.invocations).Error; err != nil {
+			return err
+		}
+	}
 	for _, step := range a.pending {
+		if step.Status == WaitingApproval {
+			continue
+		}
 		if err := enqueue(tx, step); err != nil {
 			return err
 		}
@@ -154,7 +166,7 @@ func (a *agentState) flush(tx *gorm.DB) error {
 	return nil
 }
 
-func (a *agentState) tools(t *agentTask, role cfg.Role) []llm.Tool {
+func (a *agentState) tools(t *agentTask, role cfg.Role, catalog []mcp.Resolved) []llm.Tool {
 	var tools []llm.Tool
 	var allowed, names []string
 	if t.Depth < a.Config.Limits.MaxDepth && len(a.Tasks)-1 < a.Config.Limits.MaxChildren {
@@ -173,6 +185,9 @@ func (a *agentState) tools(t *agentTask, role cfg.Role) []llm.Tool {
 	if len(allowed) > 0 {
 		ids, _ := json.Marshal(allowed)
 		tools = append(tools, llm.Tool{Name: "delegate", Description: "将独立任务交给指定角色。可并行调用。只传递 task 文本。可选角色 " + strings.Join(names, "、"), Schema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{"role_id":{"type":"string","enum":%s},"task":{"type":"string"}},"required":["role_id","task"],"additionalProperties":false}`, ids))})
+	}
+	for _, item := range catalog {
+		tools = append(tools, llm.Tool{Name: toolruntime.Alias(item.Binding), Description: item.ConnectionName + " / " + item.Name + " " + item.Description, Schema: item.InputSchema})
 	}
 	return tools
 }
@@ -224,7 +239,9 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 				return errBudget
 			}
 		default:
-			return errAction
+			if !slices.ContainsFunc(role.MCPBindings, func(b mcp.Binding) bool { return !b.FollowLatest && toolruntime.Alias(b) == c.Name }) {
+				return errAction
+			}
 		}
 	}
 	// Reserve one continuation for the caller when dispatching a batch.
@@ -280,9 +297,13 @@ func (s *Service) executeAgent(ctx context.Context, l *lease) (string, json.RawM
 	if err != nil {
 		return Failed, nil, ErrCheckpoint
 	}
+	catalog, err := toolruntime.Catalog(db, l.run.WorkspaceID, l.run.UserID, role.MCPBindings)
+	if err != nil {
+		return Failed, nil, err
+	}
 	req := llm.Request{
 		WorkspaceID: l.run.WorkspaceID, ProviderID: role.ProviderID, ModelID: role.ModelID, ModelParams: params,
-		System: role.Prompt, Query: t.Query, Tools: a.tools(t, role), History: t.History,
+		System: role.Prompt, Query: t.Query, Tools: a.tools(t, role, catalog), History: t.History,
 	}
 	body, err := json.Marshal(req)
 	if err != nil || len(body) > 512<<10 {

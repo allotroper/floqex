@@ -2,14 +2,15 @@ package middlewares
 
 import (
 	"bytes"
+	"io"
+	"strings"
+	"time"
+
 	"github.com/allotroper/floqex/api/library/helpers"
 	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/spf13/cast"
 	"go.uber.org/zap"
-	"io"
-	"strings"
-	"time"
 )
 
 type responseBodyWriter struct {
@@ -32,6 +33,7 @@ func Logger() gin.HandlerFunc {
 			path == "/v1/user" || strings.HasPrefix(path, "/v1/user/") ||
 			strings.HasPrefix(path, "/v1/plaza/") ||
 			strings.HasPrefix(path, "/v1/workspace/") && (strings.Contains(path, "/providers") || strings.Contains(path, "/workflows/") ||
+				strings.Contains(path, "/mcp") || strings.Contains(path, "/approvals") || strings.Contains(path, "/skills") ||
 				strings.Contains(path, "/harness/") || strings.Contains(path, "/runs/") || strings.HasSuffix(path, "/release"))
 		if prefix, _, ok := strings.Cut(path, "/harness/submissions/"); ok {
 			path = prefix + "/harness/submissions/:request_id"
@@ -65,8 +67,10 @@ func Logger() gin.HandlerFunc {
 
 			zap.String("ip", c.ClientIP()),
 			zap.String("user-agent", c.Request.UserAgent()),
-			zap.String("errors", c.Errors.ByType(gin.ErrorTypePrivate).String()),
 			zap.String("time", helpers.MicrosecondsStr(cost)),
+		}
+		if !sensitive {
+			logFields = append(logFields, zap.String("errors", c.Errors.ByType(gin.ErrorTypePrivate).String()))
 		}
 		if !sensitive && (c.Request.Method == "POST" || c.Request.Method == "PUT" || c.Request.Method == "DELETE") {
 			// 请求的内容

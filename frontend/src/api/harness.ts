@@ -1,4 +1,5 @@
 import { api, postStream, type ApiResponse } from './client'
+import type { Effect, Policy, ToolBinding } from './mcp'
 
 export interface RoleModelParams {
   temperature?: number
@@ -14,6 +15,7 @@ export interface Role {
   provider_id: string
   model_id: string
   model_params?: RoleModelParams
+  mcp_bindings?: ToolBinding[]
   timeout_seconds?: number
   required: boolean
   allow_temporary?: boolean
@@ -47,6 +49,20 @@ export interface HarnessStep {
   text?: string
   thinking?: string
   assignment?: string
+  connection_name?: string
+  auth_mode?: 'service' | 'personal'
+  tool_name?: string
+  policy?: Policy
+  effect?: Effect
+  operation_id?: string
+  duration_ms?: number
+  approval_id?: string
+  approval_revision?: number
+  approval_status?: string
+  expires_at?: number
+  can_approve?: boolean
+  argument_keys?: string[]
+  argument_digest?: string
 }
 
 export interface HarnessRun {
@@ -55,7 +71,7 @@ export interface HarnessRun {
   conversation_id: string
   version_id: string
   query: string
-  status: 'queued' | 'running' | 'paused' | 'canceled' | 'succeeded' | 'failed' | 'needs_reconciliation'
+  status: 'queued' | 'running' | 'paused' | 'waiting_approval' | 'canceled' | 'succeeded' | 'failed' | 'needs_reconciliation'
   revision: number
   last_seq: number
   answer: string

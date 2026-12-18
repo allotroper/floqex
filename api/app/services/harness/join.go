@@ -8,6 +8,7 @@ import (
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	msg "github.com/allotroper/floqex/api/app/models/plaza_chat_message"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
+	"github.com/allotroper/floqex/api/app/services/mcp"
 	llm "github.com/allotroper/floqex/api/library/deepcore/harnessmodel"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"gorm.io/gorm"
@@ -18,11 +19,10 @@ import (
 func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) error {
 	r := &l.run
 	fail := func(code string) error {
-		r.ErrorCode = code
-		if err := interruptSteps(tx, r.ID, Canceled); err != nil {
-			return err
-		}
-		return advance(tx, r, l.step.ID, Failed, "run.failed")
+		return failRun(tx, r, l.step.ID, code)
+	}
+	if status == NeedsReconciliation {
+		return fail("write_unconfirmed")
 	}
 	session, a, err := loadState(tx, r.ID)
 	if errors.Is(err, ErrCheckpoint) {
@@ -59,6 +59,13 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 		err = a.deliver(r.ID, t.Parent, t.Slot, "该子任务执行失败，没有可用结果。请在最终回答中明确标注缺失项。", true)
 		eventKind = "task.failed"
 		r.ErrorCode = ""
+	} else if l.step.Kind == mcpStep {
+		var result string
+		if json.Unmarshal(output, &result) != nil {
+			return fail("invalid_checkpoint")
+		}
+		err = a.deliver(r.ID, in.Task, in.Slot, result, false)
+		eventKind = "mcp.completed"
 	} else {
 		var turn llm.Turn
 		if json.Unmarshal(output, &turn) != nil {
@@ -67,7 +74,7 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 		// Another sibling may have consumed a reservation since generation.
 		if err = a.validateCalls(in.Task, role, turn); err == nil {
 			if len(turn.Calls) > 0 {
-				err = a.dispatch(r.ID, in.Task, turn)
+				err = a.dispatch(tx, *r, in.Task, turn)
 				eventKind = "tools.requested"
 			} else {
 				t.Done = true
@@ -88,6 +95,8 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 	}
 	if err != nil {
 		switch {
+		case errors.Is(err, mcp.ErrCredentialRequired), errors.Is(err, mcp.ErrDenied), errors.Is(err, mcp.ErrDisabled), errors.Is(err, mcp.ErrInvalid):
+			return fail(errorCode(err))
 		case errors.Is(err, errBudget), errors.Is(err, errAction), errors.Is(err, ErrCheckpoint):
 			return fail(errorCode(err))
 		case errors.Is(err, errModel):
@@ -110,18 +119,15 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 		}
 		return advance(tx, r, l.step.ID, Succeeded, "run.succeeded")
 	}
-	var active int64
-	if err = tx.Model(&model.Step{}).Where("run_id=? AND status=?", r.ID, Running).Count(&active).Error; err != nil {
+	next, err := activeStatus(tx, r.ID)
+	if err != nil {
 		return err
-	}
-	next := Queued
-	if active > 0 {
-		next = Running
 	}
 	return advance(tx, r, l.step.ID, next, eventKind)
 }
 
-func (a *agentState) dispatch(runID, id string, turn llm.Turn) error {
+func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn) error {
+	runID := r.ID
 	parent := a.Tasks[id]
 	turn.Results = make([]string, len(turn.Calls))
 	parent.History = append(parent.History, turn)
@@ -146,7 +152,10 @@ func (a *agentState) dispatch(runID, id string, turn llm.Turn) error {
 				return errAction
 			}
 		default:
-			return errAction
+			if err := a.planMCP(tx, r, id, childID, i, c); err != nil {
+				return err
+			}
+			continue
 		}
 		a.Tasks[childID] = &agentTask{RoleID: d.RoleID, Parent: id, Query: d.Task, Depth: parent.Depth + 1, Slot: i}
 		if err := a.scheduleTurn(runID, childID, publicText(d.Task, true)); err != nil {
@@ -187,23 +196,4 @@ func (a *agentState) deliver(runID, id string, slot int, result string, failed b
 		return a.deliver(runID, t.Parent, t.Slot, "该分支没有可用结果，请注明缺失项。", true)
 	}
 	return a.scheduleTurn(runID, id, "")
-}
-
-// Only agent steps can be interrupted this way. They have no external writes.
-// Old attempts lose their leases immediately, including during rapid resume.
-func interruptSteps(tx *gorm.DB, id, action string) error {
-	active := func() *gorm.DB {
-		return tx.Model(&model.Step{}).Select("id").Where("run_id=? AND status IN ?", id, []string{Running, Queued})
-	}
-	if err := tx.Model(&model.Attempt{}).Where("step_id IN (?) AND status=?", active(), Running).Update("status", action).Error; err != nil {
-		return err
-	}
-	next := Queued
-	if action == Canceled {
-		next = Canceled
-		if err := tx.Model(&model.Operation{}).Where("step_id IN (?) AND status=?", active(), Running).Update("status", Canceled).Error; err != nil {
-			return err
-		}
-	}
-	return tx.Model(&model.Step{}).Where("run_id=? AND status IN ?", id, []string{Running, Queued}).Updates(map[string]any{"status": next, "lease_until": 0, "lease_owner": "", "public_text": "", "public_thinking": ""}).Error
 }

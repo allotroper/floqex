@@ -1,0 +1,74 @@
+// Package mcp resolves reviewed workspace tools to server-owned connections.
+package mcp
+
+import (
+	"encoding/json"
+	"errors"
+)
+
+var (
+	ErrDenied             = errors.New("mcp: access denied")
+	ErrInvalid            = errors.New("mcp: invalid request")
+	ErrConflict           = errors.New("mcp: stale revision")
+	ErrCredentialRequired = errors.New("mcp: personal credential required")
+	ErrDisabled           = errors.New("mcp: configuration unavailable")
+	ErrUnavailable        = errors.New("mcp: tool discovery unavailable")
+	ErrUpstream           = errors.New("mcp: service failed")
+)
+
+type Binding struct {
+	ConnectionID  string `json:"connection_id"`
+	ToolID        string `json:"tool_id"`
+	ToolVersionID string `json:"tool_version_id"`
+	FollowLatest  bool   `json:"follow_latest,omitempty"`
+}
+
+type Resolved struct {
+	Binding                           Binding
+	Name, Description, Policy, Effect string
+	ConnectionName, AuthMode          string
+	InputSchema                       json.RawMessage
+}
+
+type Catalog struct {
+	CanManage   bool         `json:"can_manage"`
+	Connections []Connection `json:"connections"`
+}
+
+type Connection struct {
+	ID                   string `json:"id"`
+	Name                 string `json:"name"`
+	Endpoint             string `json:"endpoint"`
+	AuthMode             string `json:"auth_mode"`
+	Enabled              bool   `json:"enabled"`
+	Revision             int64  `json:"revision"`
+	CredentialConfigured bool   `json:"credential_configured"`
+	Tools                []Tool `json:"tools"`
+}
+
+type Tool struct {
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	VersionID   string          `json:"version_id"`
+	InputSchema json.RawMessage `json:"input_schema"`
+	Policy      string          `json:"policy"`
+	Effect      string          `json:"effect"`
+	Enabled     bool            `json:"enabled"`
+}
+
+type ConnectionInput struct {
+	Name     string  `json:"name"`
+	Endpoint string  `json:"endpoint"`
+	AuthMode string  `json:"auth_mode"`
+	Enabled  *bool   `json:"enabled"`
+	Token    *string `json:"token,omitempty"`
+	Revision int64   `json:"revision,omitempty"`
+}
+
+type ReviewInput struct {
+	Enabled  *bool  `json:"enabled"`
+	Policy   string `json:"policy"`
+	Effect   string `json:"effect"`
+	Revision int64  `json:"revision"`
+}

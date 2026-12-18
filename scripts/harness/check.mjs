@@ -48,6 +48,7 @@ function checkGo(dir, policy) {
 }
 
 function checkWeb(dir) {
+  if (dir === 'frontend') run(dir, 'npm', ['test'])
   run(dir, process.execPath, ['node_modules/typescript/bin/tsc', '--noEmit'])
   const out = mkdtempSync(join(tmpdir(), `floqex-${dir}-`))
   try {

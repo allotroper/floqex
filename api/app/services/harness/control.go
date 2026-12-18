@@ -16,6 +16,7 @@ type Command struct {
 	Action           string `json:"action"`
 }
 type StepView struct {
+	*ToolView
 	Position   int    `json:"position"`
 	Kind       string `json:"kind"`
 	Status     string `json:"status"`
@@ -80,6 +81,10 @@ func (s *Service) Snapshot(ctx context.Context, scope model.Scope, id string) (R
 		if err = tx.Where("run_id=?", id).Order("position").Find(&steps).Error; err != nil {
 			return err
 		}
+		tools, err := stepTools(tx, r, steps)
+		if err != nil {
+			return err
+		}
 		for _, step := range steps {
 			var input stepInput
 			if json.Unmarshal([]byte(step.Input), &input) != nil {
@@ -93,7 +98,7 @@ func (s *Service) Snapshot(ctx context.Context, scope model.Scope, id string) (R
 			if !ok {
 				return ErrCheckpoint
 			}
-			v.Steps = append(v.Steps, StepView{Position: step.Position, Kind: step.Kind, Status: step.Status,
+			v.Steps = append(v.Steps, StepView{ToolView: tools[step.ID], Position: step.Position, Kind: step.Kind, Status: step.Status,
 				TaskID: input.Task, ParentID: task.Parent, RoleID: role.ID, RoleName: role.Name,
 				Assignment: step.Assignment, Text: step.PublicText, Thinking: step.PublicThinking})
 		}
@@ -131,7 +136,7 @@ func (s *Service) Control(ctx context.Context, scope model.Scope, id string, c C
 		var next string
 		switch c.Action {
 		case "pause":
-			if r.Status != Running && r.Status != Queued {
+			if r.Status != Running && r.Status != Queued && r.Status != WaitingApproval {
 				return ErrConflict
 			}
 			next = Paused
@@ -141,7 +146,7 @@ func (s *Service) Control(ctx context.Context, scope model.Scope, id string, c C
 			}
 			next = Queued
 		case "cancel":
-			if r.Status != Running && r.Status != Queued && r.Status != Paused {
+			if r.Status != Running && r.Status != Queued && r.Status != WaitingApproval && r.Status != Paused {
 				return ErrConflict
 			}
 			next = Canceled
@@ -149,12 +154,22 @@ func (s *Service) Control(ctx context.Context, scope model.Scope, id string, c C
 			return ErrInvalid
 		}
 		var step model.Step
-		if err = tx.Where("run_id=? AND status IN ?", id, []string{Running, Queued}).Order("position").Take(&step).Error; err != nil {
+		if err = tx.Where("run_id=? AND status IN ?", id, []string{Running, Queued, WaitingApproval}).Order("position").Take(&step).Error; err != nil {
 			return err
 		}
-		if next != Queued {
-			if err = interruptSteps(tx, id, next); err != nil {
+		if next == Queued {
+			next, err = activeStatus(tx, id)
+			if err != nil {
 				return err
+			}
+		} else {
+			uncertain, err := interruptSteps(tx, id, next)
+			if err != nil {
+				return err
+			}
+			if uncertain {
+				next = NeedsReconciliation
+				r.ErrorCode = "write_unconfirmed"
 			}
 		}
 		if err = tx.Create(&model.Command{RunID: id, CommandID: c.CommandID, ExpectedRevision: c.ExpectedRevision, Action: c.Action}).Error; err != nil {

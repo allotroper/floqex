@@ -17,7 +17,9 @@ import (
 	"github.com/spf13/cobra"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/app/models/mcp"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
+	"github.com/allotroper/floqex/api/app/models/toolruntime"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	"github.com/allotroper/floqex/api/app/services/harness/files"
 	"github.com/allotroper/floqex/api/library/config"
@@ -113,6 +115,8 @@ func InitHarness() error {
 	}
 	m := database.DB.Migrator()
 	if !m.HasTable(&model.Run{}) || !m.HasTable(&model.Outbox{}) || !m.HasTable(&model.AgentSession{}) ||
+		!m.HasTable(&toolruntime.Invocation{}) || !m.HasTable(&mcp.Connection{}) || !m.HasTable(&mcp.Credential{}) ||
+		!m.HasTable(&mcp.Tool{}) || !m.HasTable(&mcp.ToolVersion{}) ||
 		!m.HasColumn(&model.Step{}, "Assignment") || !m.HasColumn(&model.Step{}, "PublicText") ||
 		!m.HasColumn(&model.Step{}, "PublicThinking") ||
 		!m.HasColumn(&plaza_chat_message.PlazaChatMessage{}, "RunID") {

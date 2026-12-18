@@ -1,4 +1,4 @@
-import { BookOpen, Bot, Boxes, Compass, House, Monitor, Moon, Settings, Sun, Users, type LucideIcon } from 'lucide-react'
+import { BookOpen, Bot, Boxes, Compass, House, Monitor, Moon, Plug, Settings, Sun, Users, type LucideIcon } from 'lucide-react'
 
 export const themes = [
   { value: 'system', label: '跟随系统', Icon: Monitor },
@@ -11,6 +11,7 @@ export const pages = [
   { to: '/plaza', title: '智能体广场', icon: Compass },
   { to: '/apps', title: '智能体', icon: Bot, group: '开发' },
   { to: '/datasets', title: '知识库', icon: BookOpen },
+  { to: '/mcp', title: 'MCP 工具', icon: Plug },
   { to: '/providers', title: '模型供应', icon: Boxes },
   { to: '/workspace', title: '工作空间', icon: Users, group: '团队' },
   { to: '/settings', title: '个人设置', icon: Settings },
@@ -33,6 +34,7 @@ export const actions: Action[] = [
 ]
 
 export function getCurrentPage(path: string) {
+  if (path.startsWith('/mcp/')) return '/mcp'
   if (path.includes('/datasets/')) return '/datasets'
   if (path.startsWith('/workspaces/')) return '/apps'
   if (path.startsWith('/plaza/')) return '/plaza'

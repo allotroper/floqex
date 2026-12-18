@@ -1,6 +1,7 @@
 package middlewares_test
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -22,6 +23,9 @@ func TestModelAccessLogs(t *testing.T) {
 	router := gin.New()
 	router.Use(middlewares.Logger())
 	for _, route := range []string{
+		"/v1/workspace/1/mcp/connections",
+		"/v1/workspace/1/mcp/connections/2/credential",
+		"/v1/workspace/1/approvals/9/decisions",
 		"/v1/workspace/1/providers",
 		"/v1/workspace/1/providers/2",
 		"/v1/workspace/1/providers/2/models/3/test",
@@ -38,6 +42,7 @@ func TestModelAccessLogs(t *testing.T) {
 			if err != nil || len(body) == 0 {
 				t.Error("middleware consumed request body")
 			}
+			_ = c.Error(errors.New("secret-marker"))
 			c.String(http.StatusUnprocessableEntity, "response-marker")
 		})
 		r := httptest.NewRequest(http.MethodPost, route, strings.NewReader(`{"secret_key":"request-marker"}`))
@@ -48,7 +53,7 @@ func TestModelAccessLogs(t *testing.T) {
 			t.Fatalf("unexpected response or log count for %s", route)
 		}
 		fields := entries[0].ContextMap()
-		if fields["Request Body"] != nil || fields["Response Body"] != nil || fields["request"] != "POST "+route {
+		if fields["errors"] != nil || fields["Request Body"] != nil || fields["Response Body"] != nil || fields["request"] != "POST "+route {
 			t.Errorf("log should keep metadata only for %s", route)
 		}
 	}

@@ -347,7 +347,8 @@ func TestHarnessLeaseFencing(t *testing.T) {
 	testLeaseRace(t, db, db)
 }
 
-func TestHarnessPostgres(t *testing.T) {
+func postgresPair(t *testing.T) (*gorm.DB, *gorm.DB) {
+	t.Helper()
 	port := os.Getenv("FLOQEX_TEST_HARNESS_PG_PORT")
 	if port == "" {
 		t.Skip("set FLOQEX_TEST_HARNESS_PG_PORT to an isolated local harness_test container")
@@ -370,9 +371,24 @@ func TestHarnessPostgres(t *testing.T) {
 	db := openDB(t, postgres.Open(dsn))
 	seed(t, db)
 	other := openDB(t, postgres.Open(dsn))
+	return db, other
+}
+
+func TestHarnessPostgres(t *testing.T) {
+	db, other := postgresPair(t)
 	testLeaseRace(t, db, other)
 	testAgentParallelJoin(t, db, other)
 	testAgentPostgresSubmission(t, db, other)
+	t.Run("MCP", func(t *testing.T) {
+		left, right := postgresPair(t)
+		f := newTools(t, left)
+		s, v := f.start(t, "set_price")
+		second, err := harness.NewAgentService(right, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkApproval(t, f, s, second, v, "set_price")
+	})
 }
 
 func TestHarnessRecoveryPriority(t *testing.T) {

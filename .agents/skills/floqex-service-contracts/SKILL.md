@@ -32,4 +32,4 @@ node scripts/harness/check.mjs api microservice
 - [API 配置](../../../api/library/config/config.go)优先查询 Viper 中的非空值，包括 `APPENV_` 前缀变量和本地环境文件，然后查询普通进程变量。[微服务配置](../../../microservice/core/env.go)初始化时会用模块环境文件中的非空值覆盖同名变量。只核对必要配置来源和脱敏后的生效值。
 - 代理改动同时核对[前台 Vite](../../../frontend/vite.config.ts)、[后台 Vite](../../../admin/vite.config.ts)、[前台 Nginx](../../../docker/nginx/conf.d/default.conf) 和 [后台 Nginx](../../../admin/docker/nginx.conf)。前台不得代理管理员接口，后台只代理管理 API。核对路径重写、SPA 刷新、SSE 分块与超时。
 - `node scripts/harness/check.mjs compose` 只做静态解析。两套配置共用容器名和数据目录，不能并行启动。要联调时先确认目标环境、挂载和现有数据，注意 [API 入口](../../../api/docker/entrypoint.sh)启动即迁移。不要用清卷或重置账号排查普通配置问题。
-- 调整部署依赖时更新[项目说明](../../../README.md)，写明需要重新构建还是重启、配置兼容性、数据备份和回退步骤。实际验收分别记录容器就绪、应用响应和关键业务读写。
+- 调整部署依赖时更新[对应的工程指南](../../README.md#工程文档)，写明需要重新构建还是重启、配置兼容性、数据备份和回退步骤。实际验收分别记录容器就绪、应用响应和关键业务读写。若首次启动方式也发生变化，按[根规则](../../../AGENTS.md)同步首页的快速开始。

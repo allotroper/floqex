@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/app/services/mcp"
+	"github.com/allotroper/floqex/api/app/services/toolruntime"
 	"github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
 	"gorm.io/gorm"
 )
@@ -35,19 +37,20 @@ type Config struct {
 }
 
 type Role struct {
-	ID             string      `json:"id"`
-	Name           string      `json:"name"`
-	Prompt         string      `json:"prompt"`
-	ProviderID     string      `json:"provider_id"`
-	ModelID        string      `json:"model_id"`
-	ModelParams    ModelParams `json:"model_params,omitzero"`
-	TimeoutSeconds int64       `json:"timeout_seconds,omitempty"`
-	Tools          []string    `json:"tools"` // Legacy wire field. New drafts cannot grant tools.
-	Required       bool        `json:"required"`
-	AllowTemporary bool        `json:"allow_temporary,omitempty"`
-	AppID          string      `json:"app_id,omitempty"`
-	VersionID      string      `json:"version_id,omitempty"`
-	FollowLatest   bool        `json:"follow_latest,omitempty"`
+	ID             string        `json:"id"`
+	Name           string        `json:"name"`
+	Prompt         string        `json:"prompt"`
+	ProviderID     string        `json:"provider_id"`
+	ModelID        string        `json:"model_id"`
+	ModelParams    ModelParams   `json:"model_params,omitzero"`
+	TimeoutSeconds int64         `json:"timeout_seconds,omitempty"`
+	MCPBindings    []mcp.Binding `json:"mcp_bindings,omitempty"`
+	Tools          []string      `json:"tools"` // Legacy wire field. New drafts cannot grant tools.
+	Required       bool          `json:"required"`
+	AllowTemporary bool          `json:"allow_temporary,omitempty"`
+	AppID          string        `json:"app_id,omitempty"`
+	VersionID      string        `json:"version_id,omitempty"`
+	FollowLatest   bool          `json:"follow_latest,omitempty"`
 }
 
 // Keep omitted fields out of drafts and snapshots, including old roles whose
@@ -86,7 +89,7 @@ func (p ModelParams) ChatParams() (base.ChatParams, error) {
 }
 
 func (r Role) hasLocalSettings() bool {
-	return r.AllowTemporary || r.Prompt != "" || r.ProviderID != "" || r.ModelID != "" || r.ModelParams != (ModelParams{}) || len(r.Tools) > 0
+	return len(r.MCPBindings) > 0 || r.AllowTemporary || r.Prompt != "" || r.ProviderID != "" || r.ModelID != "" || r.ModelParams != (ModelParams{}) || len(r.Tools) > 0
 }
 
 // RoundTimeout applies only while this role calls its model. Older snapshots
@@ -193,6 +196,12 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 		}
 		if r.VersionID != "" || r.FollowLatest {
 			return invalid("本地角色不能指定应用版本")
+		}
+		if _, err := toolruntime.Catalog(db, scope.WorkspaceID, scope.UserID, r.MCPBindings); err != nil {
+			if errors.Is(err, mcp.ErrDenied) || errors.Is(err, mcp.ErrInvalid) {
+				return invalid("MCP 工具不可用，请检查角色绑定和工具版本")
+			}
+			return err
 		}
 		if r.ProviderID == "" && r.ModelID == "" {
 			if !runnable {

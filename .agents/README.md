@@ -11,6 +11,18 @@
 | 规则、技能、决策与检查脚本 | [维护约定](AGENTS.md) · [Agent Notes](notes/README.md) | `node scripts/harness/check.mjs` |
 | 交付、审查、推送前 | [验证流程](skills/floqex-verify/SKILL.md) | 看完整差异，补齐受影响的检查和场景 |
 
+## 工程文档
+
+按[根规则](../AGENTS.md)区分开源首页与工程文档。配置、操作、排障或升级行为变化时，就地更新对应指南。需要长期保留的决策、未完成的方案和验证依据按 [Agent Notes](notes/README.md) 的规则维护。
+
+| 指南 | 内容 |
+| --- | --- |
+| [部署与账号管理](guides/deployment.md) | Compose、初始化、账号与邮件、升级和回退 |
+| [模型供应与工作流](guides/workflows.md) | 协议配置、模板试用、运行跟随和故障定位 |
+| [知识库导入与文档服务](guides/datasets.md) | 上传策略、去重、预览、索引和 Docling 部署 |
+| [Harness 角色配置与 MCP 工具](guides/harness.md) | 角色参数、任务控制、远程服务接入、凭据与审批 |
+| [Harness 运行环境与代码沙箱](guides/harness-operations.md) | 迁移顺序、Worker、后台任务验证和独立沙箱 |
+
 ## 本地执行
 
 ```sh
@@ -20,6 +32,7 @@ node scripts/harness/check.mjs all
 ```
 
 - [入口脚本](../scripts/harness/check.mjs)使用 Node.js 22+。默认校验测试目录、工程文档、技能、决策记录和双端协议，并执行[检查器自测](../scripts/harness/tests/)。所有模块检查都包含这一步。原命令 `node .agents/check.mjs` 仍可用。
+- 前台检查通过 `npm test` 运行 [frontend/tests/](../frontend/tests/) 下的测试，必测文件在 [策略](harness.json) 的 `frontend.requiredTests` 中登记。用例按 `frontend/src/` 的相对路径组织。
 - [界面组件检查](../scripts/harness/ui-components.mjs)按[策略](harness.json)检查 `frontend/src` 和 `admin/src`，发现原生弹窗引用、原生下拉标签或业务页面直接渲染复选框时报告文件和行号。组件用法见[弹窗与提醒](skills/floqex-client-ui/SKILL.md#弹窗与提醒)、[复选框](skills/floqex-client-ui/SKILL.md#复选框)和[下拉框](skills/floqex-client-ui/SKILL.md#下拉框)。默认复用任一 Web 包安装的 TypeScript，两端均未安装时明确报告跳过，指定 `frontend`、`admin` 或 `all` 时缺少依赖会失败。
 - 两个 Go 模块分别执行 `go test` 和 `go vet`，按模块只读解析依赖，覆盖本地 `GOFLAGS` 中的 `-run` 和 `-skip` 筛选。准备好 CGO、C/C++ 编译器与模块依赖。API 和微服务的[关键用例和迁移子场景](harness.json)必须实际通过。Redis 用例需显式设置指向隔离实例的 `FLOQEX_TEST_REDIS_ADDR`，缺省时报告跳过。
 - 在需要检查的 Web 包内用 `npm ci` 准备依赖。脚本调用包内 `tsc --noEmit` 和 Vite 生产构建，输出写入临时目录并清理，保留原有 `dist/` 与已跟踪的 `frontend/tsconfig.tsbuildinfo`。

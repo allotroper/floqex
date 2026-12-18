@@ -5,7 +5,7 @@ type RunEvent =
   | { run_id: string; type: 'run.snapshot'; data: HarnessRun }
   | { run_id: string; type: 'step.delta' | 'step.thinking'; data: { position: number; text: string } }
 
-const states = ['queued', 'running', 'paused', 'canceled', 'succeeded', 'failed', 'needs_reconciliation']
+const states = ['queued', 'running', 'paused', 'waiting_approval', 'canceled', 'succeeded', 'failed', 'needs_reconciliation']
 export class InvalidRun extends Error {}
 
 export function checkRun(run: HarnessRun, origin: HarnessRun['origin'] | null, id?: string, conversation?: string) {
@@ -15,14 +15,24 @@ export function checkRun(run: HarnessRun, origin: HarnessRun['origin'] | null, i
     typeof run.query !== 'string' || (run.answer != null && typeof run.answer !== 'string') ||
     !states.includes(run.status) || !Number.isSafeInteger(run.revision) || !Number.isSafeInteger(run.last_seq) ||
     !Array.isArray(run.steps) || run.steps.some(step => !Number.isSafeInteger(step?.position) || step.position < 0 ||
-      [step.text, step.thinking, step.assignment, step.role_name, step.role_id, step.task_id, step.parent_id, step.status, step.kind]
+      (step.approval_revision != null && !Number.isSafeInteger(step.approval_revision)) ||
+      (step.duration_ms != null && (!Number.isSafeInteger(step.duration_ms) || step.duration_ms < 0)) ||
+      (step.expires_at != null && !Number.isSafeInteger(step.expires_at)) ||
+      (step.can_approve != null && typeof step.can_approve !== 'boolean') ||
+      (step.argument_keys != null && (!Array.isArray(step.argument_keys) || step.argument_keys.some(key => typeof key !== 'string'))) ||
+      [step.text, step.thinking, step.assignment, step.role_name, step.role_id, step.task_id, step.parent_id, step.status, step.kind,
+        step.connection_name, step.auth_mode, step.tool_name, step.policy, step.effect, step.approval_id, step.approval_status, step.operation_id, step.argument_digest]
         .some(value => value != null && typeof value !== 'string'))) {
     throw new InvalidRun('运行记录与当前会话不匹配，请重新打开智能体')
   }
 }
 
 export function isActive(run: HarnessRun) {
-  return ['queued', 'running', 'paused'].includes(run.status)
+  return ['queued', 'running', 'paused', 'waiting_approval'].includes(run.status)
+}
+
+export function isWaiting(run?: HarnessRun | null) {
+  return run?.status === 'paused' || run?.status === 'waiting_approval'
 }
 
 // Only text from an authorized public field reaches the UI. Older models may
@@ -69,7 +79,7 @@ export async function followRun(
         steps[index] = { ...steps[index], [field]: (steps[index][field] ?? '') + text }
         current = { ...current, steps }
       } else return
-      if (!accept(current) || !isActive(current) || current.status === 'paused') return
+      if (!accept(current) || !isActive(current) || isWaiting(current)) return
     }
   } finally {
     window.clearTimeout(idle)

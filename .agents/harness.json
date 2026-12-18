@@ -8,6 +8,9 @@
       "admin/src/ui.tsx": ["Toggle"]
     }
   },
+  "frontend": {
+    "requiredTests": ["tests/pages/harness/runStream.spec.ts"]
+  },
   "api": {
     "requiredTests": [
       "tests/app/console/commands/TestAirReloadMigration",
@@ -17,6 +20,25 @@
       "tests/app/services/harness/files/TestHarnessFileIntegrityAndRecovery",
       "tests/app/services/harness/files/TestHarnessFileStorageFailures",
       "tests/app/services/harness/files/TestHarnessFileMigration",
+      "tests/library/deepcore/toolargs/TestToolArguments",
+      "tests/library/deepcore/mcpclient/TestMCPEndpointIsolation",
+      "tests/library/deepcore/mcpclient/TestMCPCredentials",
+      "tests/library/deepcore/mcpclient/TestMCPDiscovery",
+      "tests/library/deepcore/mcpclient/TestMCPCall",
+      "tests/library/deepcore/mcpclient/TestMCPFailures",
+      "tests/app/services/mcp/TestMCPCatalogLifecycle",
+      "tests/app/services/mcp/TestMCPPersonalCredentials",
+      "tests/app/services/mcp/TestMCPSyncAtomicity",
+      "tests/app/services/mcp/TestMCPWorkspaceAndPolicyRevocation",
+      "tests/app/services/harness/TestHarnessMCPRoleIsolation",
+      "tests/app/services/harness/TestHarnessMCPBatchValidation",
+      "tests/app/services/harness/TestHarnessMCPBindings",
+      "tests/app/services/harness/TestHarnessMCPApproval",
+      "tests/app/services/harness/TestHarnessMCPApprovalStops",
+      "tests/app/services/harness/TestHarnessMCPWriteRecovery",
+      "tests/app/services/harness/TestHarnessMCPParallelJoin",
+      "tests/app/services/harness/TestHarnessMCPApprovalHTTP",
+      "tests/app/services/harness/TestHarnessMCPTLS",
       "tests/app/services/harness/TestHarnessSubmission",
       "tests/app/services/harness/TestHarnessCheckpointRecovery",
       "tests/app/services/harness/TestHarnessLostAcknowledgement",

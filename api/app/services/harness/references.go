@@ -5,6 +5,7 @@ import (
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
+	"github.com/allotroper/floqex/api/app/services/toolruntime"
 	"gorm.io/gorm"
 )
 
@@ -67,6 +68,20 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope) error {
 	for i := range a.Config.Roles {
 		if err := expand(i, []string{scope.AppID}); err != nil {
 			return err
+		}
+	}
+	// Freeze tool references on this run copy only, including expanded roles.
+	for i := -1; i < len(a.Config.Roles); i++ {
+		role := &a.Config.RootRole
+		if i >= 0 {
+			role = &a.Config.Roles[i]
+		}
+		catalog, err := toolruntime.Catalog(tx, scope.WorkspaceID, scope.UserID, role.MCPBindings)
+		if err != nil {
+			return cfg.ErrInvalid
+		}
+		for j, t := range catalog {
+			role.MCPBindings[j] = t.Binding
 		}
 	}
 	return nil

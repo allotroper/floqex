@@ -15,6 +15,8 @@ services:
       # Keep the dashboard, JWT, mail and admin secrets out of the worker.
       APP_SNOWFLAKE_MACHINE_ID: ${HARNESS_WORKER_MACHINE_ID:-2}
       APPENV_APP_SNOWFLAKE_MACHINE_ID: ${HARNESS_WORKER_MACHINE_ID:-2}
+      MCP_ALLOWED_HOSTS: ${MCP_ALLOWED_HOSTS:-}
+      MCP_CREDENTIAL_KEY: ${MCP_CREDENTIAL_KEY:-}
       TIMEZONE: ${TIMEZONE:-Asia/Shanghai}
       APP_ENV: local
       LOG_LEVEL: error

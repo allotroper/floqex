@@ -182,7 +182,7 @@ func prepareChat(tx *gorm.DB, r model.Run, session *model.AgentSession, conversa
 		}
 		var pending int64
 		err = tx.Table("harness_sessions AS s").Joins("JOIN harness_runs AS r ON r.id=s.run_id").
-			Where("s.conversation_id=? AND r.status IN ?", c.ID, []string{Running, Queued, Paused}).Count(&pending).Error
+			Where("s.conversation_id=? AND r.status IN ?", c.ID, []string{Running, Queued, Paused, WaitingApproval}).Count(&pending).Error
 		if err != nil {
 			return "", err
 		}

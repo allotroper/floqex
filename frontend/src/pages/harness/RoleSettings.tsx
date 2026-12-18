@@ -1,9 +1,10 @@
 import { useId, type ReactNode } from 'react'
-import { ChevronRight, Cpu, FileText, GitFork, Plus, Settings2, SlidersHorizontal, type LucideIcon } from 'lucide-react'
+import { ChevronRight, Cpu, FileText, GitFork, Plug, Plus, Settings2, SlidersHorizontal, type LucideIcon } from 'lucide-react'
 import type { Role, RoleModelParams } from '@/api/harness'
 import type { Provider } from '@/api/workspace'
 import Checkbox from '@/components/Checkbox'
 import WorkspaceGroupedModelSelect from '@/components/WorkspaceGroupedModelSelect'
+import McpBindings from './McpBindings'
 
 const parameters = [
   { key: 'temperature', label: '温度', range: '0 – 1' },
@@ -12,7 +13,7 @@ const parameters = [
 ] as const
 type Parameter = typeof parameters[number]['key']
 export type RoleField = Parameter | 'timeout_seconds'
-type Group = 'model' | 'params' | 'prompt' | 'team' | 'agent'
+type Group = 'model' | 'params' | 'prompt' | 'tools' | 'team' | 'agent'
 
 // Expansion and unfinished input belong to the editor, never the published role.
 export interface RolePanel {
@@ -36,6 +37,10 @@ export function invalidField(panel?: RolePanel) {
 export function sameSettings(role: Role, saved?: Role) {
   if (!saved || (role.timeout_seconds ?? 0) !== (saved.timeout_seconds ?? 0)) return false
   if (role.model_params?.enable_thinking !== saved.model_params?.enable_thinking) return false
+  const bindings = role.mcp_bindings ?? []
+  if (bindings.length !== (saved.mcp_bindings?.length ?? 0) || bindings.some(binding =>
+    !saved.mcp_bindings?.some(item => item.connection_id === binding.connection_id && item.tool_id === binding.tool_id &&
+      !!item.follow_latest === !!binding.follow_latest && (item.tool_version_id ?? '') === (binding.tool_version_id ?? '')))) return false
   return parameters.every(({ key }) => role.model_params?.[key] === saved.model_params?.[key])
 }
 
@@ -78,7 +83,7 @@ export default function RoleSettings({ role, panel, changePanel, update, workspa
   const timeoutValid = valid('timeout_seconds', timeout)
   const model = providers.find(p => p.id === role.provider_id)?.models?.find(m => m.id === role.model_id)
   const group = (key: Group) => {
-    const open = expanded[key] ?? (key !== 'agent' && key !== 'params')
+    const open = expanded[key] ?? (key !== 'agent' && key !== 'params' && key !== 'tools')
     return { open, toggle: () => changePanel({ ...panel, expanded: { ...expanded, [key]: !open } }) }
   }
   const paramGroup = group('params')
@@ -140,6 +145,10 @@ export default function RoleSettings({ role, panel, changePanel, update, workspa
       <Section title="角色指令" icon={FileText} {...group('prompt')} summary={role.prompt ? '已填写' : '未填写'}>
         <textarea rows={7} aria-label="角色指令" placeholder={root ? '描述目标、何时委派任务，以及如何汇总各角色的结果。' : '说明该角色负责什么，以及需要交付的结果。'}
           maxLength={16384} value={role.prompt} onChange={e => update({ prompt: e.target.value })} />
+      </Section>
+      <Section title="MCP 工具" icon={Plug} {...group('tools')} summary={role.mcp_bindings?.length ? role.mcp_bindings.length + ' 个' : undefined}>
+        <McpBindings workspace={workspace} value={role.mcp_bindings ?? []}
+          onChange={mcp_bindings => update({ mcp_bindings })} />
       </Section>
     </>}
     <Section title="协作设置" icon={GitFork} {...group('team')}>

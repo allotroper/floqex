@@ -10,6 +10,7 @@ import (
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/services/harness/files"
+	"github.com/allotroper/floqex/api/app/services/mcp"
 	"github.com/allotroper/floqex/api/library/deepcore/sandbox"
 	"gorm.io/gorm"
 )
@@ -126,6 +127,12 @@ func refused(err error) bool {
 // Never persist or log provider responses, user input, file names or SQL errors.
 func errorCode(err error) string {
 	switch {
+	case errors.Is(err, mcp.ErrCredentialRequired):
+		return "mcp_credentials_required"
+	case errors.Is(err, mcp.ErrUnavailable), errors.Is(err, mcp.ErrDenied), errors.Is(err, mcp.ErrDisabled):
+		return "mcp_unavailable"
+	case errors.Is(err, mcp.ErrInvalid), errors.Is(err, mcp.ErrUpstream):
+		return "mcp_error"
 	case errors.Is(err, errBudget):
 		return "budget_exceeded"
 	case errors.Is(err, errModel):

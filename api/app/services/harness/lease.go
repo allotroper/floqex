@@ -186,6 +186,11 @@ func (s *Service) finish(ctx context.Context, l *lease, status string, output js
 				return err
 			}
 		}
+		if step.Kind == mcpStep && l.run.Origin != "" {
+			if err := completeInvocation(tx, l, status); err != nil {
+				return err
+			}
+		}
 		if l.run.Origin != "" {
 			return settleAgent(tx, l, status, output)
 		}

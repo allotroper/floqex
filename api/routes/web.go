@@ -5,6 +5,7 @@ import (
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/agent"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/app"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/dataset"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/mcp"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/meta"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/plaza"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/provider"
@@ -61,6 +62,10 @@ func RegisterAPIRoutes(r *gin.Engine) {
 
 		workspaceWithIdRoutes := workspaceRoutes.Group("/:workspace_id")
 		workspaceWithIdRoutes.Use(middlewares.AuthJWT(), middlewares.CheckWorkspaces())
+
+		mcp.Register(workspaceWithIdRoutes)
+		workspaceWithIdRoutes.GET("/approvals", agent.Approvals)
+		workspaceWithIdRoutes.POST("/approvals/:id/decisions", agent.Decide)
 
 		workspaceWithIdRoutes.PUT("", workspaceController.Update)
 		workspaceWithIdRoutes.DELETE("", workspaceController.Destroy)

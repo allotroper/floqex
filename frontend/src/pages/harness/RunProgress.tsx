@@ -1,8 +1,12 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowRight, Bot, Check, ChevronDown, GitFork, Lightbulb, LoaderCircle, Locate, Pause, Play, Square, UserRound } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { ArrowRight, Bot, Check, ChevronDown, Copy, GitFork, Lightbulb, LoaderCircle, Locate, Pause, Play, Square, UserRound } from 'lucide-react'
 import { harnessApi, type HarnessRun, type HarnessStep } from '@/api/harness'
+import { policyLabels } from '@/api/mcp'
+import { ApprovalActions, ArgumentSummary } from '../mcp/Approval'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import { showToast } from '@/utils/toast'
 import { checkRun, publicText } from './runStream'
 import type { useHarnessRun } from './useHarnessRun'
 import './run-progress.css'
@@ -11,11 +15,15 @@ const states: Record<string, string> = {
   queued: '排队中', pending: '等待中', running: '运行中', paused: '已暂停', canceled: '已取消',
   succeeded: '已完成', success: '已完成', failed: '失败', needs_reconciliation: '等待核对',
   skipped: '已跳过', ready: '就绪', waiting: '等待中', blocked: '等待中',
+  waiting_approval: '等待审批',
 }
 const errors: Record<string, string> = {
   budget_exceeded: '本次任务已达到运行上限', model_error: '模型调用失败，请检查模型配置',
   invalid_action: '模型返回了无效操作', access_denied: '当前用户无权执行该操作',
   timeout: '模型调用超时，请检查角色时限或稍后重试', invalid_input: '请检查输入内容', step_error: '任务步骤执行失败',
+  approval_rejected: '工具调用已被拒绝', approval_expired: '工具调用审批已过期',
+  mcp_unavailable: 'MCP 工具不可用，请检查服务、授权和绑定版本', mcp_credentials_required: '需要设置个人 MCP 凭据',
+  mcp_error: 'MCP 工具调用失败', write_unconfirmed: '写入结果尚未核实。请联系服务方核对原操作，避免重复执行。',
 }
 
 function roleName(step?: HarnessStep) {
@@ -66,7 +74,52 @@ function LocateStep({ panel, step }: { panel: string; step: HarnessStep }) {
   </button>
 }
 
-function Transcript({ run, panel }: { run: HarnessRun; panel: string }) {
+type LiveTask = ReturnType<typeof useHarnessRun>
+
+const approvalLabels: Record<string, string> = {
+  approved: '已批准', rejected: '已拒绝', expired: '审批已过期', revoked: '审批已撤销',
+}
+
+async function copyOperation(id: string) {
+  try {
+    await navigator.clipboard.writeText(id)
+    showToast('已复制操作 ID', 'success')
+  } catch {
+    showToast('复制失败，请手动选中操作 ID 复制', 'error')
+  }
+}
+
+function ToolCall({ step, task }: { step: HarnessStep; task?: LiveTask }) {
+  const pending = step.status === 'waiting_approval' && (!step.approval_status || step.approval_status === 'pending')
+  const approved = step.approval_status === 'approved'
+  const paused = task?.run?.status === 'paused'
+  const operation = step.operation_id
+  return <div className="hr-tool">
+    {step.connection_name && <div>{step.connection_name} · {step.auth_mode === 'personal' ? '个人凭据' : '服务账号'}</div>}
+    <strong>{step.tool_name || 'MCP 工具'}</strong>
+    <div>{step.effect === 'write' ? '写入' : step.effect === 'read' ? '只读' : '工具调用'}
+      {step.policy && policyLabels[step.policy] && ' · ' + policyLabels[step.policy]}
+      {step.approval_status && approvalLabels[step.approval_status] && ' · ' + approvalLabels[step.approval_status]}
+      {step.duration_ms != null && ' · 耗时 ' + step.duration_ms + ' 毫秒'}
+    </div>
+    {pending && !!step.expires_at && <div>{new Date(step.expires_at * 1000).toLocaleString()} 到期</div>}
+    {paused && (pending || (approved && step.status === 'queued')) &&
+      <div>{pending ? '暂停期间可处理审批，批准后仍需继续任务。' : '任务已暂停，继续后才会执行。'}</div>}
+    {operation && <div className="hr-operation">
+      <span>原操作 ID</span><code>{operation}</code>
+      <button type="button" title="复制操作 ID" aria-label="复制操作 ID" onClick={() => void copyOperation(operation)}><Copy size={14} /></button>
+    </div>}
+    <ArgumentSummary keys={step.argument_keys} digest={step.argument_digest} />
+    {pending && task && step.can_approve && step.approval_id && step.approval_revision != null &&
+      (step.effect === 'write' || step.effect === 'read') && step.tool_name &&
+      <ApprovalActions key={step.approval_id + ':' + step.approval_revision}
+        workspace={task.workspace} disabled={task.busy || task.offline} refresh={task.retry}
+        request={{ id: step.approval_id, revision: step.approval_revision, role_name: roleName(step),
+          connection_name: step.connection_name, tool_name: step.tool_name, effect: step.effect }} />}
+  </div>
+}
+
+function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task?: LiveTask }) {
   const steps = [...run.steps].sort((a, b) => a.position - b.position)
   const tasks = new Map<string, HarnessStep>()
   const colors = new Map<string, number>()
@@ -84,6 +137,7 @@ function Transcript({ run, panel }: { run: HarnessRun; panel: string }) {
       // The canonical final answer has its own chat bubble (or debug result).
       const final = !step.parent_id && index === steps.length - 1 && run.status === 'succeeded' && !!run.answer
       const known = ['agent.turn', 'model', 'llm'].includes(step.kind)
+      const tool = step.kind === 'mcp.call'
       const text = final || !known ? '' : publicText(step.text)
       const thinking = known && step.thinking
       const status = run.status === 'paused' && !done && step.status === 'running' ? 'paused' : step.status
@@ -96,15 +150,16 @@ function Transcript({ run, panel }: { run: HarnessRun; panel: string }) {
               <strong>{roleName(step)}</strong>
               <span className="hr-state">
                 {done && <Check size={13} aria-hidden />}
-                {writing ? '生成中' : final && steps.length > 1 ? '已汇总' : states[status] || '处理中'}
+                {writing ? (tool ? '调用中' : '生成中') : final && steps.length > 1 ? '已汇总' : states[status] || '处理中'}
               </span>
             </div>
             {assignment && <div className="hr-assignment">{assignment}</div>}
+            {tool && <ToolCall step={step} task={task} />}
             {thinking && <Thinking text={thinking} writing={writing} hasReply={!!text} />}
             {text && <div className="hr-output" data-writing={writing}>{text}</div>}
             {writing && !text && !thinking && <span className="hr-dots" aria-hidden><i /><i /><i /></span>}
             {writing && <span id={panel + '-live-' + step.position} className="hr-live-end" aria-hidden />}
-            {!known && !text && <small>历史步骤</small>}
+            {!known && !tool && <small>历史步骤</small>}
           </div>
         </li>
       )
@@ -112,7 +167,7 @@ function Transcript({ run, panel }: { run: HarnessRun; panel: string }) {
   </ol>
 }
 
-function RunPanel({ run, actions, children }: { run: HarnessRun; actions?: ReactNode; children?: ReactNode }) {
+function RunPanel({ run, task, children }: { run: HarnessRun; task?: LiveTask; children?: ReactNode }) {
   const id = useId()
   const [expanded, setExpanded] = useState(true)
   const count = run.steps.length
@@ -126,13 +181,15 @@ function RunPanel({ run, actions, children }: { run: HarnessRun; actions?: React
       <span role="status">{states[run.status]}{count > 0 && ' · ' + count + ' 步'}</span>
       {expanded && run.status === 'running' && run.steps.map(step => step.status === 'running' && (step.text || step.thinking)
         ? <LocateStep key={step.position} panel={id} step={step} /> : null)}
-      {actions}
+      {task && <Controls task={task} />}
     </div>
     {children}
-    {run.status === 'failed' && <p role="alert">{errors[run.error_code] || '本次任务执行失败'}</p>}
-    {run.status === 'needs_reconciliation' && <p>操作结果尚未确认，请联系管理员核对后再继续。</p>}
+    {run.status === 'failed' && <p role="alert">{errors[run.error_code] || '本次任务执行失败'}
+      {run.error_code === 'mcp_credentials_required' && <> · <Link to="/mcp" target="_blank" rel="noopener noreferrer">设置我的凭据</Link></>}
+    </p>}
+    {run.status === 'needs_reconciliation' && <p>{errors[run.error_code] || '操作结果尚未确认，请联系管理员核对后再继续。'}</p>}
     <div id={id} hidden={!expanded}>
-      {expanded && count > 0 && <Transcript run={run} panel={id} />}
+      {expanded && count > 0 && <Transcript run={run} panel={id} task={task} />}
     </div>
   </section>
 }
@@ -209,5 +266,5 @@ export default function RunProgress({ task }: { task: ReturnType<typeof useHarne
     </div>}
     {feedback}
   </section>
-  return <RunPanel key={run.run_id} run={run} actions={active && <Controls task={task} />}>{feedback}</RunPanel>
+  return <RunPanel key={run.run_id} run={run} task={active ? task : undefined}>{feedback}</RunPanel>
 }

@@ -21,6 +21,7 @@ require (
 	github.com/redis/go-redis/v9 v9.6.1
 	github.com/richardlehane/mscfb v1.0.4
 	github.com/robfig/cron/v3 v3.0.0
+	github.com/santhosh-tekuri/jsonschema/v5 v5.3.1
 	github.com/spf13/cast v1.6.0
 	github.com/spf13/cobra v1.8.1
 	github.com/spf13/viper v1.19.0

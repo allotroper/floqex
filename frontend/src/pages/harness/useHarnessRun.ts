@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getApiErrorMessage } from '@/api/client'
 import { harnessApi, harnessFailure, type FailurePolicy, type HarnessRun, type RunAction } from '@/api/harness'
 import { useAuth } from '@/contexts/AuthContext'
-import { checkRun, followRun, InvalidRun, isActive } from './runStream'
+import { checkRun, followRun, InvalidRun, isActive, isWaiting } from './runStream'
 
 function nonce() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
@@ -92,8 +92,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
 
     async function sync() {
       try {
-        const paused = current.current?.status === 'paused'
-        if (!pending && !paused) {
+        if (!pending && !isWaiting(current.current)) {
           try {
             await followRun(client, id, signal, snapshot => accept(snapshot, id))
           } catch (e) {
@@ -102,7 +101,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
           }
           const latest = current.current
           if (signal.aborted || (latest && !isActive(latest))) return
-          if (latest?.status === 'paused') return schedule(3500)
+          if (isWaiting(latest)) return schedule(3500)
         }
 
         const { data } = pending ? await client.submission(pending, signal) : await client.run(id, signal)
@@ -112,7 +111,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
           saveBookmark(key, data.data.run_id, bookmark)
           setBookmark(data.data.run_id)
         } else if (isActive(data.data)) {
-          schedule(data.data.status === 'paused' ? 3500 : 1300)
+          schedule(isWaiting(data.data) ? 3500 : 1300)
         }
       } catch (e) {
         if (signal.aborted) return
@@ -212,5 +211,5 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
       setBusy(false)
     }
   }
-  return { run, active, busy, error, offline, control, retry, submit, clear, deny, policy, setPolicy, denied, recovering: !!pending }
+  return { workspace, run, active, busy, error, offline, control, retry, submit, clear, deny, policy, setPolicy, denied, recovering: !!pending }
 }

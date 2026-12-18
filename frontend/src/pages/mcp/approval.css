@@ -1,0 +1,28 @@
+.mcp-arguments { margin-top: 8px; font-size: 13px; overflow-wrap: anywhere; }
+.mcp-arguments summary { cursor: pointer; width: fit-content; }
+.mcp-arguments div { margin: 5px 0; color: var(--color-text-secondary); }
+.mcp-arguments code { white-space: normal; font-size: 12px; }
+.mcp-decisions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.mcp-decisions button, .hr-progress .mcp-decisions button {
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  border-radius: 8px;
+  padding: 7px 12px;
+  cursor: pointer;
+}
+.mcp-decisions button:hover { border-color: var(--color-accent-light); }
+.mcp-decisions button:nth-child(2), .hr-progress .mcp-decisions button:nth-child(2) {
+  background: var(--color-accent);
+  border-color: transparent;
+  color: white;
+}
+.mcp-decisions button:disabled { opacity: .5; cursor: not-allowed; }
+.hr-tool { margin-top: 6px; padding: 12px; background: var(--color-bg); border-radius: 10px; }
+.hr-tool strong { color: var(--color-text); font-size: 14px; }
+.hr-operation { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 5px 0; }
+.hr-operation code { font-size: 12px; user-select: all; color: var(--color-text); white-space: normal; }
+.hr-progress .hr-operation button { padding: 4px; color: var(--color-accent-light); }
+.hr-tool [role=alert], .mcp-pending [role=alert] { color: var(--color-error); font-size: 13px; margin-top: 6px; }
+.hr-transcript [data-state=waiting_approval] .hr-state { color: var(--color-accent-light); }

@@ -16,7 +16,8 @@ import (
 // Keep incomplete tags private across chunks, including nested reasoning blocks.
 var reasoningTag = regexp.MustCompile(`(?i)<(/?)(think|thinking|reasoning|analysis)(?:\s[^<>]*)?>`)
 
-func publicText(raw string, final bool) string {
+// PublicText removes provider reasoning blocks before publishing answer text.
+func PublicText(raw string, final bool) string {
 	if !strings.Contains(raw, "<") {
 		return raw
 	}
@@ -116,7 +117,7 @@ func generateTurn(ctx context.Context, db *gorm.DB, l *lease, a *agentState, req
 			var text string
 			if raw.Len() != flushed {
 				flushed = raw.Len()
-				text = publicText(raw.String(), false)
+				text = PublicText(raw.String(), false)
 			}
 			// An unbounded round may stay silent indefinitely. Revoking a
 			// published dependency must still interrupt the upstream request.
@@ -150,7 +151,7 @@ func generateTurn(ctx context.Context, db *gorm.DB, l *lease, a *agentState, req
 			if !utf8.ValidString(turn.Text) || strings.ContainsRune(turn.Text, 0) || raw.Len() > 0 && raw.String() != turn.Text {
 				return llm.Turn{}, errModel
 			}
-			turn.Text = publicText(turn.Text, true)
+			turn.Text = PublicText(turn.Text, true)
 			l.finalThinking = thinking.String()
 			return turn, nil
 		}

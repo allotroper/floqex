@@ -50,9 +50,10 @@ type Outputs struct {
 }
 
 type Input struct {
-	Name  string                 `json:"name"`
-	Type  constant.ParameterType `json:"type"`
-	Value interface{}            `json:"value"`
+	Name     string                 `json:"name"`
+	Type     constant.ParameterType `json:"type"`
+	Value    interface{}            `json:"value"`
+	Required bool                   `json:"required,omitempty"`
 }
 
 type Output struct {

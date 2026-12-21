@@ -30,6 +30,8 @@ var (
 
 type Config struct {
 	Revision      int64               `json:"revision"`
+	Stream        bool                `json:"stream"`
+	Async         bool                `json:"async,omitempty"`
 	RootRole      Role                `json:"root_role"`
 	Roles         []Role              `json:"roles"`
 	Delegations   []Delegation        `json:"delegations"`
@@ -148,6 +150,9 @@ func invalid(reason string) error { return fmt.Errorf("%w，%s", ErrInvalid, rea
 // A blank model pair is valid in progress. Runtime copies materialize inherited
 // references without changing the stored draft or resolving credentials.
 func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkReferences bool) error {
+	if c.Stream && c.Async {
+		return invalid("流式返回和异步提交不能同时开启")
+	}
 	l := c.Limits
 	if c.Revision < 1 || l.MaxSteps < 1 || l.MaxSteps > 64 || l.MaxDepth < 1 || l.MaxDepth > 8 || l.MaxChildren < 1 || l.MaxChildren > 16 {
 		return invalid("请检查草稿版本、步数、层级和子任务限制")

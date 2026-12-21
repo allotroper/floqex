@@ -14,7 +14,6 @@ import (
 	"github.com/allotroper/floqex/api/app/services/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 )
 
 func RegisterAgents(v1 *gin.RouterGroup) {
@@ -46,7 +45,7 @@ func authorized(scope string, next func(*gin.Context, apikey.Principal)) gin.Han
 }
 
 func listAgents(c *gin.Context, principal apikey.Principal) {
-	apps, err := apikey.PublishedApps(db(c), principal.WorkspaceID, principal.AppIDs)
+	apps, err := external.PublishedAgents(db(c), principal.WorkspaceID, principal.AppIDs)
 	if err != nil {
 		keyError(c, err)
 		return
@@ -55,9 +54,15 @@ func listAgents(c *gin.Context, principal apikey.Principal) {
 }
 
 func runError(c *gin.Context, err error) {
+	if input, ok := errors.AsType[external.InputError](err); ok {
+		reject(c, http.StatusUnprocessableEntity, input.Error())
+		return
+	}
 	switch {
 	case errors.Is(err, harness.ErrDenied), errors.Is(err, cfg.ErrDenied), errors.Is(err, cfg.ErrNotPublished), errors.Is(err, apikey.ErrDenied):
-		response.Abort404(c, "智能体或任务不存在，或当前密钥无权访问")
+		response.Abort404(c, "智能体、会话或任务不存在，或当前密钥无权访问")
+	case errors.Is(err, harness.ErrConversationBusy):
+		reject(c, http.StatusConflict, "当前会话上一轮尚未结束，请在结束后再继续对话")
 	case errors.Is(err, harness.ErrConflict):
 		reject(c, http.StatusConflict, "同一 request_id 已用于其他请求")
 	case errors.Is(err, harness.ErrInvalid):
@@ -68,8 +73,8 @@ func runError(c *gin.Context, err error) {
 		reject(c, http.StatusUnprocessableEntity, "请检查已发布的智能体配置和依赖")
 	case errors.Is(err, context.DeadlineExceeded):
 		reject(c, http.StatusGatewayTimeout, "智能体运行超时")
-	case errors.Is(err, external.ErrWorkflow):
-		reject(c, http.StatusBadGateway, "工作流执行失败或没有输出")
+	case errors.Is(err, external.ErrRun):
+		reject(c, http.StatusBadGateway, "智能体执行失败或没有输出")
 	default:
 		response.Abort500(c, "处理智能体请求失败")
 	}
@@ -80,59 +85,36 @@ func actor(c *gin.Context, p apikey.Principal) model.Scope {
 }
 
 func submit(c *gin.Context, p apikey.Principal) {
-	var in struct {
-		Query          string `json:"query"`
-		RequestID      string `json:"request_id"`
-		ConversationID string `json:"conversation_id"`
-	}
+	var in external.Request
 	if !read(c, &in) {
 		return
 	}
-	if strings.TrimSpace(in.Query) == "" || len(in.Query) > 32<<10 || strings.ContainsRune(in.Query, 0) {
-		reject(c, http.StatusUnprocessableEntity, "query 不能为空或超过 32 KiB")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), external.RunTimeout)
+	stream := &runStream{w: c.Writer, ctx: ctx, cancel: cancel}
+	defer stream.close()
+	answer, err := external.Run(ctx, db(c), p, c.Param("app_id"), in, stream)
+	if c.Request.Context().Err() != nil {
 		return
 	}
-	ctx := c.Request.Context()
-	switch p.AppMode {
-	case core_app.AppModeWorkflow:
-		if in.RequestID != "" || !external.ValidConversation(in.ConversationID) {
-			reject(c, http.StatusUnprocessableEntity, "工作流仅接收 query 和可选的数字字符串 conversation_id")
-			return
-		}
-		v, err := external.RunWorkflow(ctx, db(c), p, c.Param("app_id"), in.Query, in.ConversationID)
+	if stream.runID != "" {
+		stream.finish(answer, err)
+	} else if err != nil {
+		runError(c, err)
+	} else if answer.Async {
+		c.JSON(http.StatusAccepted, gin.H{"status": 0, "message": "", "data": answer})
+	} else {
+		response.Data(c, answer)
+	}
+}
+
+func result(c *gin.Context, p apikey.Principal) {
+	if p.AppMode == core_app.AppModeWorkflow {
+		v, err := external.WorkflowResult(db(c), p, c.Param("app_id"), c.Param("run_id"))
 		if err != nil {
 			runError(c, err)
 			return
 		}
 		response.Data(c, v)
-	case core_app.AppModeHarness:
-		if in.ConversationID != "" {
-			reject(c, http.StatusUnprocessableEntity, "Harness 仅接收 query 和可选的 request_id")
-			return
-		}
-		if in.RequestID == "" {
-			in.RequestID = uuid.NewString()
-		}
-		s, err := harness.NewAgentService(db(c), nil)
-		if err != nil {
-			runError(c, err)
-			return
-		}
-		v, err := s.SubmitAPI(ctx, actor(c, p), in.RequestID, in.Query)
-		if err != nil {
-			runError(c, err)
-			return
-		}
-		// Even a retry of a completed run needs runs:read to see its answer.
-		c.JSON(http.StatusAccepted, gin.H{"status": 0, "message": "", "data": gin.H{"run_id": v.RunID, "status": v.Status}})
-	default:
-		response.Abort403(c)
-	}
-}
-
-func result(c *gin.Context, p apikey.Principal) {
-	if p.AppMode != core_app.AppModeHarness {
-		response.Abort404(c, "只有 Harness 支持查询任务")
 		return
 	}
 	s, err := harness.NewAgentService(db(c), nil)

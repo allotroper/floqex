@@ -10,16 +10,19 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
 
+	"github.com/allotroper/floqex/api/app/models/apikey"
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/models/mcp"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
 	"github.com/allotroper/floqex/api/app/models/toolruntime"
+	"github.com/allotroper/floqex/api/app/services/external"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	"github.com/allotroper/floqex/api/app/services/harness/files"
 	"github.com/allotroper/floqex/api/library/config"
@@ -66,6 +69,13 @@ var HarnessWorker = &cobra.Command{
 		}
 		w := harness.Worker{Service: service, Owner: uuid.NewString(), Lease: 30 * time.Second, Poll: time.Second,
 			OnError: func(code string) { slog.Warn("harness step interrupted", "code", code) }}
+		if !database.DB.Migrator().HasTable(&apikey.WorkflowRun{}) {
+			return errors.New("API workflow queue missing, run migrate up first")
+		}
+		// Both execution loops must stop before releasing the gRPC connection.
+		var workflows sync.WaitGroup
+		workflows.Go(func() { external.ServeWorkflows(ctx, database.DB) })
+		defer func() { stop(); workflows.Wait() }()
 		err = w.Serve(ctx, config.GetString("queue.default") == "rabbitmq")
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
 			return nil

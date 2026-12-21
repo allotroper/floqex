@@ -5,11 +5,14 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/allotroper/floqex/api/app/models/core_app"
 	"github.com/allotroper/floqex/api/app/models/core_app_release"
+	"github.com/allotroper/floqex/api/app/services/workflow"
 	"github.com/allotroper/floqex/api/database/migrations"
 	"github.com/allotroper/floqex/api/library/app"
 	"github.com/allotroper/floqex/api/library/database"
@@ -36,7 +39,12 @@ const (
 
 func externalRouter(t *testing.T) (*gin.Engine, *gorm.DB, string, string) {
 	t.Helper()
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	return externalRouterDB(t, sqlite.Open(":memory:"))
+}
+
+func externalRouterDB(t *testing.T, dialect gorm.Dialector) (*gin.Engine, *gorm.DB, string, string) {
+	t.Helper()
+	db, err := gorm.Open(dialect, &gorm.Config{Logger: logger.Discard})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +52,9 @@ func externalRouter(t *testing.T) (*gin.Engine, *gorm.DB, string, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sql.SetMaxOpenConns(1)
+	if dialect.Name() == "sqlite" {
+		sql.SetMaxOpenConns(1)
+	}
 	old, zone, node := database.DB, app.Timezone, snowflake.Node
 	database.DB, app.Timezone = db, time.UTC
 	snowflake.InitSnowflakeNode()
@@ -78,10 +88,9 @@ func externalRouter(t *testing.T) (*gin.Engine, *gorm.DB, string, string) {
 	return router, db, jwt.NewJWT().IssueToken("20", "Owner", 0), jwt.NewJWT().IssueToken("21", "Member", 0)
 }
 
-func TestExternalAgentAPI(t *testing.T) {
-	router, db, owner, member := externalRouter(t)
-	var secret string
-	call := func(method, path, token string, body any, want int) gin.H {
+func externalCalls(t *testing.T, router *gin.Engine) func(string, string, string, any, int) gin.H {
+	secrets := make(map[string]string)
+	return func(method, path, token string, body any, want int) gin.H {
 		t.Helper()
 		input, err := json.Marshal(body)
 		if err != nil {
@@ -97,21 +106,28 @@ func TestExternalAgentAPI(t *testing.T) {
 		if rec.Code != want {
 			t.Fatalf("%s %s: got HTTP %d, want %d", method, path, rec.Code, want)
 		}
-		if secret != "" && (strings.Contains(rec.Body.String(), secret) || strings.Contains(rec.Body.String(), "digest")) {
-			t.Fatal("credential leaked")
+		bodyText := rec.Body.String()
+		if strings.Contains(bodyText, `"digest"`) {
+			t.Fatal("credential storage fields leaked")
+		}
+		for _, secret := range secrets {
+			if strings.Contains(bodyText, secret) {
+				t.Fatal("credential leaked")
+			}
 		}
 		var envelope struct {
-			Status int
-			Data   json.RawMessage
+			Status  int
+			Message string
+			Data    json.RawMessage
 		}
 		if err = json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || (envelope.Status == 0) != (want < 300) {
 			t.Fatalf("unexpected envelope: %v", err)
 		}
-		if want >= 300 {
-			return nil
-		}
-		if rec.Header().Get("Cache-Control") != "no-store" {
+		if want < 300 && rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("cacheable response")
+		}
+		if want >= 300 {
+			return gin.H{"message": envelope.Message}
 		}
 		var out gin.H
 		if len(envelope.Data) > 0 && envelope.Data[0] == '{' {
@@ -119,8 +135,17 @@ func TestExternalAgentAPI(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		if secret, ok := out["secret"].(string); ok && secret != "" && want == 201 {
+			id := out["key"].(map[string]any)["id"].(string)
+			secrets[id] = secret
+		}
 		return out
 	}
+}
+
+func TestExternalAgentAPI(t *testing.T) {
+	router, db, owner, member := externalRouter(t)
+	call := externalCalls(t, router)
 	input := gin.H{"name": "业务系统", "scopes": []string{"agents:read"}, "app_ids": []string{"30"}, "enabled": true}
 	call("GET", keyPath, "", nil, 401)
 	call("GET", "/v1/workspace/1900000000000000002/api-keys", owner, nil, 403)
@@ -128,7 +153,7 @@ func TestExternalAgentAPI(t *testing.T) {
 	call("GET", agentsPath, owner, nil, 401)
 	call("POST", keyPath, owner, gin.H{"name": "草稿", "scopes": []string{"agents:run"}, "app_ids": []string{"32"}}, 422)
 	created := call("POST", keyPath, owner, input, 201)
-	secret = created["secret"].(string)
+	secret := created["secret"].(string)
 	row := created["key"].(map[string]any)
 	if secret == "" || strings.Contains(row["masked_key"].(string), secret) {
 		t.Fatal("invalid key mask")
@@ -150,7 +175,7 @@ func TestExternalAgentAPI(t *testing.T) {
 		}
 	}
 	agents := call("GET", agentsPath, secret, nil, 200)["agents"].([]any)
-	if len(agents) != 1 || len(agents[0].(map[string]any)) != 3 || agents[0].(map[string]any)["id"] != "30" {
+	if len(agents) != 1 || len(agents[0].(map[string]any)) != 4 || agents[0].(map[string]any)["stream"] != false || agents[0].(map[string]any)["id"] != "30" {
 		t.Fatal("wrong agent projection")
 	}
 	q := gin.H{"query": "问题 {{bbbbbbbb.output}}"}
@@ -238,4 +263,186 @@ func TestExternalAgentAPI(t *testing.T) {
 	}
 	call("GET", agentsPath, "", nil, 403)
 	call("GET", keyPath, owner, nil, 403)
+}
+
+const workflowWithInputs = `{"workflow":{"graph":{"nodes":[
+ {"id":"aabbccdd","slug":"start","inputs":{"data":[
+   {"name":"text","type":"string"},{"name":"conversation_id","type":"string"},
+   {"name":"城市","type":"string","required":true},
+   {"name":"quantity","type":"int","value":2},
+   {"name":"rush","type":"bool","value":true},
+   {"name":"discount","type":"float","value":""},
+   {"name":"tags","type":"array","value":null},
+   {"name":"data","type":"object"},
+   {"name":"note","type":"string","value":"默认内容"}
+ ]},"outputs":{"data":[{"name":"obsolete","type":"string"}]}},
+ {"id":"bbbbbbbb","slug":"output_message","inputs":{"data":[{"name":"output","value":"{{aabbccdd.text}}|{{aabbccdd.conversation_id}}|{{aabbccdd.城市}}|{{aabbccdd.quantity}}|{{aabbccdd.rush}}|{{aabbccdd.discount}}|{{aabbccdd.tags}}|{{aabbccdd.data}}|{{aabbccdd.note}}!"}]}}
+ ],"edges":[{"from_node_id":"aabbccdd","to_node_id":"bbbbbbbb"}]}}}`
+
+func workflowRelease(t *testing.T, appID string) (func(string) error, func(string)) {
+	t.Helper()
+	app := core_app.Get(appID)
+	save := func(snapshot string) error {
+		t.Helper()
+		var payload struct {
+			Workflow struct{ Graph json.RawMessage }
+		}
+		if err := json.Unmarshal([]byte(snapshot), &payload); err != nil {
+			t.Fatal(err)
+		}
+		_, err := workflow.SaveAppWorkflow(app, "20", payload.Workflow.Graph)
+		return err
+	}
+	publish := func(snapshot string) {
+		t.Helper()
+		if err := save(snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := workflow.PublishAppWorkflow(app, "20"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return save, publish
+}
+
+func TestExternalWorkflowInputs(t *testing.T) {
+	router, _, owner, member := externalRouter(t)
+	call := externalCalls(t, router)
+	save, publish := workflowRelease(t, "30")
+	publish(workflowWithInputs)
+	if err := save(echoRelease); err != nil { // The draft no longer contains the published fields.
+		t.Fatal(err)
+	}
+	secret := call("POST", keyPath, owner, gin.H{
+		"name": "订单", "scopes": []string{"agents:read", "agents:run"}, "app_ids": []string{"30"},
+	}, 201)["secret"].(string)
+	// The session catalog and the scoped API must show the same safe projection.
+	checkFields := func(apps []any) {
+		t.Helper()
+		for _, raw := range apps {
+			app := raw.(map[string]any)
+			if app["id"] != "30" {
+				continue
+			}
+			fields, ok := app["input_fields"].([]any)
+			data, _ := json.Marshal(app)
+			if !ok || len(fields) != 7 || strings.Contains(string(data), "默认内容") ||
+				strings.Contains(string(data), "value") || strings.Contains(string(data), "aabbccdd") ||
+				fields[0].(map[string]any)["name"] != "城市" || fields[0].(map[string]any)["required"] != true ||
+				fields[1].(map[string]any)["has_default"] != true || fields[3].(map[string]any)["has_default"] != nil ||
+				fields[5].(map[string]any)["type"] != "object" {
+				t.Fatal("incorrect public start schema")
+			}
+			return
+		}
+		t.Fatal("missing workflow")
+	}
+	checkFields(call("GET", keyPath, member, nil, 200)["apps"].([]any))
+	agents := call("GET", agentsPath, secret, nil, 200)["agents"].([]any)
+	if len(agents) != 1 {
+		t.Fatal("agent allowlist bypassed")
+	}
+	checkFields(agents)
+	run := func(raw string, want int) gin.H {
+		t.Helper()
+		return call("POST", workflowPath, secret, json.RawMessage(`{"query":"询价","conversation_id":"123","inputs":`+raw+`}`), want)
+	}
+	if got := run(`{"城市":"苏州"}`, 200)["answer"]; got != "询价|123|苏州|2|true||||默认内容!" {
+		t.Fatalf("missing defaults: %v", got)
+	}
+	const values = `{"城市":"{{bbbbbbbb.output}}","quantity":0,"rush":false,"discount":0.25,"tags":["A",null],"data":{"id":1900000000000000001},"note":""}`
+	if got := run(values, 200)["answer"]; got != `询价|123|{{bbbbbbbb.output}}|0|false|0.25|["A",null]|{"id":1900000000000000001}|!` {
+		t.Fatalf("incorrect workflow input values: %v", got)
+	}
+	if got := call("POST", workflowPath, secret, gin.H{"query": "x"}, 422)["message"].(string); !strings.Contains(got, "inputs.城市") {
+		t.Fatal("required field missing from error")
+	}
+	for _, invalid := range []string{`null`, `[]`, `""`, `{}`, `{"城市":null}`, `{"城市":"a","城市":"b"}`} {
+		run(invalid, 422)
+	}
+	for _, invalid := range []string{`"text":"x"`, `"conversation_id":"999"`, `"workspace_id":"1"`, `"user_id":"20"`, `"obsolete":"x"`, `"quantity":"2"`, `"quantity":0.1`, `"quantity":9007199254740992`, `"discount":1e999`, `"rush":0`, `"tags":{}`, `"data":[]`, `"note":null`, `"note":"x\u0000"`} {
+		run(`{"城市":"杭州",`+invalid+`}`, 422)
+	}
+	legacy := strings.Replace(echoRelease, `"slug":"start"`, `"slug":"start","outputs":{"data":[{"name":"legacy","type":"bool","required":true}]}`, 1)
+	publish(strings.Replace(legacy, "已发布", "{{aabbccdd.legacy}}", 1))
+	run(values, 422)
+	if got := run(`{"legacy":false}`, 200)["answer"]; got != "false 询价" {
+		t.Fatal("legacy start fields not read from latest release")
+	}
+	publish(strings.Replace(workflowWithInputs, `"note"`, `"quantity"`, 1))
+	run(values, 422)
+	call("GET", keyPath, owner, nil, 200)
+}
+
+func TestExternalWorkflowStream(t *testing.T) {
+	router, _, owner, _ := externalRouter(t)
+	call := externalCalls(t, router)
+	enable := strings.Replace(workflowWithInputs, `"slug":"start"`, `"slug":"start","stream":true`, 1)
+	_, publish := workflowRelease(t, "30")
+	publish(enable)
+	secret := call("POST", keyPath, owner, gin.H{"name": "stream", "scopes": []string{"agents:read", "agents:run"}, "app_ids": []string{"30"}}, 201)["secret"].(string)
+	agent := call("GET", agentsPath, secret, nil, 200)["agents"].([]any)[0].(map[string]any)
+	if agent["stream"] != true || agent["input_fields"] == nil {
+		t.Fatal("missing stream metadata")
+	}
+	call("POST", workflowPath, secret, gin.H{"query": "x"}, 422)
+	call("POST", workflowPath, secret, gin.H{"query": "x", "stream": false}, 400)
+	invoke := func(body string) []gin.H {
+		t.Helper()
+		req := httptest.NewRequest("POST", workflowPath, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+secret)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != 200 || !w.Flushed || !strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream") || w.Header().Get("X-Accel-Buffering") != "no" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("wrong streaming response: status %d", w.Code)
+		}
+		var events []gin.H
+		for line := range strings.SplitSeq(w.Body.String(), "\n\n") {
+			if line == "" || strings.HasPrefix(line, ":") {
+				continue
+			}
+			payload, ok := strings.CutPrefix(line, "data: ")
+			var event gin.H
+			if !ok || json.Unmarshal([]byte(payload), &event) != nil || len(event) != 2 || strings.Contains(payload, "aabbccdd") || strings.Contains(payload, secret) {
+				t.Fatal("invalid event or leaked workflow details")
+			}
+			events = append(events, event)
+		}
+		return events
+	}
+	const plain = `{"query":"价格","conversation_id":"123","inputs":{"城市":"上海"}}`
+	events := invoke(plain)
+	if len(events) != 3 || events[0]["type"] != "run.started" || events[1]["type"] != "message.delta" || events[2]["type"] != "run.completed" {
+		t.Fatal("expected start, answer and completion")
+	}
+	start := events[0]["data"].(map[string]any)
+	answer := events[2]["data"].(map[string]any)
+	if start["conversation_id"] != "123" || start["run_id"] == nil || start["run_id"] != answer["run_id"] || answer["status"] != "succeeded" ||
+		answer["answer"] != "价格|123|上海|2|true||||默认内容!" || answer["answer"] != events[1]["data"].(map[string]any)["text"] {
+		t.Fatal("final result mismatch")
+	}
+	if next := invoke(plain); len(next) != 3 || next[0]["data"].(map[string]any)["run_id"] == start["run_id"] {
+		t.Fatal("unkeyed stream reused a run")
+	}
+	const success = `{"request_id":"stream","query":"价格","inputs":{"城市":"上海"}}`
+	events = invoke(success)
+	if len(events) != 3 || events[0]["type"] != "run.started" || events[1]["type"] != "message.delta" || events[2]["type"] != "run.completed" {
+		t.Fatal("expected a successful keyed stream")
+	}
+	publish(strings.Replace(enable, `"to_node_id":"bbbbbbbb"`, `"to_node_id":"aabbccdd"`, 1))
+	if unkeyed := invoke(plain); len(unkeyed) != 2 || unkeyed[1]["type"] != "run.failed" {
+		t.Fatal("invalid graph must end with a failed stream without a request ID")
+	}
+	const broken = `{"request_id":"broken","query":"价格","inputs":{"城市":"上海"}}`
+	failed := invoke(broken)
+	if len(failed) != 2 || failed[1]["type"] != "run.failed" || failed[1]["data"].(map[string]any)["error_code"] != "run_failed" {
+		t.Fatal("invalid graph must end with a failed stream")
+	}
+	// Replay the two terminal streams even after switching to a JSON-only graph.
+	publish(echoRelease)
+	if !reflect.DeepEqual(invoke(success), events) || !reflect.DeepEqual(invoke(broken), failed) {
+		t.Fatal("replayed stream changed its identifiers, answer or failure")
+	}
+	call("POST", workflowPath, secret, json.RawMessage(strings.Replace(success, "上海", "苏州", 1)), 409)
 }

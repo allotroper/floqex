@@ -166,7 +166,7 @@ func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn
 			continue
 		}
 		a.Tasks[childID] = &agentTask{RoleID: d.RoleID, Parent: id, Query: d.Task, Depth: parent.Depth + 1, Slot: i}
-		if err := a.scheduleTurn(runID, childID, publicText(d.Task, true)); err != nil {
+		if err := a.scheduleTurn(runID, childID, PublicText(d.Task, true)); err != nil {
 			return err
 		}
 	}

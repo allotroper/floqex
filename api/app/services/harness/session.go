@@ -144,8 +144,12 @@ func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin str
 			session.VersionID = "draft-" + strconv.FormatInt(in.DraftRevision, 10)
 		case model.OriginPlaza, model.OriginAPI:
 			config, session.VersionID, err = cfg.Published(tx, member)
-			if err == nil && origin == model.OriginPlaza {
-				history, err = prepareChat(tx, r, &session, in.ConversationID)
+			if err == nil {
+				if origin == model.OriginAPI {
+					history, err = prepareAPIChat(tx, r, &session, in.ConversationID)
+				} else {
+					history, err = prepareChat(tx, r, &session, in.ConversationID)
+				}
 			}
 		default:
 			return ErrInvalid
@@ -160,7 +164,7 @@ func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin str
 		if err = state.pin(tx, member, origin); err != nil {
 			return err
 		}
-		if session.ConversationID != nil {
+		if origin == model.OriginPlaza && session.ConversationID != nil {
 			if err = state.selectSkills(tx, r, *session.ConversationID, in); err != nil {
 				return err
 			}
@@ -214,34 +218,50 @@ func prepareChat(tx *gorm.DB, r model.Run, session *model.AgentSession, conversa
 		if err != nil {
 			return "", err
 		}
-		var pending int64
-		err = tx.Table("harness_sessions AS s").Joins("JOIN harness_runs AS r ON r.id=s.run_id").
-			Where("s.conversation_id=? AND r.status IN ?", c.ID, []string{Running, Queued, Paused, WaitingApproval}).Count(&pending).Error
+		history, err = chatHistory(tx, r, c.ID)
 		if err != nil {
 			return "", err
-		}
-		if pending != 0 {
-			return "", ErrConflict
-		}
-		// Only complete, paired turns from this caller's conversation can enter
-		// a new root's context. Child tasks receive their assignment alone.
-		var rows []model.AgentSession
-		err = tx.Table("harness_sessions AS s").Select("s.query, s.answer").Joins("JOIN harness_runs AS r ON r.id=s.run_id").
-			Where("s.conversation_id=? AND r.workspace_id=? AND r.user_id=? AND r.app_id=? AND r.status=?", c.ID, r.WorkspaceID, r.UserID, r.AppID, Succeeded).
-			Order("r.created_at DESC,r.id DESC").Limit(8).Scan(&rows).Error
-		if err != nil {
-			return "", err
-		}
-		for _, row := range rows {
-			b, _ := json.Marshal(map[string]string{"user": row.Query, "assistant": row.Answer})
-			if len(b)+1+len(history) > 32<<10 {
-				break
-			}
-			history = string(b) + "\n" + history
 		}
 	}
 	session.ConversationID = &c.ID
 	return history, chatMessage(tx, r, *session, msg.RoleUser, session.Query)
+}
+
+func conversationTurns(tx *gorm.DB, r model.Run, id string) *gorm.DB {
+	return tx.Table("harness_sessions AS s").Joins("JOIN harness_runs AS r ON r.id=s.run_id").
+		Where("s.conversation_id=? AND r.origin=? AND r.workspace_id=? AND r.user_id=? AND r.app_id=?",
+			id, r.Origin, r.WorkspaceID, r.UserID, r.AppID)
+}
+
+// The caller holds the conversation lock until the new session is inserted.
+// Only successful, paired turns enter the root context. Children see their assignment alone.
+func chatHistory(tx *gorm.DB, r model.Run, id string) (string, error) {
+	var pending int64
+	err := conversationTurns(tx, r, id).Where("r.status IN ?", []string{Running, Queued, Paused, WaitingApproval}).Count(&pending).Error
+	if err != nil {
+		return "", err
+	}
+	if pending != 0 {
+		if r.Origin == model.OriginAPI {
+			return "", ErrConversationBusy
+		}
+		return "", ErrConflict
+	}
+	var rows []model.AgentSession
+	err = conversationTurns(tx, r, id).Select("s.query, s.answer").Where("r.status=?", Succeeded).
+		Order("r.created_at DESC,r.id DESC").Limit(8).Scan(&rows).Error
+	if err != nil {
+		return "", err
+	}
+	var history string
+	for _, row := range rows {
+		b, _ := json.Marshal(map[string]string{"user": row.Query, "assistant": row.Answer})
+		if len(b)+1+len(history) > 32<<10 {
+			break
+		}
+		history = string(b) + "\n" + history
+	}
+	return history, nil
 }
 
 func chatMessage(tx *gorm.DB, r model.Run, session model.AgentSession, role, content string) error {

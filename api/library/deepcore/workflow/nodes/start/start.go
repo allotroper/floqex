@@ -12,6 +12,7 @@ type Node struct {
 	base.Node
 
 	Stream bool `json:"stream"`
+	Async  bool `json:"async,omitempty"`
 }
 
 func Create() (node *Node) {

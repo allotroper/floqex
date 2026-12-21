@@ -11,6 +11,7 @@ import (
 
 	"github.com/allotroper/floqex/api/app/http/response"
 	"github.com/allotroper/floqex/api/app/services/apikey"
+	"github.com/allotroper/floqex/api/app/services/external"
 	"github.com/allotroper/floqex/api/library/auth"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/site"
@@ -82,7 +83,7 @@ func overview(c *gin.Context) {
 			return
 		}
 	}
-	apps, err := apikey.PublishedApps(conn, ws, nil)
+	apps, err := external.PublishedAgents(conn, ws, nil)
 	if err != nil {
 		keyError(c, err)
 		return

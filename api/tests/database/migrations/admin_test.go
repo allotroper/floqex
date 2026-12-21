@@ -51,6 +51,9 @@ func TestInstallOriginAndRepeatMigration(t *testing.T) {
 					!db.Migrator().HasIndex(&apikey.Key{}, "ux_api_keys_digest") {
 					t.Fatalf("missing API key allowlist or digest index on migration pass %d", pass)
 				}
+				if !db.Migrator().HasIndex("api_workflow_requests", "ux_api_workflow_request") {
+					t.Fatalf("missing workflow request deduplication index on migration pass %d", pass)
+				}
 				if !db.Migrator().HasColumn(&harness.Step{}, "Assignment") ||
 					!db.Migrator().HasColumn(&harness.Step{}, "PublicText") ||
 					!db.Migrator().HasColumn(&harness.Step{}, "PublicThinking") ||

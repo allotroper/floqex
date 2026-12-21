@@ -139,6 +139,7 @@ func TestHarnessConfigValidation(t *testing.T) {
 		t.Fatalf("publish without model: %v", err)
 	}
 	for _, mutate := range []func(*cfg.Config){
+		func(c *cfg.Config) { c.Stream, c.Async = true, true },
 		func(c *cfg.Config) { c.RootRole.Tools = []string{"shell"} },
 		func(c *cfg.Config) { c.Roles[0].ID = "root" },
 		func(c *cfg.Config) { c.Delegations = nil },

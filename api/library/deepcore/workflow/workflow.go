@@ -57,6 +57,9 @@ func (g *Graph) UnmarshalJSON(b []byte) error {
 		if err := json.Unmarshal(raw, n); err != nil {
 			return fmt.Errorf("unmarshal node slug=%s: %w", hdr.Slug, err)
 		}
+		if entry, ok := n.(*start.Node); ok && entry.Stream && entry.Async {
+			return fmt.Errorf("开始节点不能同时开启流式响应和异步调用")
+		}
 		nodes = append(nodes, n)
 	}
 	g.Nodes = nodes

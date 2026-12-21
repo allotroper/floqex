@@ -2,16 +2,19 @@ package workflow
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/logger"
 
 	"go.uber.org/zap"
@@ -58,17 +61,60 @@ func FormatMessageListForPrompt(v any) string {
 
 var rePlaceholder = regexp.MustCompile(`\{\{([0-9a-fA-F\-]{8,})\.([a-zA-Z0-9_]+)\}\}`)
 
+// Only external start nodes allow custom names outside the legacy syntax.
+// Scheduling, interpolation and streaming must recognize the same references.
+var reStartPlaceholder = regexp.MustCompile(`\{\{([^{}.]+)\.([^{}]+)\}\}`)
+
+type templateResolver struct {
+	pattern *regexp.Regexp
+	starts  map[string]map[string]constant.ParameterType
+}
+
+var standardTemplates = templateResolver{pattern: rePlaceholder}
+
+func (r templateResolver) accepts(match []string) bool {
+	return r.starts == nil || r.starts[match[1]] != nil || rePlaceholder.MatchString(match[0])
+}
+
+func (r templateResolver) matches(s string) [][]string {
+	refs := r.pattern.FindAllStringSubmatch(s, -1)
+	if r.starts != nil {
+		refs = slices.DeleteFunc(refs, func(m []string) bool { return !r.accepts(m) })
+	}
+	return refs
+}
+
 func ResolveTemplate(s string, bus map[string]any) string {
+	return standardTemplates.render(s, bus, "")
+}
+
+func (r templateResolver) render(s string, bus map[string]any, skipAnswer string) string {
 	if s == "" {
 		return s
 	}
-	return rePlaceholder.ReplaceAllStringFunc(s, func(ph string) string {
-		m := rePlaceholder.FindStringSubmatch(ph)
-		if len(m) != 3 {
+	return r.pattern.ReplaceAllStringFunc(s, func(ph string) string {
+		m := r.pattern.FindStringSubmatch(ph)
+		if !r.accepts(m) {
+			return ph
+		}
+		if m[1] == skipAnswer && m[2] == "answer" {
 			return ""
 		}
 		key := m[1] + "." + m[2]
 		v, ok := bus[key]
+		if r.starts[m[1]] != nil {
+			if v == nil {
+				return ""
+			}
+			if text, ok := v.(string); ok {
+				return text
+			}
+			data, err := json.Marshal(v)
+			if err != nil {
+				return ""
+			}
+			return string(data)
+		}
 		if !ok || v == nil {
 			if m[2] == "message_list" && logger.Logger != nil {
 				logger.Debug("workflow.ResolveTemplate", zap.String("key", key), zap.Bool("found", false), zap.String("reason", "key not in bus or value is nil"))
@@ -87,12 +133,26 @@ func ResolveTemplate(s string, bus map[string]any) string {
 }
 
 func ResolveNodePlaceholders(n base.WorkflowNode, bus map[string]any) {
+	standardTemplates.resolveNode(n, bus)
+}
+
+func (r templateResolver) resolveNode(n base.WorkflowNode, bus map[string]any) {
 	inp := getNodeInputs(n)
 	if inp != nil {
 		for i := range inp.Data {
-			if s, ok := inp.Data[i].Value.(string); ok && s != "" {
-				inp.Data[i].Value = ResolveTemplate(s, bus)
+			field := &inp.Data[i]
+			s, ok := field.Value.(string)
+			if !ok || s == "" {
+				continue
 			}
+			// Only an exact, type-matched start reference supplies a native value.
+			if r.starts != nil && field.Type != "" && field.Type != constant.ParameterTypeString {
+				if m := r.pattern.FindStringSubmatch(s); m != nil && m[0] == s && r.starts[m[1]][m[2]] == field.Type {
+					field.Value = bus[m[1]+"."+m[2]]
+					continue
+				}
+			}
+			field.Value = r.render(s, bus, "")
 		}
 	}
 	rv := reflect.ValueOf(n)
@@ -112,7 +172,7 @@ func ResolveNodePlaceholders(n base.WorkflowNode, bus map[string]any) {
 		}
 		s := f.String()
 		if s != "" && strings.Contains(s, "{{") {
-			f.SetString(ResolveTemplate(s, bus))
+			f.SetString(r.render(s, bus, ""))
 		}
 	}
 
@@ -125,7 +185,7 @@ func ResolveNodePlaceholders(n base.WorkflowNode, bus map[string]any) {
 					if sf.IsValid() && sf.CanSet() && sf.Kind() == reflect.String {
 						s := sf.String()
 						if s != "" && strings.Contains(s, "{{") {
-							sf.SetString(ResolveTemplate(s, bus))
+							sf.SetString(r.render(s, bus, ""))
 						}
 					}
 				}
@@ -191,6 +251,9 @@ type RunOption struct {
 	EmitOutputNodeEvents bool
 	// Treat untrusted start values as data, even if they contain template syntax.
 	LiteralStartInputs bool
+	// OnAnswerDelta receives only public model text for an unambiguous
+	// output template. The final answer still comes from the completed graph.
+	OnAnswerDelta func(string)
 	// 运行标识（用于外部停止）
 	RunID string
 	// 工作流标识
@@ -272,30 +335,10 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		s, _ := getInputString(n, "answer")
 		return s
 	}
-	renderTemplateExcept := func(s, fromID string, bus map[string]any) string {
-		if s == "" {
-			return s
-		}
-		return rePlaceholder.ReplaceAllStringFunc(s, func(ph string) string {
-			m := rePlaceholder.FindStringSubmatch(ph)
-			if len(m) != 3 {
-				return ""
-			}
-			id, out := m[1], m[2]
-			if id == fromID && out == "answer" {
-				return ""
-			}
-			key := id + "." + out
-			if v, ok := bus[key]; ok && v != nil {
-				if out == "message_list" {
-					return FormatMessageListForPrompt(v)
-				}
-				return fmt.Sprint(v)
-			}
-			return ""
-		})
+	templates := standardTemplates
+	if opt.LiteralStartInputs {
+		templates = templateResolver{pattern: reStartPlaceholder, starts: make(map[string]map[string]constant.ParameterType)}
 	}
-	resolveInputsPlaceholders := ResolveNodePlaceholders
 	successorOutputMessages := func(from string, outEdges map[string][]string, id2node map[string]base.WorkflowNode) []string {
 		var res []string
 		for _, to := range outEdges[from] {
@@ -315,32 +358,18 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		if tpl == "" {
 			return plan
 		}
-		matches := rePlaceholder.FindAllStringSubmatchIndex(tpl, -1)
+		matches := templates.matches(tpl)
 		if len(matches) == 0 {
 			plan.prefix = tpl
 			return plan
 		}
 		for _, m := range matches {
-			if len(m) < 6 {
-				continue
+			if m[1] == fromID && m[2] == "answer" {
+				plan.hasRef = true
+				plan.shouldForward = true
+				plan.prefix = templates.render(tpl, bus, fromID)
+				return plan
 			}
-			idStart, idEnd := m[2], m[3]
-			outStart, outEnd := m[4], m[5]
-			if idStart < 0 || idEnd <= idStart || idEnd > len(tpl) {
-				continue
-			}
-			if outStart < 0 || outEnd <= outStart || outEnd > len(tpl) {
-				continue
-			}
-			idVal := tpl[idStart:idEnd]
-			outVal := tpl[outStart:outEnd]
-			if idVal != fromID || outVal != "answer" {
-				continue
-			}
-			plan.hasRef = true
-			plan.shouldForward = true
-			plan.prefix = renderTemplateExcept(tpl, fromID, bus)
-			return plan
 		}
 		return plan
 	}
@@ -354,6 +383,15 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 			return invalidGraph(fmt.Errorf("duplicate node id: %s", id))
 		}
 		id2node[id] = n
+		if opt.LiteralStartInputs && nodeSlug(n) == "start" {
+			fields := make(map[string]constant.ParameterType)
+			if inputs := getNodeInputs(n); inputs != nil {
+				for _, input := range inputs.Data {
+					fields[input.Name] = input.Type
+				}
+			}
+			templates.starts[id] = fields
+		}
 	}
 	if len(id2node) == 0 {
 		return invalidGraph(errors.New("workflow has no nodes"))
@@ -386,7 +424,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 					continue
 				}
 				s, _ := in.Value.(string)
-				for _, m := range rePlaceholder.FindAllStringSubmatch(s, -1) {
+				for _, m := range templates.matches(s) {
 					if len(m) >= 2 {
 						refID := m[1]
 						if refNode := id2node[refID]; refNode != nil {
@@ -426,7 +464,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		var refs []string
 		seen := make(map[string]bool)
 		add := func(s string) {
-			for _, m := range rePlaceholder.FindAllStringSubmatch(s, -1) {
+			for _, m := range templates.matches(s) {
 				if len(m) >= 2 && m[1] != "" && !seen[m[1]] {
 					seen[m[1]] = true
 					refs = append(refs, m[1])
@@ -510,6 +548,29 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 	arrivedCount := make(map[string]int, len(id2node))
 	skipped := make(map[string]bool, len(id2node))
 	forcedSkip := make(map[string]bool, len(id2node))
+
+	// Called under mu. A pending intent can still discard an output even if
+	// its model has started. Only preview a single unambiguous public output.
+	selectedOutput := func() string {
+		var output string
+		for id, n := range id2node {
+			if skipped[id] || forcedSkip[id] {
+				continue
+			}
+			switch nodeSlug(n) {
+			case "intent_recognition":
+				if _, resolved := results[id]; !resolved {
+					return ""
+				}
+			case "output_message":
+				if output != "" {
+					return ""
+				}
+				output = id
+			}
+		}
+		return output
+	}
 
 	markDoneAll := func() {
 		doneAllOnce.Do(func() {
@@ -616,7 +677,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				continue
 			}
 			if !opt.LiteralStartInputs || slug != "start" {
-				resolveInputsPlaceholders(n, bus)
+				templates.resolveNode(n, bus)
 			}
 			mu.Unlock()
 
@@ -697,16 +758,27 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				}
 				plans := make(map[string]templateBridgePlan, len(outs))
 				prefixSent := make(map[string]bool, len(outs))
+				var forwardAnswer bool
+				var prefix string
 				mu.Lock()
 				for _, outMsgID := range outs {
 					tpl := getOutputMessageInput(id2node[outMsgID])
 					plan := buildTemplateBridgePlan(tpl, fromID, bus)
 					plans[outMsgID] = plan
+					if opt.OnAnswerDelta != nil && slug == "llm" && plan.shouldForward && selectedOutput() == outMsgID {
+						if refs := templates.matches(tpl); len(refs) == 1 {
+							prefix, _, forwardAnswer = strings.Cut(tpl, refs[0][0])
+						}
+					}
 				}
 				mu.Unlock()
 				for ev := range evCh {
 					if ev.Append == "" || ctx.Err() != nil {
 						continue
+					}
+					if forwardAnswer && ev.OutputName == "answer" {
+						opt.OnAnswerDelta(prefix + ev.Append)
+						prefix = ""
 					}
 					for _, outMsgID := range outs {
 						plan := plans[outMsgID]

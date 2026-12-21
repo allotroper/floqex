@@ -385,6 +385,8 @@ func TestHarnessPostgres(t *testing.T) {
 		testHarnessAPIIsolation(t, left, right)
 		left, right = postgresPair(t)
 		testHarnessAPIPermissions(t, left, right)
+		left, right = postgresPair(t)
+		testHarnessAPIRun(t, left, right)
 	})
 	t.Run("Skills", func(t *testing.T) {
 		db, _ := postgresPair(t)

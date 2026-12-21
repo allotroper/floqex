@@ -34,14 +34,12 @@ func validID(id string) bool {
 	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
 }
 
-// PublishedApps returns all live releases for management when ids is nil.
 // A non-nil empty allowlist must never fall back to all apps.
-func PublishedApps(db *gorm.DB, workspaceID string, ids []string) ([]App, error) {
-	apps := []App{}
+func publishedQuery(db *gorm.DB, workspaceID string, ids []string) (*gorm.DB, error) {
 	if !validID(workspaceID) {
 		return nil, ErrDenied
 	}
-	q := db.Table("core_apps AS a").Select("a.id, a.name, a.mode").
+	q := db.Table("core_apps AS a").
 		Joins(`JOIN core_app_releases AS r ON r.app_id=a.id AND r.workspace_id=a.workspace_id
 			AND (r.mode=a.mode OR (a.mode=? AND r.mode=''))`, core_app.AppModeWorkflow).
 		Joins("LEFT JOIN core_app_versions AS v ON v.id=r.version_id AND v.app_id=a.id AND v.workspace_id=a.workspace_id AND v.mode=a.mode").
@@ -50,8 +48,35 @@ func PublishedApps(db *gorm.DB, workspaceID string, ids []string) ([]App, error)
 	if ids != nil {
 		q = q.Where("a.id IN ?", ids)
 	}
-	err := q.Order("a.name, a.id").Find(&apps).Error
+	return q.Order("a.name, a.id"), nil
+}
+
+func PublishedApps(db *gorm.DB, workspaceID string, ids []string) ([]App, error) {
+	q, err := publishedQuery(db, workspaceID, ids)
+	if err != nil {
+		return nil, err
+	}
+	apps := []App{}
+	err = q.Select("a.id, a.name, a.mode").Find(&apps).Error
 	return apps, err
+}
+
+type PublishedRelease struct {
+	App
+	OverrideConfigs []byte `json:"-"`
+	HarnessSnapshot string `json:"-"`
+}
+
+// Only the catalog needs workflow snapshots. Authorization and worker
+// rechecks should never fetch or decode them.
+func PublishedReleases(db *gorm.DB, workspaceID string, ids []string) ([]PublishedRelease, error) {
+	q, err := publishedQuery(db, workspaceID, ids)
+	if err != nil {
+		return nil, err
+	}
+	var rows []PublishedRelease
+	err = q.Select("a.id, a.name, a.mode, r.override_configs, CASE WHEN a.mode=? THEN v.snapshot ELSE '' END AS harness_snapshot", core_app.AppModeHarness).Find(&rows).Error
+	return rows, err
 }
 
 func managers(db *gorm.DB) *gorm.DB {

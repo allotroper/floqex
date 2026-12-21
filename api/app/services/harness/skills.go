@@ -120,9 +120,29 @@ func info(s skills.Resolved) skillInfo {
 	return item
 }
 
+// A key may read the agent's pinned shared skills. It never inherits a
+// personal grant, creates drafts or enters a member's script approval flow.
+func (a *agentState) skillReader(db *gorm.DB, r model.Run, action string) (string, error) {
+	if r.Origin != model.OriginAPI {
+		return r.UserID, nil
+	}
+	if len(a.Personal) != 0 || (action != loadSkill && action != readSkill) {
+		return "", ErrDenied
+	}
+	member, err := apiMember(db, r.Scope)
+	return member.UserID, err
+}
+
 // The model sees descriptions for optional skills. Instructions and paths
 // enter context only on explicit loading. File contents require an exact match.
 func (a *agentState) attachSkills(db *gorm.DB, r model.Run, role cfg.Role, req *llm.Request) error {
+	if !role.AllowSkillDrafts && len(role.SkillBindings) == 0 && len(a.Personal) == 0 {
+		return nil
+	}
+	reader, err := a.skillReader(db, r, loadSkill)
+	if err != nil {
+		return err
+	}
 	if role.AllowSkillDrafts {
 		req.Tools = append(req.Tools, llm.Tool{Name: createDraft, Description: "应用户要求将可复用的方法保存为发起人的个人技能草稿。排除敏感信息，用户审阅后才可启用。", Schema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"description":{"type":"string"},"body":{"type":"string"}},"required":["name","description","body"],"additionalProperties":false}`)})
 	}
@@ -168,7 +188,7 @@ func (a *agentState) attachSkills(db *gorm.DB, r model.Run, role cfg.Role, req *
 			}
 		}
 		if len(onDemand) > 0 {
-			items, err := skills.Inspect(db, r.WorkspaceID, r.UserID, onDemand, personal)
+			items, err := skills.Inspect(db, r.WorkspaceID, reader, onDemand, personal)
 			if err != nil {
 				return errSkill
 			}
@@ -182,7 +202,7 @@ func (a *agentState) attachSkills(db *gorm.DB, r model.Run, role cfg.Role, req *
 			}
 		}
 		if len(always) > 0 {
-			items, err := skills.Resolve(db, r.WorkspaceID, r.UserID, always, personal)
+			items, err := skills.Resolve(db, r.WorkspaceID, reader, always, personal)
 			if err != nil {
 				return errSkill
 			}
@@ -226,6 +246,10 @@ func (a *agentState) planSkill(tx *gorm.DB, r model.Run, task, step string, slot
 	if !ok || !a.allowedSkillCall(role, c) {
 		return errAction
 	}
+	reader, err := a.skillReader(tx, r, c.Name)
+	if err != nil {
+		return err
+	}
 	input := stepInput{Task: task, Slot: slot}
 	status := Queued
 	if c.Name == createDraft {
@@ -248,7 +272,7 @@ func (a *agentState) planSkill(tx *gorm.DB, r model.Run, task, step string, slot
 				return err
 			}
 		}
-		items, err := skills.Inspect(tx, r.WorkspaceID, r.UserID, []skills.Binding{b}, g != nil)
+		items, err := skills.Inspect(tx, r.WorkspaceID, reader, []skills.Binding{b}, g != nil)
 		if err != nil {
 			return errSkill
 		}
@@ -311,6 +335,10 @@ func (s *Service) executeSkill(ctx context.Context, l *lease) (string, json.RawM
 	if err != nil {
 		return Failed, nil, err
 	}
+	reader, err := a.skillReader(db, l.run, c.Name)
+	if err != nil {
+		return Failed, nil, err
+	}
 	if c.Name == createDraft {
 		// The draft is inserted by settlement under the same fence as the receipt.
 		return Succeeded, json.RawMessage(`"已保存为个人草稿，须用户审阅后启用。"`), nil
@@ -320,7 +348,7 @@ func (s *Service) executeSkill(ctx context.Context, l *lease) (string, json.RawM
 		return Failed, nil, ErrCheckpoint
 	}
 	b, g := a.binding(role, in.ID)
-	items, err := skills.Resolve(db, l.run.WorkspaceID, l.run.UserID, []skills.Binding{b}, g != nil)
+	items, err := skills.Resolve(db, l.run.WorkspaceID, reader, []skills.Binding{b}, g != nil)
 	if err != nil {
 		return Failed, nil, errSkill
 	}

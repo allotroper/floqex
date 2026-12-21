@@ -3,6 +3,7 @@ package migrations_test
 import (
 	"testing"
 
+	"github.com/allotroper/floqex/api/app/models/apikey"
 	"github.com/allotroper/floqex/api/app/models/file_policy"
 	"github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
@@ -46,6 +47,10 @@ func TestInstallOriginAndRepeatMigration(t *testing.T) {
 				if err := m.Up(); err != nil {
 					t.Fatal(err)
 				}
+				if !db.Migrator().HasColumn(&apikey.Key{}, "AppIDs") ||
+					!db.Migrator().HasIndex(&apikey.Key{}, "ux_api_keys_digest") {
+					t.Fatalf("missing API key allowlist or digest index on migration pass %d", pass)
+				}
 				if !db.Migrator().HasColumn(&harness.Step{}, "Assignment") ||
 					!db.Migrator().HasColumn(&harness.Step{}, "PublicText") ||
 					!db.Migrator().HasColumn(&harness.Step{}, "PublicThinking") ||
@@ -73,6 +78,9 @@ func TestInstallOriginAndRepeatMigration(t *testing.T) {
 					!s.RegistrationEnabled || !s.EmailVerificationRequired || s.MailSource != "environment" || s.Revision != 1 {
 					t.Fatalf("unexpected installation state for %s", scenario)
 				}
+				if s.ServerURL != "" || s.APIPrefix != "/api" || s.ExternalAPIBaseURL() != "" {
+					t.Fatalf("unexpected server defaults for %s on pass %d", scenario, pass)
+				}
 			}
 			if scenario == "legacy" {
 				var count int64
@@ -81,5 +89,58 @@ func TestInstallOriginAndRepeatMigration(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestServerSettingsUpgrade(t *testing.T) {
+	migrations.Initialize()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetMaxOpenConns(1)
+	m := migrate.Migrator{Folder: "../../../database/migrations", DB: db, Migrator: db.Migrator()}
+	if err := m.Up(); err != nil {
+		t.Fatal(err)
+	}
+	// Recreate an initialized installation whose original settings migration
+	// has already run. Only the additive migration can supply the two columns.
+	for _, q := range []string{
+		"ALTER TABLE system_settings DROP COLUMN server_url",
+		"ALTER TABLE system_settings DROP COLUMN api_prefix",
+		"DELETE FROM migrations WHERE migration='2026_12_20_000002_add_api_server'",
+		"UPDATE system_settings SET initialized_at=CURRENT_TIMESTAMP, revision=8, registration_enabled=false, mail_source='disabled' WHERE id=1",
+	} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for pass := range 2 {
+		if err := m.Up(); err != nil {
+			t.Fatal(err)
+		}
+		s, err := site.Load(db)
+		if err != nil || s.InitializedAt == nil || s.Revision != 8 || s.RegistrationEnabled || s.MailSource != "disabled" {
+			t.Fatalf("lost existing installation state on pass %d: %v", pass, err)
+		}
+		if pass == 0 {
+			if s.ServerURL != "" || s.APIPrefix != "/api" {
+				t.Fatal("missing automatic server defaults")
+			}
+			if err := db.Model(&s).Updates(map[string]any{"server_url": "https://example.com", "api_prefix": "/gw/api"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			// Simulate restoring a migration ledger from before the columns were added.
+			if err := db.Exec("DELETE FROM migrations WHERE migration='2026_12_20_000002_add_api_server'").Error; err != nil {
+				t.Fatal(err)
+			}
+		} else if s.ExternalAPIBaseURL() != "https://example.com/gw/api/v1/external" {
+			t.Fatal("repeated migration overwrote the configured address")
+		}
 	}
 }

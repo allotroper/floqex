@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { ArrowLeft, ArrowRight, Check, FolderOpen, Mail as MailIcon, Send, SlidersHorizontal, UserRound, UserRoundPlus } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Check, FolderOpen, Mail as MailIcon, Send, Server, SlidersHorizontal, UserRound, UserRoundPlus } from 'lucide-react'
 import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { ApiError, errorText, request, type Mail, type Settings } from './api'
 import { LoadState, Message, Password, Toggle, useNotice } from './ui'
 import SettingsSearch from './SettingsSearch'
+import ServerFields, { automaticServer, externalBase, sameServer, serverInput } from './ServerFields'
 
-const steps = ['注册策略', '邮件服务', '确认设置']
+const steps = ['注册策略', '邮件服务', '服务器地址', '确认设置']
 const sources = { environment: '环境变量', database: '后台配置', disabled: '清空配置' }
-type SettingsSection = 'setup' | 'policy' | 'mail'
+const labels = { policy: '策略', mail: '邮件设置', server: '服务器地址' }
+type SettingsSection = 'setup' | keyof typeof labels
 
 export function SettingsLayout() {
   const { hash, key } = useLocation()
@@ -26,7 +28,7 @@ export function SettingsLayout() {
     }
 
     if (revealSetting()) return
-    // The policy and mail tabs render their controls after loading saved settings.
+    // The tabs render their controls after loading saved settings.
     const observer = new MutationObserver(() => { if (revealSetting()) observer.disconnect() })
     observer.observe(area, { childList: true, subtree: true })
     return () => observer.disconnect()
@@ -40,6 +42,7 @@ export function SettingsLayout() {
     <div className="settings-layout">
       <nav className="settings-nav" aria-label="设置分类">
         <NavLink to="/settings" end><SlidersHorizontal size={17} aria-hidden="true" />策略规则</NavLink>
+        <NavLink to="/settings/server"><Server size={17} aria-hidden="true" />服务器地址</NavLink>
         <NavLink to="/settings/mail"><MailIcon size={17} aria-hidden="true" />邮件服务</NavLink>
         <NavLink to="/settings/files"><FolderOpen size={17} aria-hidden="true" />文件管理</NavLink>
         <NavLink to="/settings/account"><UserRound size={17} aria-hidden="true" />后台用户</NavLink>
@@ -153,6 +156,7 @@ function Editor({ current, section, saved, reload }: {
   const [verification, setVerification] = useState(current.email_verification_required)
   const [source, setSource] = useState(mail.source)
   const [draft, setDraft] = useState(() => mailDraft(mail))
+  const [serverDraft, setServerDraft] = useState(current.server ?? automaticServer)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [conflict, setConflict] = useState(false)
@@ -162,11 +166,16 @@ function Editor({ current, section, saved, reload }: {
   const setup = section === 'setup'
   const showPolicy = section === 'policy' || (setup && step === 0)
   const showMail = section === 'mail' || (setup && step === 1)
+  const showServer = section === 'server' || (setup && step === 2)
+  const review = setup && step === steps.length - 1
   const missingMail = source === 'disabled' || (source === 'environment' && mail.source === source &&
     (!mail.host || !mail.port || !mail.from_address))
   const payload = useMemo(() => mailPayload(mail, source, draft), [mail, source, draft])
+  const server = serverInput(serverDraft)
   const policyChanged = registration !== current.registration_enabled || verification !== current.email_verification_required
-  const changed = section === 'mail' ? payload !== undefined : policyChanged
+  const changed = section === 'server' ? typeof server !== 'string' && !sameServer(current.server ?? automaticServer, server)
+    : section === 'mail' ? payload !== undefined : policyChanged
+  const blocked = conflict || (!setup && !changed) || (showServer && typeof server === 'string')
 
   useEffect(() => {
     if (stepChanged.current) {
@@ -183,20 +192,29 @@ function Editor({ current, section, saved, reload }: {
 
   async function submit(e: FormEvent) {
     e.preventDefault()
-    if (busy) return
+    if (busy || blocked) return
     setError('')
-    if (setup && step < steps.length - 1) {
+    if (setup && !review) {
       moveToStep(step + 1)
       return
     }
+    const address = setup || section === 'server' ? server : undefined
+    if (typeof address === 'string') return setError(address)
     setBusy(true)
     try {
-      saved(await request<Settings>(setup ? '/setup/complete' : '/settings', setup ? 'POST' : 'PUT', {
+      const result = await request<Settings>(setup ? '/setup/complete' : '/settings', setup ? 'POST' : 'PUT', {
         revision: current.revision,
-        registration_enabled: section === 'mail' ? current.registration_enabled : registration,
-        email_verification_required: section === 'mail' ? current.email_verification_required : verification,
-        mail: section === 'policy' ? undefined : payload,
-      }))
+        registration_enabled: registration,
+        email_verification_required: verification,
+        mail: setup || section === 'mail' ? payload : undefined,
+        server: address,
+      })
+      if (address && (!result?.initialized || result.revision !== current.revision + 1 || !sameServer(result.server, address))) {
+        setConflict(true)
+        setError('未能确认服务器地址已保存。请检查服务端版本并重新加载设置。')
+        return
+      }
+      saved(result)
     } catch (err) {
       setConflict(err instanceof ApiError && err.status === 409)
       setError(errorText(err))
@@ -254,29 +272,36 @@ function Editor({ current, section, saved, reload }: {
           <p id="mail-test" className="hint mail-test-unavailable" tabIndex={-1}>配置邮件服务后可发送测试邮件。</p>}
       </section>}
 
-      {setup && step === 2 && <section className="panel">
+      {showServer && <ServerFields draft={serverDraft} value={server}
+        update={draft => { setServerDraft(draft); if (!conflict) setError('') }} />}
+
+      {review && typeof server !== 'string' && <section className="panel">
         <h2><Check />确认设置</h2>
         <p>完成初始化后，前台将按以下设置开放使用。</p>
         <dl>
           <div><dt>公开注册</dt><dd>{registration ? '开放' : '关闭'}</dd></div>
           <div><dt>注册时验证邮箱</dt><dd>{!registration ? '不适用' : verification ? '六位验证码' : '不验证'}</dd></div>
           <div><dt>邮件服务</dt><dd>{missingMail ? '未配置 MAIL' : source === 'database' ? draft.host : '使用环境变量'}</dd></div>
+          <div className="setup-server"><dt>服务器地址</dt>
+            <dd>{server.url ? <code>{new URL(server.url).origin}</code> : '自动沿用前台 API 地址'}</dd>
+          </div>
+          {server.url && <div className="setup-server"><dt>API 前缀</dt><dd><code>{server.api_prefix}</code></dd></div>}
+          <div className="setup-server"><dt>外部 API 基础地址</dt><dd><code>{externalBase(server)}</code></dd></div>
         </dl>
         {!registration && <p className="hint">请在初始化完成后前往「用户管理」，创建首个普通账号。</p>}
       </section>}
 
-      {registration && verification && missingMail && (!setup || step !== 0) &&
+      {registration && verification && missingMail && !showServer && (!setup || step !== 0) &&
         <p className="hint warning">可以继续保存。配置邮件服务前，新用户获取验证码时会看到「未配置 MAIL」，无法完成注册。</p>}
       <Message>{error}</Message>
       <div className="actions">
         {conflict && <button type="button" onClick={reload}>重新加载设置</button>}
-        {setup && step > 0 && <button type="button" onClick={() => moveToStep(step - 1)}>
+        {setup && step > 0 && !conflict && <button type="button" onClick={() => moveToStep(step - 1)}>
           <ArrowLeft size={16} />上一步
         </button>}
-        <button className="primary" type="submit" disabled={!setup && !changed}>
-          {!setup ? (section === 'mail' ? '保存邮件设置' : '保存策略') :
-            step === 2 ? '完成初始化' : step === 1 && missingMail ? '跳过并继续' : '下一步'}
-          {setup && step < 2 && <ArrowRight size={16} />}
+        <button className="primary" type="submit" disabled={blocked}>
+          {!setup ? '保存' + labels[section] : review ? '完成初始化' : showMail && missingMail ? '跳过并继续' : '下一步'}
+          {setup && !review && <ArrowRight size={16} />}
         </button>
       </div>
     </fieldset>
@@ -306,7 +331,7 @@ export default function SettingsPage({ section, refresh }: { section: SettingsSe
   function saved(value: Settings) {
     if (setup) return refresh()
     setCurrent(value)
-    setNotice(section === 'mail' ? '邮件设置已保存' : '策略已保存')
+    setNotice(labels[section] + '已保存')
   }
 
   const content = <>

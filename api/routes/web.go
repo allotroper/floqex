@@ -5,6 +5,7 @@ import (
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/agent"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/app"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/dataset"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/external"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/mcp"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/meta"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/plaza"
@@ -31,6 +32,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 	v1.GET("/meta/about", metaController.About)
 
 	RegisterAuthRoutes(v1)
+	external.RegisterAgents(v1)
 
 	workflowRoutes := v1.Group("/workflows")
 	{
@@ -64,6 +66,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		workspaceWithIdRoutes := workspaceRoutes.Group("/:workspace_id")
 		workspaceWithIdRoutes.Use(middlewares.AuthJWT(), middlewares.CheckWorkspaces())
 
+		external.RegisterKeys(workspaceWithIdRoutes)
 		mcp.Register(workspaceWithIdRoutes)
 		skills.Register(workspaceWithIdRoutes)
 		workspaceWithIdRoutes.DELETE("/skills/:id/script-grants", agent.RevokeSkillScripts)

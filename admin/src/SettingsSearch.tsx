@@ -16,6 +16,18 @@ const settings = [
     keywords: '邮箱验证 邮件验证 邮箱验证码 六位验证码 验证码 OTP email verification',
   },
   {
+    label: '服务器地址',
+    category: '服务器地址',
+    path: '/settings/server#server-url',
+    keywords: '公网地址 对外地址 域名 端口 主机 协议 外部 API 请求文档 文档与调试 基础地址 server url host http https',
+  },
+  {
+    label: 'API 前缀',
+    category: '服务器地址',
+    path: '/settings/server#server-prefix',
+    keywords: '接口前缀 路径前缀 API前缀 地址前缀 自定义路径 网关 反向代理 直连 gateway prefix api_prefix',
+  },
+  {
     label: '邮件配置来源',
     category: '邮件服务',
     path: '/settings/mail#mail-service',

@@ -5,6 +5,7 @@ import "time"
 const (
 	OriginDebug = "debug"
 	OriginPlaza = "plaza"
+	OriginAPI   = "api" // Scope.UserID identifies the API key for these runs.
 )
 
 // AgentSession is private to the scheduler. Only a redacted projection of the

@@ -1,4 +1,4 @@
-import { BookOpen, Bot, Boxes, Compass, House, Monitor, Moon, Plug, Settings, Sparkles, Sun, Users, type LucideIcon } from 'lucide-react'
+import { BookOpen, Bot, Boxes, Braces, Compass, House, KeyRound, Monitor, Moon, Plug, Settings, Sparkles, Sun, Users, type LucideIcon } from 'lucide-react'
 
 export const themes = [
   { value: 'system', label: '跟随系统', Icon: Monitor },
@@ -12,8 +12,10 @@ export const pages = [
   { to: '/apps', title: '智能体', icon: Bot, group: '开发' },
   { to: '/datasets', title: '知识库', icon: BookOpen },
   { to: '/mcp', title: 'MCP 工具', icon: Plug },
-  { to: '/skills', title: '技能', icon: Sparkles },
+  { to: '/skills', title: '技能', icon: Sparkles, keywords: ['skills'] },
   { to: '/providers', title: '模型供应', icon: Boxes },
+  { to: '/api-management', title: 'API Keys', icon: KeyRound, group: 'API 管理', keywords: ['API 管理', '密钥', '授权'] },
+  { to: '/api-management/docs', title: '文档与调试', icon: Braces, keywords: ['API 管理', 'API 文档', 'API 请求文档', 'API 调试'] },
   { to: '/workspace', title: '工作空间', icon: Users, group: '团队' },
   { to: '/settings', title: '个人设置', icon: Settings },
 ]
@@ -39,5 +41,11 @@ export function getCurrentPage(path: string) {
   if (path.includes('/datasets/')) return '/datasets'
   if (path.startsWith('/workspaces/')) return '/apps'
   if (path.startsWith('/plaza/')) return '/plaza'
-  return path.replace(/\/$/, '') || '/dashboard'
+  return path.replace(/\/+$/, '') || '/dashboard'
+}
+
+export function matchesNavigation(item: { title: string; keywords?: string[] }, query: string) {
+  const normalize = (value: string) => value.toLowerCase().replace(/\s+/g, '')
+  const term = normalize(query)
+  return normalize(item.title).includes(term) || !!item.keywords?.some(word => normalize(word).includes(term))
 }

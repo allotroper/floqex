@@ -15,12 +15,18 @@ export interface Mail {
   from_name: string
 }
 
+export interface ServerConfig {
+  url: string
+  api_prefix: string
+}
+
 export interface Settings {
   initialized: boolean
   revision: number
   registration_enabled: boolean
   email_verification_required: boolean
   mail: Mail
+  server?: ServerConfig
 }
 
 export interface User {

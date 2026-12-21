@@ -46,6 +46,20 @@ func validKey(s string) bool {
 }
 
 func authorizeRun(db *gorm.DB, r model.Run) error {
+	_, err := authorizeMember(db, r)
+	return err
+}
+
+// User runs are issued by the member directly. API runs keep the key as
+// their owner and use the issuer only to read shared, published resources.
+func authorizeMember(db *gorm.DB, r model.Run) (model.Scope, error) {
+	if r.Origin == model.OriginAPI {
+		return apiMember(db, r.Scope)
+	}
+	return r.Scope, authorizeUserRun(db, r)
+}
+
+func authorizeUserRun(db *gorm.DB, r model.Run) error {
 	if r.Origin == "" {
 		return authorize(db, r.Scope)
 	}
@@ -77,21 +91,33 @@ func authorizeRun(db *gorm.DB, r model.Run) error {
 // SubmitAgent takes identity and execution mode exclusively from the authenticated
 // route. The idempotency digest covers client intent, independent of later releases.
 func (s *Service) SubmitAgent(ctx context.Context, scope model.Scope, origin string, in Submission) (RunView, error) {
+	if origin != model.OriginDebug && origin != model.OriginPlaza {
+		return RunView{}, ErrDenied
+	}
+	r, err := s.submitAgent(ctx, scope, origin, in)
+	if err != nil {
+		return RunView{}, err
+	}
+	return s.Snapshot(ctx, scope, r.ID)
+}
+
+func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin string, in Submission) (model.Run, error) {
 	if !validKey(in.RequestID) || len(in.Query) > 32<<10 || strings.TrimSpace(in.Query) == "" || !utf8.ValidString(in.Query) || strings.ContainsRune(in.Query, 0) ||
 		(in.ConversationID != "" && !validID(in.ConversationID)) ||
 		(origin == model.OriginDebug && (in.ConversationID != "" || in.DraftRevision < 1 || in.SkipPersonal || in.ExpectedGrants != nil || len(in.PersonalSkills)+len(in.ExcludedSkills) > 0)) ||
 		(origin == model.OriginPlaza && in.DraftRevision != 0) ||
 		(in.FailurePolicy != "" && in.FailurePolicy != "required" && in.FailurePolicy != "fail_fast" && in.FailurePolicy != "best_effort") {
-		return RunView{}, ErrInvalid
+		return model.Run{}, ErrInvalid
 	}
 	raw, err := json.Marshal(in)
 	if err != nil {
-		return RunView{}, ErrInvalid
+		return model.Run{}, ErrInvalid
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(append([]byte(origin), raw...)))
 	r := model.Run{ID: snowflake.GetStringID(), Origin: origin, Scope: scope, RequestID: in.RequestID, Digest: digest, Status: Queued, Revision: 1}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := authorizeRun(tx, r); err != nil {
+		member, err := authorizeMember(tx, r)
+		if err != nil {
 			return err
 		}
 		result := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "workspace_id"}, {Name: "user_id"}, {Name: "app_id"}, {Name: "request_id"}}, DoNothing: true}).Create(&r)
@@ -112,14 +138,13 @@ func (s *Service) SubmitAgent(ctx context.Context, scope model.Scope, origin str
 		session := model.AgentSession{RunID: r.ID, Query: in.Query}
 		var config cfg.Config
 		var history string
-		var err error
 		switch origin {
 		case model.OriginDebug:
 			config, err = cfg.Debug(tx, scope, in.DraftRevision)
 			session.VersionID = "draft-" + strconv.FormatInt(in.DraftRevision, 10)
-		case model.OriginPlaza:
-			config, session.VersionID, err = cfg.Published(tx, scope)
-			if err == nil {
+		case model.OriginPlaza, model.OriginAPI:
+			config, session.VersionID, err = cfg.Published(tx, member)
+			if err == nil && origin == model.OriginPlaza {
 				history, err = prepareChat(tx, r, &session, in.ConversationID)
 			}
 		default:
@@ -132,7 +157,7 @@ func (s *Service) SubmitAgent(ctx context.Context, scope model.Scope, origin str
 			config.FailurePolicy = in.FailurePolicy
 		}
 		state := newState(config, in.Query, history)
-		if err = state.pin(tx, scope); err != nil {
+		if err = state.pin(tx, member, origin); err != nil {
 			return err
 		}
 		if session.ConversationID != nil {
@@ -156,9 +181,9 @@ func (s *Service) SubmitAgent(ctx context.Context, scope model.Scope, origin str
 		return event(tx, r, state.FirstStep, "run.submitted")
 	})
 	if err != nil {
-		return RunView{}, err
+		return model.Run{}, err
 	}
-	return s.Snapshot(ctx, scope, r.ID)
+	return r, nil
 }
 
 func prepareChat(tx *gorm.DB, r model.Run, session *model.AgentSession, conversationID string) (string, error) {

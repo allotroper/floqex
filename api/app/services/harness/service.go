@@ -178,7 +178,7 @@ func (s *Service) Run(ctx context.Context, scope model.Scope, id string) (model.
 		return model.Run{}, ErrDenied
 	}
 	var r model.Run
-	err := db.Where("id = ? AND workspace_id = ? AND app_id = ? AND user_id = ?", id, scope.WorkspaceID, scope.AppID, scope.UserID).Take(&r).Error
+	err := db.Where("id = ? AND workspace_id = ? AND app_id = ? AND user_id = ? AND origin <> ?", id, scope.WorkspaceID, scope.AppID, scope.UserID, model.OriginAPI).Take(&r).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return model.Run{}, ErrDenied
 	}

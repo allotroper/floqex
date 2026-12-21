@@ -189,6 +189,8 @@ type RunOption struct {
 	CancelOnFirstError bool
 	// 调试画布还需要输出消息节点的执行进度，广场仅接收原有事件。
 	EmitOutputNodeEvents bool
+	// Treat untrusted start values as data, even if they contain template syntax.
+	LiteralStartInputs bool
 	// 运行标识（用于外部停止）
 	RunID string
 	// 工作流标识
@@ -223,8 +225,11 @@ func hasCycle(degree map[string]int, edges map[string][]string) bool {
 	return len(ready) != len(pending)
 }
 
+// RunGraph closes the supplied event channel. Pass nil for a final result only.
 func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any) RunResult {
-	defer close(streamChan)
+	if streamChan != nil {
+		defer close(streamChan)
+	}
 	stream := eventStream{ctx: ctx, ch: streamChan}
 
 	runID := strings.TrimSpace(opt.RunID)
@@ -460,6 +465,9 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		return false
 	}
 	for bID, n := range id2node {
+		if opt.LiteralStartInputs && nodeSlug(n) == "start" {
+			continue
+		}
 		for _, aID := range collectPlaceholderRefs(n) {
 			if aID != bID && id2node[aID] != nil && !sliceContains(outEdges[aID], bID) {
 				outEdges[aID] = append(outEdges[aID], bID)
@@ -607,7 +615,9 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				mu.Unlock()
 				continue
 			}
-			resolveInputsPlaceholders(n, bus)
+			if !opt.LiteralStartInputs || slug != "start" {
+				resolveInputsPlaceholders(n, bus)
+			}
 			mu.Unlock()
 
 			if slug != "output_message" || opt.EmitOutputNodeEvents {

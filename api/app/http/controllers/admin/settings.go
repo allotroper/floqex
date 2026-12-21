@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -63,6 +64,7 @@ func settingsData(c *gin.Context, s site.Settings) {
 		"revision":                    s.Revision,
 		"registration_enabled":        s.RegistrationEnabled,
 		"email_verification_required": s.EmailVerificationRequired,
+		"server":                      gin.H{"url": s.ServerURL, "api_prefix": s.APIPrefix},
 		"mail":                        mailsettings.Public(s),
 	})
 }
@@ -75,6 +77,7 @@ type settingsRequest struct {
 	Revision                  int64               `json:"revision"`
 	RegistrationEnabled       *bool               `json:"registration_enabled"`
 	EmailVerificationRequired *bool               `json:"email_verification_required"`
+	Server                    json.RawMessage     `json:"server"`
 	Mail                      *mailsettings.Input `json:"mail"`
 }
 
@@ -93,6 +96,21 @@ func SaveSettings(setup bool) gin.HandlerFunc {
 		if s.Revision != req.Revision {
 			conflict(c)
 			return
+		}
+		// Older clients omit server. Only an explicit empty URL restores automatic mode.
+		if req.Server != nil {
+			var server struct {
+				URL       *string `json:"url"`
+				APIPrefix *string `json:"api_prefix"`
+			}
+			if json.Unmarshal(req.Server, &server) != nil || server.URL == nil || server.APIPrefix == nil {
+				fail(c, 422, "INVALID_SERVER_SETTINGS", "请同时提供服务器地址和 API 前缀")
+				return
+			}
+			if err := s.SetServer(*server.URL, *server.APIPrefix); err != nil {
+				fail(c, 422, "INVALID_SERVER_SETTINGS", err.Error())
+				return
+			}
 		}
 		if req.Mail != nil {
 			if err := mailsettings.Apply(&s, *req.Mail); err != nil {

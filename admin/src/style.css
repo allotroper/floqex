@@ -246,6 +246,12 @@ header { background: var(--panel); border-bottom: 1px solid var(--border); }
   outline-offset: 3px;
 }
 .settings-details [tabindex="-1"] { scroll-margin: 18px; }
+.server-settings { min-width: 0; }
+.server-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; margin-top: 20px; }
+.server-fields small { margin: 0; font-weight: 400; overflow-wrap: anywhere; }
+.server-preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.server-preview strong { color: var(--muted); font-weight: 500; }
+.server-preview code, .setup-server code { font: 13px/1.65 ui-monospace, monospace; user-select: all; }
 .mail-test-unavailable { margin-top: 18px; }
 .settings-search { position: relative; width: min(360px, 100%); min-width: 0; }
 .settings-search-control { position: relative; }
@@ -318,7 +324,7 @@ header { background: var(--panel); border-bottom: 1px solid var(--border); }
 .setup-track::-webkit-progress-value { background: var(--accent); border-radius: 999px; transition: width .2s; }
 .setup-track::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
 .setup-steps {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
   margin-top: 10px; padding: 0; list-style: none;
   color: var(--muted); font-size: 13px;
 }
@@ -447,14 +453,20 @@ td:last-child { padding-right: 13px; }
 }
 
 @media (max-width: 520px) {
-  .settings-layout { grid-template-columns: 58px minmax(0, 1fr); gap: 9px; }
+  .setup-steps { display: flex; justify-content: space-between; font-size: 12px; }
+  .setup-steps li { gap: 2px; }
+  .setup-steps svg { width: 12px; height: 12px; }
+  .setup-server { flex-direction: column; gap: 4px; }
+  .setup-server dd { text-align: left; }
+  .server-fields input { font-size: 16px; }
+  .settings-layout { grid-template-columns: 66px minmax(0, 1fr); gap: 8px; }
   .settings-nav { padding-inline-end: 5px; }
   .settings-nav a {
     flex-direction: column;
     justify-content: center;
     gap: 4px;
     height: 48px;
-    padding: 3px;
+    padding: 3px 1px;
     font-size: 11px;
   }
   .settings-nav svg { width: 15px; height: 15px; }

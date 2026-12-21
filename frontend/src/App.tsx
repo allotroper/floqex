@@ -25,6 +25,7 @@ const WorkflowDetail = lazy(() => import('@/pages/WorkflowDetail'))
 const HarnessDetail = lazy(() => import('@/pages/HarnessDetail'))
 const McpPage = lazy(() => import('@/pages/mcp/McpPage'))
 const SkillsPage = lazy(() => import('@/pages/skills/SkillsPage'))
+const ApiManagement = lazy(() => import('@/pages/api-management/ApiManagement'))
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuth()
@@ -59,6 +60,8 @@ function AppRoutes({ settings, refresh }: { settings: Bootstrap; refresh: () => 
         <Route path="mcp/approvals" element={<McpPage approvals />} />
         <Route path="skills" element={<SkillsPage />} />
         <Route path="providers" element={<Providers />} />
+        <Route path="api-management" element={<ApiManagement />} />
+        <Route path="api-management/docs" element={<ApiManagement docs />} />
         <Route path="workspace" element={<Workspace />} />
         <Route path="settings" element={<Settings />} />
         <Route path="datasets/new" element={<DatasetCreate />} />

@@ -10,6 +10,9 @@
   },
   "frontend": {
     "requiredTests": [
+      "tests/api/apiManagement.spec.ts",
+      "tests/api/apiDebug.spec.ts",
+      "tests/pages/api-management/operations.spec.ts",
       "tests/api/catalog.spec.ts",
       "tests/pages/harness/runStream.spec.ts",
       "tests/pages/harness/skillChoices.spec.ts",
@@ -19,6 +22,14 @@
   "api": {
     "requiredTests": [
       "tests/app/console/commands/TestAirReloadMigration",
+      "tests/routes/TestExternalAgentAPI",
+      "tests/app/services/apikey/TestAPIKeyLifecycle",
+      "tests/app/services/apikey/TestAPIKeyAuthorization",
+      "tests/app/services/apikey/TestAPIKeyIssuer",
+      "tests/app/services/harness/TestHarnessAPIHTTP",
+      "tests/app/services/harness/TestHarnessAPIIsolation",
+      "tests/app/services/harness/TestHarnessAPIPermissions",
+      "tests/app/services/harness/TestHarnessAPISkills",
       "tests/app/services/harness/files/TestHarnessFileIsolationAndVersions",
       "tests/app/services/harness/files/TestHarnessFileOperationReceipt",
       "tests/app/services/harness/files/TestHarnessFileConcurrentWrites",
@@ -138,6 +149,8 @@
       "tests/library/deepcore/sandbox/TestSandboxCancellation",
       "tests/library/deepcore/workflow/nodes/code/TestWorkflowCodeSandbox",
       "tests/routes/TestAdminAndSetupLifecycle",
+      "tests/library/site/TestServerAddress",
+      "tests/database/migrations/TestServerSettingsUpgrade",
       "tests/database/migrations/TestInstallOriginAndRepeatMigration",
       "tests/database/migrations/TestInstallOriginAndRepeatMigration/fresh",
       "tests/database/migrations/TestInstallOriginAndRepeatMigration/empty-legacy",
@@ -150,6 +163,7 @@
       "tests/app/services/mailsettings/TestKeyPersistenceAndConcurrentFirstSave",
       "tests/library/verify/TestEmailDelivery",
       "tests/app/http/middlewares/TestModelAccessLogs",
+      "tests/app/http/middlewares/TestExternalAPIPreflight",
       "tests/app/http/requests/api/v1/TestWorkflowModelScope",
       "tests/app/http/controllers/api/v1/app/TestCreateWorkflowTemplate",
       "tests/app/http/controllers/api/v1/app/TestCreateWorkflowTemplate/full_conversation",

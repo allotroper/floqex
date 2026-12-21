@@ -235,6 +235,7 @@ function App() {
         <Route element={<AdminLayout />}>
           <Route path="/settings" element={<SettingsLayout />}>
             <Route index element={<SettingsPage key="policy" section="policy" refresh={refresh} />} />
+            <Route path="server" element={<SettingsPage key="server" section="server" refresh={refresh} />} />
             <Route path="mail" element={<SettingsPage key="mail" section="mail" refresh={refresh} />} />
             <Route path="files" element={<FileSettings />} />
             <Route path="account" element={<AdminUserSettings account={account} saveUsername={saveUsername} acceptPassword={accept} />} />

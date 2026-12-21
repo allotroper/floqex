@@ -132,25 +132,57 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	call("GET", "/admin/v1/settings/files", token, nil, 403)
 	call("PUT", settings, token, nil, 403)
 	call("PUT", rename, token, gin.H{"username": "operator"}, 403)
+	checkServer := func(data gin.H, url, prefix string) {
+		t.Helper()
+		server, ok := data["server"].(map[string]any)
+		if !ok || len(server) != 2 || server["url"] != url || server["api_prefix"] != prefix {
+			t.Fatal("unexpected server settings")
+		}
+	}
+	checkServer(call("GET", settings, token, nil, 200), "", "/api")
 	payload := gin.H{"revision": 1, "registration_enabled": false, "email_verification_required": true, "mail": gin.H{"source": "database"}}
+	const gateway = "https://gateway.example.com:8443"
+	payload["server"] = gin.H{"url": gateway + "/", "api_prefix": "/team/api/"}
 	call("POST", setup, token, payload, 422)
-	if s, err := site.Load(db); err != nil || s.InitializedAt != nil || s.Revision != 1 || !s.RegistrationEnabled {
+	if s, err := site.Load(db); err != nil || s.InitializedAt != nil || s.Revision != 1 || !s.RegistrationEnabled || s.ServerURL != "" {
 		t.Fatal("invalid settings partially persisted", err)
 	}
 	payload["mail"] = gin.H{"source": "disabled"}
-	call("POST", setup, token, payload, 200)
+	for _, invalid := range []any{
+		nil, gin.H{}, gin.H{"url": nil, "api_prefix": "/api"}, gin.H{"url": gateway},
+		gin.H{"url": gateway + "?debug", "api_prefix": "/api"}, gin.H{"url": gateway, "api_prefix": "/a/../b"},
+	} {
+		payload["server"] = invalid
+		call("POST", setup, token, payload, 422)
+	}
+	if s, err := site.Load(db); err != nil || s.InitializedAt != nil || s.MailSource != "environment" || s.Revision != 1 {
+		t.Fatal("invalid server settings completed setup or changed mail", err)
+	}
+	payload["server"] = gin.H{"url": gateway + "/", "api_prefix": "/team/api/"}
+	checkServer(call("POST", setup, token, payload, 200), gateway, "/team/api")
 	call("POST", setup, token, payload, 409)
+	payload["server"] = gin.H{"url": "", "api_prefix": "/api"}
 	call("PUT", settings, token, payload, 409)
+	checkServer(call("GET", settings, token, nil, 200), gateway, "/team/api")
 	state = call("GET", bootstrap, "", nil, 200)
 	if len(state) != 3 || state["initialized"] != true || state["registration_enabled"] != false {
 		t.Fatal("wrong public settings after setup")
 	}
 	payload["revision"] = 2
 	payload["registration_enabled"] = true
-	call("PUT", settings, token, payload, 200)
+	delete(payload, "server")
+	delete(payload, "mail")
+	checkServer(call("PUT", settings, token, payload, 200), gateway, "/team/api")
 	if s, err := site.Load(db); err != nil || s.InitializedAt == nil || !s.RegistrationEnabled || !s.EmailVerificationRequired || s.MailSource != "disabled" {
 		t.Fatal("optional mail or policy not persisted", err)
 	}
+	payload["revision"] = 3
+	payload["server"] = gin.H{"url": gateway, "api_prefix": "/"}
+	checkServer(call("PUT", settings, token, payload, 200), gateway, "/")
+	payload["revision"] = 4
+	payload["server"] = gin.H{"url": "", "api_prefix": "/api"}
+	call("PUT", settings, token, payload, 200)
+	checkServer(call("GET", settings, token, nil, 200), "", "/api")
 	another := login("replacement", 200)["token"].(string)
 	var original site.AdminAccount
 	if err := db.First(&original).Error; err != nil {

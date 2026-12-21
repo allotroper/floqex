@@ -23,6 +23,10 @@ func TestModelAccessLogs(t *testing.T) {
 	router := gin.New()
 	router.Use(middlewares.Logger())
 	for _, route := range []string{
+		"/v1/workspace/1/api-keys",
+		"/v1/workspace/1/api-keys/3",
+		"/v1/external/agents/2/runs",
+		"/v1/external/agents/2/runs/3",
 		"/v1/workspace/1/skills/import",
 		"/v1/workspace/1/skills/3/script-grants",
 		"/v1/workspace/1/apps/2/skill-grants",

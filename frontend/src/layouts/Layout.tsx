@@ -27,6 +27,7 @@ export default function Layout() {
   const [collapsed, setCollapsed] = useState(false)
   const dialogRef = useRef<HTMLDialogElement>(null)
   const mainRef = useRef<HTMLElement>(null)
+  const activeLink = useRef<HTMLAnchorElement>(null)
   const workspace = workspaces.find(w => w.id === currentId)
   const active = getCurrentPage(pathname)
   const isCanvas = /\/(?:workflow|harness)\/?$/.test(pathname)
@@ -57,6 +58,10 @@ export default function Layout() {
     dialog.showModal()
     return () => dialog.close()
   }, [overlay])
+
+  useLayoutEffect(() => {
+    activeLink.current?.scrollIntoView({ block: 'nearest' })
+  }, [active, collapsed, overlay])
 
   useEffect(() => {
     function dismiss(event: Event) {
@@ -124,7 +129,7 @@ export default function Layout() {
         {pages.map(({ to, title, icon: Icon, group }) => (
           <div key={to} className={to === '/settings' ? 'shell-settings' : undefined}>
             {group && <div className="shell-group">{group}</div>}
-            <Link to={to} aria-current={active === to ? 'page' : undefined} onClick={close}>
+            <Link to={to} ref={active === to ? activeLink : undefined} aria-current={active === to ? 'page' : undefined} onClick={close}>
               <Icon size={19} />{title}
             </Link>
           </div>

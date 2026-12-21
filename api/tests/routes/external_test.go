@@ -1,0 +1,241 @@
+package routes_test
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/allotroper/floqex/api/app/models/core_app_release"
+	"github.com/allotroper/floqex/api/database/migrations"
+	"github.com/allotroper/floqex/api/library/app"
+	"github.com/allotroper/floqex/api/library/database"
+	"github.com/allotroper/floqex/api/library/jwt"
+	"github.com/allotroper/floqex/api/library/migrate"
+	"github.com/allotroper/floqex/api/library/snowflake"
+	"github.com/allotroper/floqex/api/routes"
+	"github.com/gin-gonic/gin"
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+const (
+	apiWorkspace = "1900000000000000001"
+	keyPath      = "/v1/workspace/" + apiWorkspace + "/api-keys"
+	agentsPath   = "/v1/external/agents"
+	workflowPath = agentsPath + "/30/runs"
+	echoRelease  = `{"workflow":{"graph":{"nodes":[
+ {"id":"aabbccdd","slug":"start"},
+ {"id":"bbbbbbbb","slug":"output_message","inputs":{"data":[{"name":"output","value":"已发布 {{aabbccdd.text}}"}]}}
+ ],"edges":[{"from_node_id":"aabbccdd","to_node_id":"bbbbbbbb"}]}}}`
+)
+
+func externalRouter(t *testing.T) (*gin.Engine, *gorm.DB, string, string) {
+	t.Helper()
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql.SetMaxOpenConns(1)
+	old, zone, node := database.DB, app.Timezone, snowflake.Node
+	database.DB, app.Timezone = db, time.UTC
+	snowflake.InitSnowflakeNode()
+	t.Cleanup(func() { database.DB, app.Timezone, snowflake.Node = old, zone, node; sql.Close() })
+	t.Setenv("app.key", rand.Text())
+	t.Setenv("jwt.expire_time", "10")
+	migrations.Initialize()
+	m := migrate.Migrator{Folder: "../../database/migrations", DB: db, Migrator: db.Migrator()}
+	if err = m.Up(); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		"UPDATE system_settings SET initialized_at=CURRENT_TIMESTAMP WHERE id=1",
+		"INSERT INTO users(id,name) VALUES(20,'Owner'),(21,'Member')",
+		"INSERT INTO workspaces(id,name,type) VALUES(" + apiWorkspace + ",'开发工作空间','custom'),(1900000000000000002,'其他空间','custom')",
+		"INSERT INTO workspace_has_users(id,workspace_id,user_id,role) VALUES(1," + apiWorkspace + ",20,'owner'),(2," + apiWorkspace + ",21,'member')",
+		"INSERT INTO core_apps(id,workspace_id,name,mode) VALUES(30," + apiWorkspace + ",'知识库助手','workflow'),(31," + apiWorkspace + ",'文本摘要','workflow'),(32," + apiWorkspace + ",'未发布','workflow')",
+	} {
+		if err = db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, id := range []string{"30", "31"} {
+		raw := json.RawMessage(echoRelease)
+		if err = db.Create(&core_app_release.CoreAppRelease{AppId: id, WorkspaceId: apiWorkspace, Mode: "workflow", Enabled: true, OverrideConfigs: &raw}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	router := gin.New()
+	routes.RegisterAPIRoutes(router)
+	return router, db, jwt.NewJWT().IssueToken("20", "Owner", 0), jwt.NewJWT().IssueToken("21", "Member", 0)
+}
+
+func TestExternalAgentAPI(t *testing.T) {
+	router, db, owner, member := externalRouter(t)
+	var secret string
+	call := func(method, path, token string, body any, want int) gin.H {
+		t.Helper()
+		input, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest(method, path, bytes.NewReader(input))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s: got HTTP %d, want %d", method, path, rec.Code, want)
+		}
+		if secret != "" && (strings.Contains(rec.Body.String(), secret) || strings.Contains(rec.Body.String(), "digest")) {
+			t.Fatal("credential leaked")
+		}
+		var envelope struct {
+			Status int
+			Data   json.RawMessage
+		}
+		if err = json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || (envelope.Status == 0) != (want < 300) {
+			t.Fatalf("unexpected envelope: %v", err)
+		}
+		if want >= 300 {
+			return nil
+		}
+		if rec.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("cacheable response")
+		}
+		var out gin.H
+		if len(envelope.Data) > 0 && envelope.Data[0] == '{' {
+			if err = json.Unmarshal(envelope.Data, &out); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return out
+	}
+	input := gin.H{"name": "业务系统", "scopes": []string{"agents:read"}, "app_ids": []string{"30"}, "enabled": true}
+	call("GET", keyPath, "", nil, 401)
+	call("GET", "/v1/workspace/1900000000000000002/api-keys", owner, nil, 403)
+	call("POST", keyPath, member, input, 403)
+	call("GET", agentsPath, owner, nil, 401)
+	call("POST", keyPath, owner, gin.H{"name": "草稿", "scopes": []string{"agents:run"}, "app_ids": []string{"32"}}, 422)
+	created := call("POST", keyPath, owner, input, 201)
+	secret = created["secret"].(string)
+	row := created["key"].(map[string]any)
+	if secret == "" || strings.Contains(row["masked_key"].(string), secret) {
+		t.Fatal("invalid key mask")
+	}
+	id := row["id"].(string)
+	call("GET", keyPath, secret, nil, 401)
+	catalog := call("GET", keyPath, member, nil, 200)
+	if catalog["can_manage"] != false || len(catalog["keys"].([]any)) != 0 || len(catalog["apps"].([]any)) != 2 || catalog["external_api_base_url"] != "" {
+		t.Fatal("member key visibility")
+	}
+	const server = "https://gateway.example.com:8443"
+	if err := db.Exec("UPDATE system_settings SET server_url=?, api_prefix='/team/api' WHERE id=1", server).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []string{member, owner} {
+		data := call("GET", keyPath, user, nil, 200)
+		if len(data) != 4 || data["external_api_base_url"] != server+"/team/api/v1/external" {
+			t.Fatal("expected only the public API base URL alongside the key catalog")
+		}
+	}
+	agents := call("GET", agentsPath, secret, nil, 200)["agents"].([]any)
+	if len(agents) != 1 || len(agents[0].(map[string]any)) != 3 || agents[0].(map[string]any)["id"] != "30" {
+		t.Fatal("wrong agent projection")
+	}
+	q := gin.H{"query": "问题 {{bbbbbbbb.output}}"}
+	call("POST", workflowPath, secret, q, 403)
+	input["scopes"] = []string{"agents:run"}
+	input["revision"] = 1
+	item := keyPath + "/" + id
+	call("PUT", item, member, input, 403)
+	call("PUT", item, owner, input, 200)
+	call("PUT", item, owner, input, 409)
+	call("GET", agentsPath, secret, nil, 403)
+	call("POST", agentsPath+"/31/runs", secret, q, 403)
+	call("GET", workflowPath+"/1", secret, nil, 403)
+	call("POST", workflowPath, secret, gin.H{"query": "x", "workspace_id": "10"}, 400)
+	call("POST", workflowPath, secret, gin.H{"query": "x", "conversation_id": "-1"}, 422)
+	call("POST", workflowPath, secret, gin.H{"query": ""}, 422)
+	call("POST", workflowPath, secret, gin.H{"query": strings.Repeat("x", 33<<10)}, 422)
+	reply := call("POST", workflowPath, secret, q, 200)
+	if reply["status"] != "succeeded" || reply["answer"] != "已发布 问题 {{bbbbbbbb.output}}" || reply["run_id"] == "" || reply["conversation_id"] == "" || len(reply) != 4 {
+		t.Fatal("missing final answer or private data exposed")
+	}
+	q["conversation_id"] = reply["conversation_id"]
+	if next := call("POST", workflowPath, secret, q, 200); next["conversation_id"] != reply["conversation_id"] || next["run_id"] == reply["run_id"] {
+		t.Fatal("incorrect continuation")
+	}
+	catalog = call("GET", keyPath, owner, nil, 200)
+	if catalog["can_manage"] != true || catalog["keys"].([]any)[0].(map[string]any)["last_used_at"] == nil {
+		t.Fatal("last use not recorded")
+	}
+
+	// A caller cannot access global chat IDs through an old release or
+	// receive a successful response when the execution graph is invalid.
+	replace := func(raw string) {
+		t.Helper()
+		if err := db.Exec("UPDATE core_app_releases SET override_configs=? WHERE app_id=30", []byte(raw)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace(strings.Replace(echoRelease, `"nodes":[`, `"nodes":[{"slug":"conversation","id":"12345678"},`, 1))
+	call("POST", workflowPath, secret, q, 422)
+	replace(strings.Replace(echoRelease, `"nodes":[`, `"nodes":[{"slug":"code","id":"12345678","inputs":{"data":[{"name":"code","value":"{{aabbccdd.text}}"}]}},`, 1))
+	call("POST", workflowPath, secret, q, 422)
+	// Matching a populated library without an embedding configuration fails
+	// before any RPC. Only the exact key + conversation should hit this path.
+	replace(strings.Replace(echoRelease, `"nodes":[`, `"nodes":[
+		{"slug":"memory_read","id":"12345678","retrieval_method":{"search_method":"semantic_search"},
+		"inputs":{"data":[{"name":"source_id","value":"99"},{"name":"content","value":"{{aabbccdd.text}}"}]}},`, 1))
+	for i, scope := range []string{"memory", "user:20", "user:" + id} {
+		if err := db.Exec("INSERT INTO core_memory_libraries(id,workspace_id,app_id,scope,source_type,source_id,enable) VALUES(?,?,30,?,'conversation',99,true)",
+			i+1, apiWorkspace, scope).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	call("POST", workflowPath, secret, gin.H{"query": "hello", "conversation_id": "98"}, 200)
+	call("POST", workflowPath, secret, gin.H{"query": "hello", "conversation_id": "99"}, 502)
+	other := call("POST", keyPath, owner, gin.H{"name": "第二个服务", "scopes": []string{"agents:run"}, "app_ids": []string{"30"}}, 201)
+	call("POST", workflowPath, other["secret"].(string), gin.H{"query": "hello", "conversation_id": "99"}, 200)
+	call("DELETE", keyPath+"/"+other["key"].(map[string]any)["id"].(string)+"?revision=1", owner, nil, 200)
+	replace(strings.Replace(echoRelease, `"to_node_id":"bbbbbbbb"`, `"to_node_id":"aabbccdd"`, 1))
+	call("POST", workflowPath, secret, q, 502)
+	replace(strings.Replace(echoRelease, "已发布", "重新发布", 1))
+	if call("POST", workflowPath, secret, q, 200)["answer"] != "重新发布 问题 {{bbbbbbbb.output}}" {
+		t.Fatal("stale release")
+	}
+	for _, table := range []string{"plaza_chat_conversations", "plaza_chat_messages", "core_conversations"} {
+		var count int64
+		if err := db.Table(table).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("unexpected chat access %s: %v", table, err)
+		}
+	}
+	input["enabled"], input["revision"] = false, 2
+	call("PUT", item, owner, input, 200)
+	call("POST", workflowPath, secret, q, 401)
+	input["enabled"], input["revision"] = true, 3
+	call("PUT", item, owner, input, 200)
+	call("POST", workflowPath, secret, q, 200)
+	call("DELETE", item+"?revision=3", owner, nil, 409)
+	call("DELETE", item+"?revision=4", owner, nil, 200)
+	call("POST", workflowPath, secret, q, 401)
+	if len(call("GET", keyPath, owner, nil, 200)["keys"].([]any)) != 0 {
+		t.Fatal("revoked key still present")
+	}
+	if err := db.Exec("UPDATE system_settings SET initialized_at=NULL").Error; err != nil {
+		t.Fatal(err)
+	}
+	call("GET", agentsPath, "", nil, 403)
+	call("GET", keyPath, owner, nil, 403)
+}

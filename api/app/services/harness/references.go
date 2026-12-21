@@ -2,6 +2,7 @@ package harness
 
 import (
 	"slices"
+	"strings"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
@@ -14,7 +15,7 @@ import (
 // alias prevents references from adding edges back into the caller's team.
 type applicationRef struct{ AppID, VersionID string }
 
-func (a *agentState) pin(tx *gorm.DB, scope model.Scope) error {
+func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 	a.SkillNames = map[string]string{}
 	a.References = make(map[string]applicationRef)
 	floating := make(map[string]string)
@@ -23,6 +24,9 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope) error {
 		r := a.Config.Roles[index]
 		if r.AppID == "" {
 			return nil
+		}
+		if origin == model.OriginAPI {
+			return ErrAPIUnsupported
 		}
 		if slices.Contains(ancestors, r.AppID) || len(ancestors) > a.Config.Limits.MaxDepth || len(a.References) >= 16 {
 			return cfg.ErrInvalid
@@ -79,6 +83,9 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope) error {
 		if i >= 0 {
 			role = &a.Config.Roles[i]
 		}
+		if origin == model.OriginAPI && (role.AllowSkillDrafts || len(role.MCPBindings) != 0) {
+			return ErrAPIUnsupported
+		}
 		if len(role.SkillBindings) > 0 {
 			for j, b := range role.SkillBindings {
 				if version := versions[b.SkillID]; b.FollowLatest && version != "" {
@@ -94,6 +101,13 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope) error {
 				return err
 			}
 			for j, item := range items {
+				if origin == model.OriginAPI {
+					for path := range item.Files {
+						if strings.HasPrefix(path, "scripts/") {
+							return ErrAPIUnsupported
+						}
+					}
+				}
 				if role.SkillBindings[j].FollowLatest {
 					versions[item.Binding.SkillID] = item.Binding.VersionID
 				}

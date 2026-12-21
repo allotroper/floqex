@@ -1,7 +1,7 @@
 import { useState, type KeyboardEvent } from 'react'
 import { Bot, ClipboardCheck, CornerDownLeft, Search, UserPlus } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
-import { actions, pages } from './navigation'
+import { actions, matchesNavigation, pages } from './navigation'
 
 const join = { to: '/workspace', title: '通过邀请码加入', icon: UserPlus, state: { openJoin: true } }
 const harness = { to: '/apps', title: '创建 Harness 智能体', icon: Bot, state: { openCreate: 'harness' } }
@@ -15,10 +15,7 @@ export default function QuickSearch({ hasWorkspace, close }: { hasWorkspace: boo
     ...(hasWorkspace ? [...actions, harness, approvals] : []),
     ...pages,
     join,
-  ].filter(item => {
-    const keywords = item.to === '/skills' ? '技能 skills' : item.title
-    return keywords.toLowerCase().includes(query.trim().toLowerCase())
-  })
+  ].filter(item => matchesNavigation(item, query))
 
   function choose(index: number) {
     const item = options[index]

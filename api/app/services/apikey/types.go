@@ -1,0 +1,53 @@
+// Package apikey grants access to specific operations on published agents.
+package apikey
+
+import (
+	"errors"
+	"time"
+)
+
+const (
+	ScopeRead     = "agents:read"
+	ScopeRun      = "agents:run"
+	ScopeRunsRead = "runs:read"
+)
+
+var (
+	ErrInvalid      = errors.New("api key: invalid request")
+	ErrUnauthorized = errors.New("api key: invalid credential")
+	ErrDenied       = errors.New("api key: access denied")
+	ErrNotFound     = errors.New("api key: not found")
+	ErrConflict     = errors.New("api key: stale revision")
+)
+
+type Input struct {
+	Name     string   `json:"name"`
+	Scopes   []string `json:"scopes"`
+	AppIDs   []string `json:"app_ids"`
+	Enabled  *bool    `json:"enabled"`
+	Revision int64    `json:"revision"`
+}
+
+type View struct {
+	ID          string     `json:"id"`
+	Name        string     `json:"name"`
+	MaskedKey   string     `json:"masked_key"`
+	Scopes      []string   `json:"scopes"`
+	AppIDs      []string   `json:"app_ids"`
+	Enabled     bool       `json:"enabled"`
+	IssuerValid bool       `json:"issuer_valid"`
+	Revision    int64      `json:"revision"`
+	CreatedAt   time.Time  `json:"created_at"`
+	LastUsedAt  *time.Time `json:"last_used_at"`
+}
+
+type App struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	Mode string `json:"mode"`
+}
+
+type Principal struct {
+	KeyID, WorkspaceID, UserID, AppMode string
+	AppIDs                              []string
+}

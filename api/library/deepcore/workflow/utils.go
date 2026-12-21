@@ -183,6 +183,9 @@ type eventStream struct {
 // Deliver a cancellation notice if the consumer is still connected, but never
 // wait on a full or abandoned channel after the request has ended.
 func (s eventStream) emit(payload any) {
+	if s.ch == nil {
+		return
+	}
 	select {
 	case s.ch <- payload:
 	case <-s.ctx.Done():

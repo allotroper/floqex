@@ -14,6 +14,8 @@ type Settings struct {
 	Revision                  int64 `gorm:"not null"`
 	RegistrationEnabled       bool
 	EmailVerificationRequired bool
+	ServerURL                 string `gorm:"column:server_url;size:512;not null;default:''"`
+	APIPrefix                 string `gorm:"column:api_prefix;size:2048;not null;default:'/api'"`
 	MailSource                string `gorm:"not null"`
 	SMTPHost                  string
 	SMTPPort                  int

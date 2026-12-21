@@ -33,6 +33,35 @@
   border-radius: var(--radius-sm);
 }
 .management-page .workspace-invite-code { overflow-wrap: anywhere; }
+.management-page .workspace-badge {
+  --badge-color: var(--color-text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  color: color-mix(in srgb, var(--badge-color) 84%, var(--color-text));
+  background: color-mix(in srgb, var(--badge-color) 11%, transparent);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.workspace-badge::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--badge-color);
+}
+.workspace-badge[data-role='owner'] { --badge-color: var(--color-accent-light); }
+.workspace-badge[data-role='manager'] { --badge-color: #2267bf; }
+[data-theme='dark'] .workspace-badge[data-role='manager'] { --badge-color: #83bcff; }
+.workspace-badge[data-status='accepted'] { --badge-color: var(--color-success); }
+.workspace-badge[data-status='rejected'] { --badge-color: var(--color-error); }
+.workspace-badge[data-status='pending'] { --badge-color: #a86008; }
+[data-theme='dark'] .workspace-badge[data-status='pending'] { --badge-color: #f7be65; }
 .management-page .workspace-section-head { align-items: center; }
 .management-page .workspace-danger-zone {
   display: flex;
@@ -51,10 +80,12 @@
     gap: 5px;
     padding: 14px 0;
   }
-  .management-page .workspace-members-role { justify-self: end; font-size: 13px; }
+  .management-page .workspace-members-role { justify-self: end; }
+  .management-page .workspace-members-joined { font-size: 12px; }
   .management-page .workspace-members-joined:not(:empty)::before { content: '加入于 '; }
   .management-page .workspace-invite-records-row { grid-template-columns: 1fr auto; gap: 8px; }
   .management-page .workspace-invite-records-row .mono { grid-column: 1 / -1; }
+  .management-page .workspace-invite-records-row .muted { font-size: 12px; text-align: right; }
   .management-page .workspace-members-row--head,
   .management-page .workspace-invite-records-row--head { display: none; }
   .management-page .workspace-invite-records-row .mono::before {

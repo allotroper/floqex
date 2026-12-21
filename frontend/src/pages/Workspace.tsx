@@ -9,6 +9,12 @@ import { workspaceApi, type Pager, type WorkspaceInviteCode, type WorkspaceInvit
 import './resources.css'
 import './management.css'
 
+const inviteStatusLabels = new Map([
+  ['pending', '待接受'],
+  ['accepted', '已接受'],
+  ['rejected', '已拒绝'],
+])
+
 function formatJoinedAtLabel(iso?: string) {
   if (!iso) return ''
   const d = new Date(iso)
@@ -293,9 +299,9 @@ export default function WorkspacePage() {
                   </div>
                   <div className="workspace-members-email">{m.email ?? ''}</div>
                 </div>
-                <div className="workspace-members-role">
+                <span className="workspace-badge workspace-members-role" data-role={m.role}>
                   {m.role === 'owner' ? '创建者' : m.role === 'manager' ? '管理员' : '成员'}
-                </div>
+                </span>
                 <div className="workspace-members-joined">{formatJoinedAtLabel(m.joined_at)}</div>
                 <div className="workspace-members-actions">
                   <button
@@ -365,7 +371,9 @@ export default function WorkspacePage() {
                   <div key={r.id} className="workspace-invite-records-row">
                     <div className="mono" data-label="邀请人">{r.inviter_email || r.inviter_id}</div>
                     <div className="mono" data-label="被邀请人">{r.invitee_email || r.invitee_id}</div>
-                    <div>{r.status}</div>
+                    <span className="workspace-badge" data-status={r.status}>
+                      {inviteStatusLabels.get(r.status) ?? '未知状态'}
+                    </span>
                     <div className="muted">{formatJoinedAtLabel(r.created_at)}</div>
                   </div>
                 ))}

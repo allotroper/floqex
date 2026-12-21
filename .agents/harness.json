@@ -16,6 +16,7 @@
       "tests/pages/api-management/ApiReference.spec.tsx",
       "tests/pages/api-management/keyGrants.spec.ts",
       "tests/pages/api-management/KeyPermissions.spec.tsx",
+      "tests/pages/api-management/KeyList.spec.tsx",
       "tests/api/catalog.spec.ts",
       "tests/pages/harness/runStream.spec.ts",
       "tests/pages/harness/skillChoices.spec.ts",

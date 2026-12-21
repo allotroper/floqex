@@ -39,7 +39,7 @@ function WorkspaceAPI({ workspace, docs }: { workspace: string; docs: boolean })
   const [busy, setBusy] = useState(false)
   const [reading, setReading] = useState<string>()
   const request = useRef<AbortController>()
-  const [query, setQuery] = useState('')
+  const [list, setList] = useState({ query: '', page: 1 })
   const mounted = useRef(false)
   const locked = useRef(false)
   const keys = catalog?.keys ?? []
@@ -140,7 +140,7 @@ function WorkspaceAPI({ workspace, docs }: { workspace: string; docs: boolean })
         const { key, secret } = await client.create(input)
         if (!mounted.current) return
         setCatalog({ ...catalog, keys: [key, ...keys] })
-        setQuery('')
+        setList({ query: '', page: 1 })
         setDialog({ kind: 'secret', key, secret, created: true })
         return
       }
@@ -187,7 +187,7 @@ function WorkspaceAPI({ workspace, docs }: { workspace: string; docs: boolean })
       <span className="resource-icon"><LockKeyhole size={28} /></span><h2>联系工作空间管理员获取授权</h2>
       <p>仅工作空间所有者和管理员可以查看和管理 API Key。</p>
       <Link to="/api-management/docs"><BookOpen size={16} />查看文档与调试</Link>
-    </div> : <KeyList catalog={catalog} createButton={create} query={query} onChange={value => { cancelRead(); setQuery(value) }}
+    </div> : <KeyList catalog={catalog} createButton={create} {...list} onChange={value => { cancelRead(); setList(value) }}
       open={open} readKey={readKey} reading={reading} />)}
     {dialog?.kind === 'form' && catalog && <KeyForm row={dialog.key} apps={catalog.apps} busy={busy} error={error}
       onClose={close} onSave={save} />}

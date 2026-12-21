@@ -1,8 +1,10 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Bot, Layers, Search, Workflow } from 'lucide-react'
 import { apiScopes, type ReleasedAgent } from '@/api/apiManagement'
 import Checkbox from '@/components/Checkbox'
+import Pagination from '@/components/Pagination'
 import { toggleRows, type GrantDraft } from './keyGrants'
+import { agentsPerPage, paginate } from './pagination'
 
 const allScopes = apiScopes.map(scope => scope.value)
 const titles = {
@@ -25,11 +27,21 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
 }) {
   const { allApps, scopes, rows } = draft
   const [query, setQuery] = useState('')
+  const [requestedPage, setRequestedPage] = useState(1)
+  const grid = useRef<HTMLDivElement>(null)
   const filter = query.trim().toLowerCase()
   const matches = allApps ? [workspace] : apps.filter(app => app.name.toLowerCase().includes(filter) || app.id.includes(filter))
+  const { items, page, pages } = paginate(matches, requestedPage, agentsPerPage)
+  // Only the displayed rows are paged. Bulk actions span the entire filtered result.
   const ids = matches.map(app => app.id)
   const grants = allApps ? { [workspace.id]: scopes } : rows
   const full = ids.length > 0 && ids.every(id => grants[id]?.length === allScopes.length)
+
+  function changePage(next: number) {
+    if (busy) return
+    setRequestedPage(next)
+    grid.current?.scrollTo(0, 0)
+  }
 
   function toggle(targets: string[], permissions: string[]) {
     const next = toggleRows(grants, targets, permissions)
@@ -41,7 +53,10 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
       <span>访问范围</span>
       <div className="api-key-range" role="radiogroup" aria-label="智能体访问范围">
         {[true, false].map(all => <label key={String(all)}>
-          <input type="radio" name="range" checked={allApps === all} disabled={busy} onChange={() => onChange({ ...draft, allApps: all })} />
+          <input type="radio" name="range" checked={allApps === all} disabled={busy} onChange={() => {
+            changePage(1)
+            onChange({ ...draft, allApps: all })
+          }} />
           {all ? '全部智能体' : '指定智能体'}
         </label>)}
       </div>
@@ -49,14 +64,14 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
         <label><Search size={15} aria-hidden="true" />
           <input aria-label="搜索智能体" type="search" placeholder="搜索名称或 ID"
             onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }}
-            value={query} onChange={e => setQuery(e.target.value)} disabled={busy} />
+            value={query} onChange={e => { setQuery(e.target.value); changePage(1) }} disabled={busy} />
         </label>
         <button type="button" disabled={busy || !ids.length} onClick={() => toggle(ids, allScopes)}>
           {filter ? (full ? '取消全选结果' : '全选结果') : (full ? '取消全选' : '全选权限')}
         </button>
       </div>}
     </div>
-    <div className="api-grant-grid">
+    <div className="api-grant-grid" ref={grid}>
       <table aria-label="智能体接口权限">
         <thead><tr>
           <th scope="col">授权智能体{!allApps && <small>已选 {Object.keys(rows).length} / {apps.length}</small>}</th>
@@ -73,7 +88,7 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
           <th scope="col">操作</th>
         </tr></thead>
         <tbody>
-          {matches.map(app => {
+          {items.map(app => {
             const selected = grants[app.id] ?? []
             const Icon = !('mode' in app) ? Layers : app.mode === 'harness' ? Bot : Workflow
             const clear = selected.length === allScopes.length
@@ -101,5 +116,11 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
         </tbody>
       </table>
     </div>
+    {!allApps && <nav className="api-grant-pages" aria-label="智能体分页">
+      {pages > 1 && <small>顶部全选和表头勾选适用于所有页</small>}
+      <fieldset disabled={busy}>
+        <Pagination variant="inline" currentPage={page} totalPages={pages} totalCount={matches.length} onPageChange={changePage} />
+      </fieldset>
+    </nav>}
   </div>
 }

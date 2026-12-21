@@ -20,6 +20,7 @@
 .api-management > .error-msg button { margin-left: 10px; }
 .api-key-tools {
   margin-bottom: 14px;
+  scroll-margin-top: 16px;
   justify-content: space-between;
   font-size: 14px;
 }
@@ -99,6 +100,27 @@
 .api-key-table summary { cursor: pointer; }
 .api-key-table details > div { color: var(--color-text-secondary); font-size: 13px; margin-top: 6px; }
 .api-key-table tr:has(details[open]) td { vertical-align: top; }
+.api-key-agent-pages {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.api-key-agent-pages button {
+  display: grid;
+  place-items: center;
+  padding: 4px;
+  background: none;
+  color: var(--color-text-secondary);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  cursor: pointer;
+}
+.api-key-agent-pages button:hover:enabled { background: var(--color-surface-hover); }
+.api-key-agent-pages button:disabled { opacity: .5; cursor: not-allowed; }
 .api-key-actions { justify-content: flex-end; gap: 1px; flex-wrap: wrap; }
 .api-key-actions button { font-size: 13px; font-weight: 500; white-space: nowrap; padding: 7px 6px; }
 .api-key-actions button:first-child { color: var(--color-accent-light); }
@@ -235,6 +257,17 @@ dialog.api-key-dialog:has(.api-grants) { width: 842px; }
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
 }
+.api-grants:has(.api-grant-pages) .api-grant-grid { max-height: clamp(180px, 92dvh - 360px, 438px); }
+.api-grant-pages {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.api-grant-pages fieldset { border: 0; padding: 0; margin: 0 0 0 auto; min-width: 0; }
+.api-grant-pages .pagination { margin-top: 0; }
 .api-grant-grid table { table-layout: fixed; width: 100%; border-spacing: 0; font-size: 13px; }
 .api-grant-grid th, .api-grant-grid td { padding: 10px 6px; text-align: center; font-weight: 500; }
 .api-grant-grid th:first-child { width: 32%; text-align: left; padding-left: 16px; }
@@ -344,6 +377,15 @@ dialog.api-key-dialog:has(.api-grants) { width: 842px; }
   .api-grant-grid code { display: none; }
   .api-grant-grid th:last-child { width: 78px; }
 }
+@media (min-width: 551px) and (max-height: 820px) {
+  .api-grant-grid th, .api-grant-grid td { padding-block: 7px; }
+}
+@media (max-height: 760px) {
+  .api-key-dialog:has(.api-grants) header, .api-key-dialog:has(.api-grants) footer { padding-block: 10px; }
+  .api-key-dialog:has(.api-grants) .api-key-body { padding-block: 12px; gap: 12px; }
+  .api-grant-toolbar { margin-bottom: 10px; }
+  .api-grants:has(.api-grant-pages) .api-grant-grid { max-height: clamp(156px, 92dvh - 300px, 438px); }
+}
 @media (max-width: 600px) {
   .api-management .resource-header h1 { font-size: 22px; }
   .api-management .resource-header .btn { padding: 8px 10px; font-size: 13px; }
@@ -374,4 +416,12 @@ dialog.api-key-dialog:has(.api-grants) { width: 842px; }
   .api-grant-agent { font-size: 13px; }
   .api-grant-agent small, .api-grant-grid th small { font-size: 11px; }
   .api-grant-agent small:not([title]) { white-space: normal; }
+  .api-management .pagination { gap: 6px; font-size: 12px; }
+  .api-management .pagination button { padding: 7px 9px; white-space: nowrap; }
+  .api-grant-pages fieldset { width: 100%; }
+  .api-grant-pages .pagination { justify-content: space-between; }
+  .api-grant-pages .pagination-info { text-align: center; text-wrap: balance; }
+}
+@media (max-width: 680px) and (max-height: 760px) {
+  .api-grants:has(.api-grant-pages) .api-grant-grid { max-height: max(150px, 100dvh - 418px); }
 }

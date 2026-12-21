@@ -1,6 +1,8 @@
-import { useMemo, type ReactNode } from 'react'
-import { Copy, Eye, KeyRound, LoaderCircle, Search } from 'lucide-react'
+import { useMemo, useRef, useState, type ReactNode } from 'react'
+import { ChevronLeft, ChevronRight, Copy, Eye, KeyRound, LoaderCircle, Search } from 'lucide-react'
 import { apiScopes, displayKey, keyAppIDs, type ApiKey, type KeyCatalog } from '@/api/apiManagement'
+import Pagination from '@/components/Pagination'
+import { agentsPerPage, paginate } from './pagination'
 
 export type KeyAction =
   | { kind: 'form'; key?: ApiKey }
@@ -12,14 +14,21 @@ function keyTime(value: string) {
 }
 
 function AuthorizedAgents({ row, ids, names }: { row: ApiKey; ids: string[]; names: Map<string, string> }) {
+  const [requestedPage, setPage] = useState(1)
   if (row.all_apps) return <>全部智能体<small>含后续发布的智能体</small></>
   if (ids.length === 1 && !row.app_scopes) return <>{names.get(ids[0]) || '已不可用'}</>
 
+  const { items, page, pages } = paginate(ids, requestedPage, agentsPerPage)
   return <details>
     <summary>{ids.length} 个智能体</summary>
-    {ids.map(id => <div key={id}>{names.get(id) || '已不可用'}
+    {items.map(id => <div key={id}>{names.get(id) || '已不可用'}
       {row.app_scopes && <small>{row.app_scopes[id].join(' · ')}</small>}
     </div>)}
+    <nav className="api-key-agent-pages" aria-label={row.name + ' 的授权智能体分页'}>
+      <button type="button" aria-label="上一页" disabled={page === 1} onClick={() => setPage(page - 1)}><ChevronLeft size={15} /></button>
+      <span aria-live="polite">{page} / {pages}</span>
+      <button type="button" aria-label="下一页" disabled={page === pages} onClick={() => setPage(page + 1)}><ChevronRight size={15} /></button>
+    </nav>
   </details>
 }
 
@@ -31,23 +40,31 @@ function matchingKeys(catalog: KeyCatalog, query: string) {
     (row.all_apps ? matchingApps.size > 0 || '全部智能体'.includes(needle) : keyAppIDs(row).some(id => matchingApps.has(id))))
 }
 
-export default function KeyList({ catalog, createButton, query, onChange, open, readKey, reading }: {
+export default function KeyList({ catalog, createButton, query, page: requestedPage, onChange, open, readKey, reading }: {
   catalog: KeyCatalog
   createButton: ReactNode
   query: string
-  onChange: (value: string) => void
+  page: number
+  onChange: (value: { query: string; page: number }) => void
   open: (dialog: KeyAction) => void
   readKey: (key: ApiKey, action: 'view' | 'copy') => void
   reading?: string
 }) {
+  const tools = useRef<HTMLDivElement>(null)
   const names = useMemo(() => new Map(catalog.apps.map(app => [app.id, app.name])), [catalog.apps])
   const rows = useMemo(() => matchingKeys(catalog, query), [catalog, query])
+  const { items, page, pages } = paginate(rows, requestedPage, 10)
+
+  function changePage(next: number) {
+    onChange({ query, page: next })
+    tools.current?.scrollIntoView({ block: 'nearest' })
+  }
 
   return <>
-    {catalog.keys.length > 0 && <div className="api-key-tools">
+    {catalog.keys.length > 0 && <div className="api-key-tools" ref={tools}>
       <strong>{rows.length} 个 API Key</strong>
       <label><Search size={15} /><input aria-label="搜索 Key 或智能体" type="search"
-        placeholder="搜索 Key 或智能体" value={query} onChange={e => onChange(e.target.value)} /></label>
+        placeholder="搜索 Key 或智能体" value={query} onChange={e => onChange({ query: e.target.value, page: 1 })} /></label>
     </div>}
     {!catalog.keys.length ? <div className="resource-empty">
       <span className="resource-icon"><KeyRound size={28} /></span><h2>还没有 API Key</h2>
@@ -56,7 +73,7 @@ export default function KeyList({ catalog, createButton, query, onChange, open, 
     </div> : !rows.length ? <p role="status">没有匹配的 API Key</p> : <div className="api-key-table">
       <table aria-label="API Keys">
         <thead><tr><th>名称</th><th>API Key</th><th>接口权限</th><th>授权智能体</th><th>最近使用</th><th>操作</th></tr></thead>
-        <tbody>{rows.map(row => {
+        <tbody>{items.map(row => {
           const ids = keyAppIDs(row)
           const missing = ids.some(id => !names.has(id))
           return <tr key={row.id}>
@@ -107,5 +124,8 @@ export default function KeyList({ catalog, createButton, query, onChange, open, 
         })}</tbody>
       </table>
     </div>}
+    <nav aria-label="API Key 分页">
+      <Pagination variant="inline" currentPage={page} totalPages={pages} onPageChange={changePage} />
+    </nav>
   </>
 }

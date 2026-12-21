@@ -21,24 +21,28 @@ var (
 )
 
 type Input struct {
-	Name     string   `json:"name"`
-	Scopes   []string `json:"scopes"`
-	AppIDs   []string `json:"app_ids"`
-	Enabled  *bool    `json:"enabled"`
-	Revision int64    `json:"revision"`
+	Name      string              `json:"name"`
+	Scopes    []string            `json:"scopes"`
+	AllApps   bool                `json:"all_apps"`
+	AppIDs    []string            `json:"app_ids"`
+	AppScopes map[string][]string `json:"app_scopes,omitempty"`
+	Enabled   *bool               `json:"enabled"`
+	Revision  int64               `json:"revision"`
 }
 
 type View struct {
-	ID          string     `json:"id"`
-	Name        string     `json:"name"`
-	MaskedKey   string     `json:"masked_key"`
-	Scopes      []string   `json:"scopes"`
-	AppIDs      []string   `json:"app_ids"`
-	Enabled     bool       `json:"enabled"`
-	IssuerValid bool       `json:"issuer_valid"`
-	Revision    int64      `json:"revision"`
-	CreatedAt   time.Time  `json:"created_at"`
-	LastUsedAt  *time.Time `json:"last_used_at"`
+	ID          string              `json:"id"`
+	Name        string              `json:"name"`
+	MaskedKey   string              `json:"masked_key"`
+	Scopes      []string            `json:"scopes"`
+	AllApps     bool                `json:"all_apps"`
+	AppIDs      []string            `json:"app_ids"`
+	AppScopes   map[string][]string `json:"app_scopes,omitempty"`
+	Enabled     bool                `json:"enabled"`
+	IssuerValid bool                `json:"issuer_valid"`
+	Revision    int64               `json:"revision"`
+	CreatedAt   time.Time           `json:"created_at"`
+	LastUsedAt  *time.Time          `json:"last_used_at"`
 }
 
 type App struct {
@@ -49,5 +53,8 @@ type App struct {
 
 type Principal struct {
 	KeyID, WorkspaceID, UserID, AppMode string
-	AppIDs                              []string
+	// AllApps applies only to catalog access. Run and result authorization
+	// bind the principal to the single published app that was verified.
+	AllApps bool
+	AppIDs  []string
 }

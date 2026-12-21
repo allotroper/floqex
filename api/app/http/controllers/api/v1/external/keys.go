@@ -54,7 +54,7 @@ func keyError(c *gin.Context, err error) {
 	case errors.Is(err, apikey.ErrDenied):
 		response.Abort403(c, "无权访问该接口或资源")
 	case errors.Is(err, apikey.ErrInvalid):
-		reject(c, http.StatusUnprocessableEntity, "请检查密钥名称、接口权限、已发布智能体和版本")
+		reject(c, http.StatusUnprocessableEntity, "请检查密钥名称、接口权限、智能体授权范围和版本")
 	case errors.Is(err, apikey.ErrConflict):
 		reject(c, http.StatusConflict, "密钥已被修改，请刷新后重试")
 	case errors.Is(err, apikey.ErrNotFound):

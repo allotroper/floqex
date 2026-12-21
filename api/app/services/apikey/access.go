@@ -34,6 +34,48 @@ func validID(id string) bool {
 	return err == nil && n > 0 && strconv.FormatInt(n, 10) == id
 }
 
+func validScopes(scopes []string) bool {
+	for i, scope := range scopes {
+		switch scope {
+		case ScopeRead, ScopeRun, ScopeRunsRead:
+		default:
+			return false
+		}
+		if slices.Contains(scopes[:i], scope) {
+			return false
+		}
+	}
+	return len(scopes) > 0
+}
+
+// Validate both writes and stored grants. A non-nil app_scopes map never
+// inherits global permissions, even if a row is empty or malformed.
+func validGrants(scopes []string, allApps bool, ids []string, appScopes map[string][]string) bool {
+	if appScopes != nil {
+		if len(appScopes) == 0 || allApps || len(ids) != 0 || len(scopes) != 0 {
+			return false
+		}
+		for id, row := range appScopes {
+			if !validID(id) || !validScopes(row) {
+				return false
+			}
+		}
+		return true
+	}
+	if !validScopes(scopes) {
+		return false
+	}
+	if allApps {
+		return len(ids) == 0
+	}
+	for _, id := range ids {
+		if !validID(id) {
+			return false
+		}
+	}
+	return len(ids) > 0
+}
+
 // A non-nil empty allowlist must never fall back to all apps.
 func publishedQuery(db *gorm.DB, workspaceID string, ids []string) (*gorm.DB, error) {
 	if !validID(workspaceID) {
@@ -117,6 +159,20 @@ type record struct {
 	IssuerValid bool
 }
 
+func (r record) catalogIDs() []string {
+	if r.AppScopes == nil {
+		return r.AppIDs
+	}
+	var ids []string
+	for id, scopes := range r.AppScopes {
+		if slices.Contains(scopes, ScopeRead) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
 // Match the original membership and account version. A new invitation or
 // password reset cannot resurrect an old key. Keep invalid keys revocable.
 func keys(db *gorm.DB) *gorm.DB {
@@ -134,17 +190,28 @@ func authorize(db *gorm.DB, q *gorm.DB, scope, appID string) (Principal, int64, 
 	if err != nil {
 		return Principal{}, 0, err
 	}
-	if !slices.Contains(key.Scopes, scope) || len(key.AppIDs) == 0 {
+	if !validGrants(key.Scopes, key.AllApps, key.AppIDs, key.AppScopes) {
 		return Principal{}, 0, ErrDenied
 	}
-	var mode string
+	if key.AppScopes == nil && !slices.Contains(key.Scopes, scope) {
+		return Principal{}, 0, ErrDenied
+	}
+	p := Principal{KeyID: key.ID, WorkspaceID: key.WorkspaceID, UserID: key.IssuerID}
 	switch scope {
 	case ScopeRead:
 		if appID != "" {
 			return Principal{}, 0, ErrDenied
 		}
+		p.AllApps, p.AppIDs = key.AllApps, key.catalogIDs()
+		if !p.AllApps && len(p.AppIDs) == 0 {
+			return Principal{}, 0, ErrDenied
+		}
 	case ScopeRun, ScopeRunsRead:
-		if !validID(appID) || !slices.Contains(key.AppIDs, appID) {
+		allowed := key.AllApps || slices.Contains(key.AppIDs, appID)
+		if key.AppScopes != nil {
+			allowed = slices.Contains(key.AppScopes[appID], scope)
+		}
+		if !validID(appID) || !allowed {
 			return Principal{}, 0, ErrDenied
 		}
 		apps, err := PublishedApps(db, key.WorkspaceID, []string{appID})
@@ -154,11 +221,11 @@ func authorize(db *gorm.DB, q *gorm.DB, scope, appID string) (Principal, int64, 
 		if len(apps) != 1 {
 			return Principal{}, 0, ErrDenied
 		}
-		mode = apps[0].Mode
+		p.AppMode, p.AppIDs = apps[0].Mode, []string{appID}
 	default:
 		return Principal{}, 0, ErrDenied
 	}
-	return Principal{KeyID: key.ID, WorkspaceID: key.WorkspaceID, UserID: key.IssuerID, AppIDs: key.AppIDs, AppMode: mode}, key.Revision, nil
+	return p, key.Revision, nil
 }
 
 func Authenticate(db *gorm.DB, token, scope, appID string) (Principal, error) {

@@ -45,7 +45,14 @@ func authorized(scope string, next func(*gin.Context, apikey.Principal)) gin.Han
 }
 
 func listAgents(c *gin.Context, principal apikey.Principal) {
-	apps, err := external.PublishedAgents(db(c), principal.WorkspaceID, principal.AppIDs)
+	ids := principal.AppIDs
+	if principal.AllApps {
+		ids = nil // Only an explicit grant may request the entire published catalog.
+	} else if len(ids) == 0 {
+		keyError(c, apikey.ErrDenied)
+		return
+	}
+	apps, err := external.PublishedAgents(db(c), principal.WorkspaceID, ids)
 	if err != nil {
 		keyError(c, err)
 		return

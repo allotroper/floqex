@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -15,8 +16,15 @@ import (
 )
 
 func (r record) view() View {
+	if r.AppIDs == nil {
+		r.AppIDs = []string{}
+	}
+	if r.Scopes == nil {
+		r.Scopes = []string{}
+	}
 	return View{
-		ID: r.ID, Name: r.Name, MaskedKey: r.MaskedKey, Scopes: r.Scopes, AppIDs: r.AppIDs,
+		ID: r.ID, Name: r.Name, MaskedKey: r.MaskedKey,
+		Scopes: r.Scopes, AllApps: r.AllApps, AppIDs: r.AppIDs, AppScopes: r.AppScopes,
 		Enabled: r.Enabled, IssuerValid: r.IssuerValid, Revision: r.Revision, CreatedAt: r.CreatedAt, LastUsedAt: r.LastUsedAt,
 	}
 }
@@ -39,35 +47,32 @@ func List(db *gorm.DB, workspaceID, userID string) ([]View, error) {
 func (in *Input) validate(db *gorm.DB, workspaceID string, current *record) error {
 	in.Name = strings.TrimSpace(in.Name)
 	if in.Name == "" || utf8.RuneCountInString(in.Name) > 64 || strings.IndexFunc(in.Name, unicode.IsControl) >= 0 ||
-		len(in.Scopes) == 0 || len(in.AppIDs) == 0 {
+		!validGrants(in.Scopes, in.AllApps, in.AppIDs, in.AppScopes) {
 		return ErrInvalid
 	}
-	for i, scope := range in.Scopes {
-		switch scope {
-		case ScopeRead, ScopeRun, ScopeRunsRead:
-		default:
-			return ErrInvalid
-		}
-		if slices.Contains(in.Scopes[:i], scope) {
-			return ErrInvalid
-		}
+	if in.AllApps {
+		// Keep the explicit grant independent of today's published catalog.
+		in.AppIDs = []string{}
+		return nil
+	}
+	ids := in.AppIDs
+	if in.AppScopes != nil {
+		// Never materialize the union of row permissions in legacy columns.
+		in.Scopes, in.AppIDs = []string{}, []string{}
+		ids = slices.Sorted(maps.Keys(in.AppScopes))
 	}
 	// An unpublished app must not prevent an administrator from disabling
 	// an existing key. Re-enabling requires a fresh check of every app.
-	if current != nil && !*in.Enabled && slices.Equal(current.AppIDs, in.AppIDs) {
+	if current != nil && !current.AllApps && !*in.Enabled && slices.Equal(current.AppIDs, in.AppIDs) &&
+		maps.EqualFunc(current.AppScopes, in.AppScopes, slices.Equal[[]string]) {
 		return nil
 	}
-	for _, id := range in.AppIDs {
-		if !validID(id) {
-			return ErrInvalid
-		}
-	}
-	apps, err := PublishedApps(db, workspaceID, in.AppIDs)
+	apps, err := PublishedApps(db, workspaceID, ids)
 	if err != nil {
 		return err
 	}
 	// There is at most one live release per app, so this also rejects duplicates.
-	if len(apps) != len(in.AppIDs) {
+	if len(apps) != len(ids) {
 		return ErrInvalid
 	}
 	return nil
@@ -96,7 +101,8 @@ func Create(db *gorm.DB, workspaceID, userID string, in Input) (View, string, er
 		r.Key = model.Key{
 			ID: snowflake.GetStringID(), WorkspaceID: workspaceID, IssuerID: userID,
 			MembershipID: actor.ID, SessionVersion: actor.SessionVersion,
-			Name: in.Name, Scopes: in.Scopes, AppIDs: in.AppIDs, Revision: 1, Enabled: in.Enabled == nil || *in.Enabled,
+			Name: in.Name, Scopes: in.Scopes, AllApps: in.AllApps, AppIDs: in.AppIDs, AppScopes: in.AppScopes,
+			Revision: 1, Enabled: in.Enabled == nil || *in.Enabled,
 			Digest: digest(token), MaskedKey: token[:len(prefix)+4] + "••••" + token[len(token)-4:],
 		}
 		return tx.Create(&r.Key).Error
@@ -154,10 +160,11 @@ func Update(db *gorm.DB, workspaceID, userID, id string, in Input) (View, error)
 		if err = in.validate(tx, workspaceID, &r); err != nil {
 			return err
 		}
-		r.Name, r.Scopes, r.AppIDs, r.Enabled = in.Name, in.Scopes, in.AppIDs, *in.Enabled
+		r.Name, r.Scopes, r.Enabled = in.Name, in.Scopes, *in.Enabled
+		r.AllApps, r.AppIDs, r.AppScopes = in.AllApps, in.AppIDs, in.AppScopes
 		r.Revision++
 		result := tx.Model(&r.Key).Where("workspace_id=? AND revision=?", workspaceID, in.Revision).
-			Select("Name", "Scopes", "AppIDs", "Enabled", "Revision").Updates(&r.Key)
+			Select("Name", "Scopes", "AllApps", "AppIDs", "AppScopes", "Enabled", "Revision").Updates(&r.Key)
 		if err = checkWrite(result); err != nil {
 			return err
 		}

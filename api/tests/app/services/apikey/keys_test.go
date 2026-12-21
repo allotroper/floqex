@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -90,7 +91,7 @@ func issue(t *testing.T, db *gorm.DB) (apikey.View, string) {
 	view, token, err := apikey.Create(db, "10", "20", apikey.Input{
 		Name: " 服务端 ", Scopes: []string{apikey.ScopeRead, apikey.ScopeRun}, AppIDs: []string{"30"},
 	})
-	if err != nil || token == "" || view.ID == "" || !view.Enabled || !view.IssuerValid ||
+	if err != nil || token == "" || view.ID == "" || !view.Enabled || !view.IssuerValid || view.AllApps ||
 		view.Name != "服务端" || view.Revision != 1 || view.MaskedKey == "" || view.LastUsedAt != nil || view.CreatedAt.IsZero() {
 		t.Fatalf("unexpected key creation: %v", err)
 	}
@@ -175,6 +176,7 @@ func TestAPIKeyAuthorization(t *testing.T) {
 		{Name: "", Scopes: base.Scopes, AppIDs: base.AppIDs},
 		{Name: strings.Repeat("长", 65), Scopes: base.Scopes, AppIDs: base.AppIDs},
 		{Name: "A", Scopes: base.Scopes},
+		{Name: "A", Scopes: base.Scopes, AllApps: true, AppIDs: base.AppIDs},
 		{Name: "A", AppIDs: base.AppIDs},
 		{Name: "A", Scopes: []string{"*"}, AppIDs: base.AppIDs},
 		{Name: "A", Scopes: []string{apikey.ScopeRun, apikey.ScopeRun}, AppIDs: base.AppIDs},
@@ -240,6 +242,110 @@ func TestAPIKeyAuthorization(t *testing.T) {
 	enabled, base.Revision = true, 2
 	if _, err := apikey.Update(db, "10", "20", view.ID, base); !errors.Is(err, apikey.ErrInvalid) {
 		t.Fatalf("re-enable unpublished: %v", err)
+	}
+}
+
+func TestAPIKeyAllApps(t *testing.T) {
+	db := setup(t)
+	in := apikey.Input{Name: "all", Scopes: []string{apikey.ScopeRead, apikey.ScopeRun}, AllApps: true}
+	key, token, err := apikey.Create(db, "10", "20", in)
+	if err != nil || !key.AllApps || key.AppIDs == nil || len(key.AppIDs) != 0 {
+		t.Fatal("invalid all-apps grant", err)
+	}
+	for id, mode := range map[string]string{"30": "workflow", "31": "harness"} {
+		p, err := apikey.AuthorizeRun(db, key.ID, "10", id)
+		if err != nil || p.KeyID != key.ID || p.AppMode != mode || p.WorkspaceID != "10" || p.UserID != "20" ||
+			p.AllApps || !slices.Equal(p.AppIDs, []string{id}) {
+			t.Fatal("worker failed to authorize a published app", err)
+		}
+		if _, err := apikey.Authenticate(db, token, apikey.ScopeRunsRead, id); !errors.Is(err, apikey.ErrDenied) {
+			t.Fatal("all apps granted an extra operation", err)
+		}
+	}
+	for _, id := range []string{"", "32", "33", "34", "35", "36"} {
+		if _, err := apikey.AuthorizeRun(db, key.ID, "10", id); !errors.Is(err, apikey.ErrDenied) {
+			t.Fatalf("worker accepted foreign, unavailable or malformed app %q: %v", id, err)
+		}
+	}
+	if _, err := apikey.AuthorizeRun(db, key.ID, "11", "32"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("worker accepted a different workspace", err)
+	}
+	exec(t, db, "UPDATE core_app_releases SET enabled=false WHERE app_id=31")
+	if _, err := apikey.AuthorizeRun(db, key.ID, "10", "31"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("worker retained an unpublished grant", err)
+	}
+	in.Enabled, in.Revision = new(false), key.Revision
+	disabled, err := apikey.Update(db, "10", "20", key.ID, in)
+	if err != nil || disabled.Enabled || !disabled.AllApps {
+		t.Fatal("failed to disable all-apps key", err)
+	}
+	if _, err := apikey.AuthorizeRun(db, key.ID, "10", "30"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("worker accepted a disabled key", err)
+	}
+	in.Enabled, in.Revision = new(true), disabled.Revision
+	if _, err := apikey.Update(db, "10", "20", key.ID, in); err != nil {
+		t.Fatal(err)
+	}
+	// A malformed stored combination must never expand the grant.
+	exec(t, db, `UPDATE api_keys SET app_ids='["30"]'`)
+	if _, err := apikey.Authenticate(db, token, apikey.ScopeRead, ""); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("accepted contradictory all-apps grant", err)
+	}
+	if _, err := apikey.AuthorizeRun(db, key.ID, "10", "30"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("worker accepted contradictory all-apps grant", err)
+	}
+}
+
+func replayKeyMigration(t *testing.T, db *gorm.DB, name string) {
+	t.Helper()
+	if result := db.Exec("DELETE FROM migrations WHERE migration=?", name); result.Error != nil || result.RowsAffected != 1 {
+		t.Fatal("missing migration", name, result.Error)
+	}
+	m := migrate.Migrator{Folder: "../../../../database/migrations", DB: db, Migrator: db.Migrator()}
+	if err := m.Up(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAPIKeyAllAppsUpgrade(t *testing.T) {
+	const name = "2026_12_21_000002_add_api_key_all_apps"
+	db := setup(t)
+	restricted, token := issue(t, db)
+	empty, emptyToken := issue(t, db)
+	// Recreate an installation that already ran the original key migration.
+	exec(t, db, "ALTER TABLE api_keys DROP COLUMN all_apps")
+	exec(t, db, "UPDATE api_keys SET revision=7, last_used_at=CURRENT_TIMESTAMP")
+	if err := db.Exec("UPDATE api_keys SET app_ids='[]' WHERE id=?", empty.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	var before, after []model.Key
+	if err := db.Order("id").Find(&before).Error; err != nil || len(before) != 2 {
+		t.Fatal("failed to capture old keys", err)
+	}
+	replayKeyMigration(t, db, name)
+	if err := db.Where("all_apps=false").Order("id").Find(&after).Error; err != nil || !reflect.DeepEqual(before, after) ||
+		!db.Migrator().HasIndex(&model.Key{}, "ux_api_keys_digest") {
+		t.Fatal("migration changed an existing key, grant or index", err)
+	}
+	if p, err := apikey.Authenticate(db, token, apikey.ScopeRun, "30"); err != nil || p.KeyID != restricted.ID {
+		t.Fatal("existing credential lost access to its app", err)
+	}
+	if _, err := apikey.Authenticate(db, token, apikey.ScopeRun, "31"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("migration expanded the previous allowlist", err)
+	}
+	if _, err := apikey.Authenticate(db, emptyToken, apikey.ScopeRead, ""); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("empty legacy allowlist gained catalog access", err)
+	}
+	if _, err := apikey.AuthorizeRun(db, empty.ID, "10", "30"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("empty legacy allowlist gained run access", err)
+	}
+	key, _, err := apikey.Create(db, "10", "20", apikey.Input{Name: "all", Scopes: []string{apikey.ScopeRun}, AllApps: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayKeyMigration(t, db, name)
+	if _, err := apikey.AuthorizeRun(db, key.ID, "10", "31"); err != nil {
+		t.Fatal("reapplying migration erased an explicit all-apps grant", err)
 	}
 }
 

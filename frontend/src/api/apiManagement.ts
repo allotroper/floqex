@@ -3,13 +3,46 @@ import { api, type ApiResponse } from './client'
 export const apiScopes = [
   { value: 'agents:read', label: '列出授权智能体' },
   { value: 'agents:run', label: '调用智能体' },
-  { value: 'runs:read', label: '查询本 Key 的 Harness 任务' },
+  { value: 'runs:read', label: '查询本 Key 的运行记录' },
 ] as const
 
-export interface ReleasedAgent {
+export interface ApiResponseSettings {
+  stream?: boolean
+  async?: boolean
+}
+
+// Always replace both flags when switching modes, including the legacy default.
+const responseModes = {
+  sync: { value: 'sync', label: '非流式 · 同步', flags: { stream: false, async: false } },
+  async: { value: 'async', label: '非流式 · 异步', flags: { stream: false, async: true } },
+  sse: { value: 'sse', label: '流式 · SSE', flags: { stream: true, async: false } },
+} as const
+
+export const apiResponseOptions = Object.values(responseModes)
+
+export function apiResponseMode(settings?: ApiResponseSettings) {
+  if (settings?.stream) return responseModes.sse
+  return settings?.async ? responseModes.async : responseModes.sync
+}
+
+export function sameResponseMode(saved: ApiResponseSettings | undefined, draft: ApiResponseSettings | undefined) {
+  return (saved?.stream ?? false) === (draft?.stream ?? false) && (saved?.async ?? false) === (draft?.async ?? false)
+}
+
+const inputTypes = ['string', 'int', 'float', 'bool', 'array', 'object'] as const
+
+export interface WorkflowInputField {
+  name: string
+  type: typeof inputTypes[number]
+  required: boolean
+  has_default?: boolean
+}
+
+export interface ReleasedAgent extends ApiResponseSettings {
   id: string
   name: string
   mode: 'workflow' | 'harness'
+  input_fields?: WorkflowInputField[]
 }
 
 export interface KeyInput {
@@ -59,6 +92,33 @@ function dataOf<T>(body: ApiResponse<T>) {
   return body.data
 }
 
+function checkedAgent(app: ReleasedAgent): ReleasedAgent {
+  if (!app || !isID(app.id) || typeof app.name !== 'string' || !['workflow', 'harness'].includes(app.mode)) {
+    throw new Error(mismatch)
+  }
+  const agent: ReleasedAgent = { id: app.id, name: app.name, mode: app.mode }
+  for (const flag of ['stream', 'async'] as const) {
+    if (app[flag] === undefined) continue
+    if (typeof app[flag] !== 'boolean') throw new Error(mismatch)
+    agent[flag] = app[flag]
+  }
+  if (agent.stream && agent.async) throw new Error(mismatch)
+  if (app.input_fields === undefined) return agent
+  if (!Array.isArray(app.input_fields) || (app.mode !== 'workflow' && app.input_fields.length)) throw new Error(mismatch)
+  const names = new Set(['text', 'conversation_id'])
+  agent.input_fields = app.input_fields.map(field => {
+    if (!field || typeof field.name !== 'string' || !field.name.trim() || /\p{Cc}/u.test(field.name) ||
+      names.has(field.name) || !inputTypes.includes(field.type) || typeof field.required !== 'boolean' ||
+      (field.has_default !== undefined && typeof field.has_default !== 'boolean')) throw new Error(mismatch)
+    names.add(field.name)
+    // Only expose the presence of a published default to the explorer.
+    const result: WorkflowInputField = { name: field.name, type: field.type, required: field.required }
+    if (field.has_default !== undefined) result.has_default = field.has_default
+    return result
+  })
+  return agent
+}
+
 function checkedKey(row: ApiKey) {
   if (!row || !isID(row.id) || 'secret' in row || typeof row.masked_key !== 'string' || !row.masked_key ||
     /^flq_[\w-]{43}$/.test(row.masked_key) ||
@@ -102,11 +162,9 @@ export function apiKeys(workspaceId: string) {
       const result = await api.get<ApiResponse<KeyCatalog>>(base, { ...options, signal })
       const data = dataOf(result.data)
       const apps = data?.apps ?? []
-      if (typeof data?.can_manage !== 'boolean' || !Array.isArray(apps) ||
-        apps.some(app => !app || !isID(app.id) || typeof app.name !== 'string' ||
-          !['workflow', 'harness'].includes(app.mode))) throw new Error(mismatch)
+      if (typeof data?.can_manage !== 'boolean' || !Array.isArray(apps)) throw new Error(mismatch)
       return {
-        can_manage: data.can_manage, apps, keys: data.can_manage ? (data.keys ?? []).map(checkedKey) : [],
+        can_manage: data.can_manage, apps: apps.map(checkedAgent), keys: data.can_manage ? (data.keys ?? []).map(checkedKey) : [],
         external_api_base_url: data.external_api_base_url,
       }
     },

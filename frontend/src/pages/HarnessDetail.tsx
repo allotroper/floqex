@@ -9,7 +9,9 @@ import { workspaceApi, type Provider, type ReleasedApp } from '@/api/workspace'
 import { showToast } from '@/utils/toast'
 import Checkbox from '@/components/Checkbox'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import { sameResponseMode } from '@/api/apiManagement'
 import PublishMenu from '@/components/PublishMenu'
+import ApiResponseMode from '@/components/ApiResponseMode'
 import Select from '@/components/Select'
 import RoleSettings, { invalidField, sameSettings, type RolePanel } from './harness/RoleSettings'
 import RoleGraph from './harness/RoleGraph'
@@ -297,6 +299,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
         if (!mounted.current) return
         current = res.data.data
         if (!current?.root_role || current.revision <= data.revision) throw new Error('草稿版本未更新，请重新加载')
+        if (!sameResponseMode(current, data)) throw new Error('API 响应方式未保存，请重新加载后重试')
         const saved = [current.root_role, ...current.roles]
         if (roles.some(item => !sameSettings(item, saved.find(r => r.id === item.id)))) {
           throw new Error('保存结果与角色设置不一致，请重新加载草稿后核对参数、工具和技能')
@@ -351,7 +354,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
           <button className="btn btn-secondary" disabled={!dirty || disabled} onClick={() => void apply('保存')}><Save size={15} />{pending === '保存' ? '保存中…' : '保存'}</button>
           <button className="btn btn-secondary" aria-pressed={debug} onClick={() => setPanel(debug ? 'role' : 'debug')}><Play size={15} />调试</button>
           <PublishMenu key={reload} workspaceId={workspace} appId={app} disabled={disabled}
-            publishing={pending === '发布'} onPublish={() => apply('发布')} />
+            responseSettings={data} dirty={dirty} publishing={pending === '发布'} onPublish={() => apply('发布')} />
         </div>
       </header>
       {error && <div className="he-notice" role="alert">{error}</div>}
@@ -408,6 +411,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
             <RunProgress task={task} />
             {task.run?.answer && !task.active && <div className="he-answer"><h3>{task.run.status === 'succeeded' ? '运行结果' : '部分结果'}</h3>{publicText(task.run.answer)}</div>}
           </div> : panel === 'limits' ? <fieldset className="he-fields" disabled={disabled}>
+            <div className="he-select-field">
+              <ApiResponseMode settings={data} disabled={disabled} onChange={flags => edit({ ...data, ...flags })} />
+            </div>
             {limits.map(([key, label, max]) => <label key={key}>{label} <small>1–{max}</small>
               <input type="number" min={1} max={max} value={data.limits[key] || ''} onChange={e => edit({
                 ...data, limits: { ...data.limits, [key]: Number(e.target.value) },

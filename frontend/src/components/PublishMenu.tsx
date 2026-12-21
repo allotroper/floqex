@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
+import { apiResponseMode, type ApiResponseSettings } from '@/api/apiManagement'
 import { workspaceApi, type AppReleaseInfo } from '@/api/workspace'
 
 interface PublishMenuProps {
@@ -7,6 +8,8 @@ interface PublishMenuProps {
   appId: string
   disabled: boolean
   publishing: boolean
+  responseSettings?: ApiResponseSettings
+  dirty: boolean
   onPublish: () => Promise<AppReleaseInfo | undefined>
 }
 
@@ -16,7 +19,7 @@ function formatTime(raw?: string) {
   return Number.isNaN(date.getTime()) ? '时间暂不可用' : date.toLocaleString('zh-CN', { hour12: false })
 }
 
-export default function PublishMenu({ workspaceId, appId, disabled, publishing, onPublish }: PublishMenuProps) {
+export default function PublishMenu({ workspaceId, appId, disabled, publishing, responseSettings, dirty, onPublish }: PublishMenuProps) {
   const id = useId()
   const wrap = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -90,6 +93,11 @@ export default function PublishMenu({ workspaceId, appId, disabled, publishing, 
           <div className="wf-publish-popover-row">
             <span className="wf-publish-popover-label">上次发布时间</span>
             <span className="wf-publish-popover-time" aria-live="polite">{time}</span>
+          </div>
+          <div className="wf-publish-popover-row">
+            <span className="wf-publish-popover-label">API 响应方式</span>
+            <span className="wf-publish-popover-time">{apiResponseMode(responseSettings).label}</span>
+            {dirty && <span className="wf-publish-popover-label">发布前会先保存当前编排。</span>}
           </div>
           <button
             type="button"

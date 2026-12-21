@@ -1,4 +1,5 @@
 import { api, postStream, type ApiResponse } from './client'
+import type { ApiResponseSettings } from './apiManagement'
 import type { AppReleaseInfo } from './workspace'
 import type { SkillBinding } from './skills'
 import { streamEvents } from './sse'
@@ -12,6 +13,7 @@ export interface WorkflowNodeInput {
   name: string
   type: string
   value?: unknown
+  required?: boolean
 }
 
 export interface WorkflowNodeOutput {
@@ -31,7 +33,7 @@ export function workflowNodeIconSrc(node: Pick<WorkflowNode, 'icon_svg' | 'icon_
   return url || undefined
 }
 
-export interface WorkflowNode {
+export interface WorkflowNode extends ApiResponseSettings {
   id: string
   name: string
   description: string
@@ -73,6 +75,7 @@ export function migrateLegacyStartNodeFields(graph: WorkflowGraph): WorkflowGrap
                   name: o.name,
                   type: o.type,
                   value: o.value,
+                  required: o.required,
                 })),
               },
             }

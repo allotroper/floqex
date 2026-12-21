@@ -1,4 +1,5 @@
 import { api, postStream, type ApiResponse } from './client'
+import type { ApiResponseSettings } from './apiManagement'
 import type { Effect, Policy, ToolBinding } from './mcp'
 import type { SkillBinding } from './skills'
 
@@ -29,7 +30,7 @@ export interface Role {
 
 export interface Delegation { from: string; to: string }
 
-export interface HarnessDraft {
+export interface HarnessDraft extends ApiResponseSettings {
   revision: number
   root_role: Role
   roles: Role[]

@@ -1,7 +1,8 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { apiKeys, documentationBaseURL, keyInputError, sameGrants, type ApiKey } from '@/api/apiManagement'
+import { apiKeys, apiResponseMode, apiResponseOptions, apiScopes, documentationBaseURL, keyInputError, sameGrants, sameResponseMode, type ApiKey } from '@/api/apiManagement'
 import { api } from '@/api/client'
+import { migrateLegacyStartNodeFields } from '@/api/workflow'
 import { getCurrentPage, matchesNavigation, pages } from '@/layouts/navigation'
 
 const app = { id: '1700000000000000123', mode: 'workflow', name: '助手' }
@@ -75,6 +76,59 @@ test('工作空间 Key 列表保持长 ID 和失效状态，普通成员只能�
   key.masked_key = row.masked_key
   Object.assign(key, { secret: 'unexpected' })
   await assert.rejects(client.list(signal), /核对/)
+})
+
+test('已发布工作流只保留字段定义和默认值标记，拒绝异常类型、重名及内置字段', async t => {
+  const signal = new AbortController().signal
+  const field = { name: '行业', type: 'string', required: false, has_default: true }
+  const agent = { ...app, input_fields: [{ ...field, value: 'private' }] }
+  const data = { can_manage: false, apps: [agent], keys: [] }
+  t.mock.method(api, 'get', async () => ({ data: { status: 0, data } }))
+  const catalog = await client.list(signal)
+  assert.deepEqual(catalog.apps[0].input_fields, [field])
+  for (const fields of [
+    null, {}, [null], [field, field], [{ ...field, type: 'any' }], [{ ...field, required: 0 }],
+    [{ ...field, has_default: 'false' }], ...['', ' ', 'bad\nname', 'text', 'conversation_id'].map(name => [{ ...field, name }]),
+  ]) {
+    Object.assign(agent, { input_fields: fields })
+    await assert.rejects(client.list(signal), /核对/)
+  }
+  Object.assign(agent, { mode: 'harness', input_fields: [field] })
+  await assert.rejects(client.list(signal), /核对/)
+})
+
+test('发布目录兼容缺省同步与显式 false，拒绝流式异步共存或非布尔值', async t => {
+  const signal = new AbortController().signal
+  const agents = [
+    app, { ...app, id: '2', stream: false, async: false }, { ...app, id: '3', mode: 'harness', stream: true },
+    { ...app, id: '4', async: true }, { ...app, id: '5', mode: 'harness', stream: false, async: true },
+  ]
+  const data = { can_manage: true, apps: agents, keys: [] }
+  t.mock.method(api, 'get', async () => ({ data: { status: 0, data } }))
+  assert.deepEqual((await client.list(signal)).apps, agents)
+  for (const flags of [{ stream: 'false' }, { async: null }, { async: 1 }, { async: true, stream: true }]) {
+    agents[2] = { ...app, id: '3', ...flags }
+    await assert.rejects(client.list(signal), /核对/)
+  }
+})
+
+test('编排切换响应方式时总是成对更新标记，旧开始节点和保存回执可区分同步、异步、SSE', () => {
+  assert.equal(apiScopes.find(scope => scope.value === 'runs:read')?.label, '查询本 Key 的运行记录')
+  assert.deepEqual(apiResponseOptions.map(option => option.label), ['非流式 · 同步', '非流式 · 异步', '流式 · SSE'])
+  assert.equal(apiResponseMode({}).value, 'sync')
+  assert.equal(sameResponseMode({}, { stream: false, async: false }), true)
+  for (const { value, flags } of apiResponseOptions) {
+    assert.deepEqual(flags, { stream: value === 'sse', async: value === 'async' })
+    const node = { id: 's', name: '开始', slug: 'start', description: '', ...flags }
+    const [saved] = migrateLegacyStartNodeFields({ nodes: [node], edges: [] }).nodes
+    assert.equal(apiResponseMode(saved).value, value)
+    assert.equal(sameResponseMode(undefined, saved), value === 'sync')
+    for (const next of apiResponseOptions) {
+      const draft = { ...node, ...next.flags }
+      assert.equal(apiResponseMode(draft).value, next.value)
+      assert.equal(sameResponseMode(saved, draft), value === next.value)
+    }
+  }
 })
 
 test('创建只提交名称、权限、智能体和状态，密钥只从创建响应取得', async t => {

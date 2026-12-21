@@ -25,7 +25,9 @@ import {
   parseRetrievalMethodFromApi,
   retrievalMethodPayloadToGoShape,
 } from '@/api/dataset'
+import { sameResponseMode } from '@/api/apiManagement'
 import PublishMenu from '@/components/PublishMenu'
+import ApiResponseMode from '@/components/ApiResponseMode'
 import Select from '@/components/Select'
 import type { GroupedSelectGroup } from '@/components/GroupedSelect'
 import KnowledgeBaseRetrievalSettings from '@/components/KnowledgeBaseRetrievalSettings'
@@ -1028,6 +1030,12 @@ function NodeEditorPanel({
           </div>
         </div>
 
+        {isStartNode && <div className="wf-editor-section">
+          <div className="form-group">
+            <ApiResponseMode settings={node} onChange={onUpdate} />
+          </div>
+        </div>}
+
         {(slug === 'llm' || slug === 'intent_recognition') && (
           <div className="wf-editor-section" {...fieldProps('provider_config')}>
             <div className="wf-editor-section-title">模型配置</div>
@@ -1555,6 +1563,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   const { currentId } = useWorkspace()
 
   const [graph, setGraph] = useState<WorkflowGraph | null>(null)
+  const savedGraph = useRef<WorkflowGraph | null>(null)
   const [nodeObjects, setNodeObjects] = useState<WorkflowNode[]>([])
   const [providers, setProviders] = useState<Provider[]>([])
   const [loading, setLoading] = useState(true)
@@ -1710,6 +1719,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
             ...n,
             position: n.position ?? { x: 100 + i * 300, y: 100 + i * 120 },
           }))
+          savedGraph.current = g
           setGraph(g)
           initStartInputs(g)
         }
@@ -2059,7 +2069,12 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     if (!workspaceId || !appId || !graph || saving) return false
     setSaving(true)
     try {
-      await workflowApi.saveDraws(workspaceId, appId, graph, beforeRun)
+      const { data } = await workflowApi.saveDraws(workspaceId, appId, graph, beforeRun)
+      const saved = data.data?.graph?.nodes.find(n => n.slug === 'start')
+      if (!sameResponseMode(saved, graph.nodes.find(n => n.slug === 'start'))) {
+        throw new Error('开始节点的 API 响应方式未保存，请重新加载后重试')
+      }
+      savedGraph.current = graph
       return true
     } catch (err) {
       setRunErrors((prev) => [...prev, `[保存失败] ${getApiErrorMessage(err, '保存失败')}`])
@@ -2153,9 +2168,10 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   }
 
   const handlePublish = async () => {
-    if (!workspaceId || !appId || publishing) return
+    if (!workspaceId || !appId || !graph || publishing || saving) return
     setPublishing(true)
     try {
+      if (graph !== savedGraph.current && !await handleSave(true)) return
       const { data } = await workflowApi.releaseWorkflow(workspaceId, appId)
       return data.data ?? {}
     } catch (err) {
@@ -2360,7 +2376,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                 type="button"
                 className="btn btn-secondary btn-sm wf-toolbar-save"
                 onClick={() => void handleSave()}
-                disabled={saving || running}
+                disabled={saving || running || publishing}
               >
                 {saving ? (
                   '保存中…'
@@ -2399,6 +2415,8 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                   workspaceId={workspaceId}
                   appId={appId}
                   disabled={saving || running}
+                  responseSettings={startNode}
+                  dirty={graph !== savedGraph.current}
                   publishing={publishing}
                   onPublish={handlePublish}
                 />

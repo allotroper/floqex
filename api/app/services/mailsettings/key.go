@@ -3,16 +3,14 @@ package mailsettings
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/allotroper/floqex/api/library/config"
+	"github.com/allotroper/floqex/api/library/secretkey"
 	"github.com/allotroper/floqex/api/library/site"
 )
 
@@ -20,45 +18,10 @@ const keyFile = "storage/keys/mail.key"
 
 var errKey = errors.New("无法读取邮件密钥，请检查 MAIL_ENCRYPTION_KEY 或 storage/keys/mail.key")
 
-// Link a complete, private file into place. Simultaneous first saves always
-// read the winner's key. Never replace a lost key on a read.
-func localKey(create bool) ([]byte, error) {
-	key, err := os.ReadFile(keyFile)
-	if !create || !os.IsNotExist(err) {
-		return key, err
-	}
-	dir := filepath.Dir(keyFile)
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return nil, err
-	}
-	tmp, err := os.CreateTemp(dir, ".mail-*")
-	if err != nil {
-		return nil, err
-	}
-	defer os.Remove(tmp.Name())
-	var random [32]byte
-	rand.Read(random[:])
-	_, err = tmp.WriteString(base64.RawStdEncoding.EncodeToString(random[:]))
-	if err == nil {
-		err = tmp.Sync()
-	}
-	closeErr := tmp.Close()
-	if err != nil {
-		return nil, err
-	}
-	if closeErr != nil {
-		return nil, closeErr
-	}
-	if err := os.Link(tmp.Name(), keyFile); err != nil && !os.IsExist(err) {
-		return nil, err
-	}
-	return os.ReadFile(keyFile)
-}
-
 func mailCipher(create bool) (cipher.AEAD, error) {
 	key := strings.TrimSpace(config.GetString("MAIL_ENCRYPTION_KEY"))
 	if key == "" {
-		data, err := localKey(create)
+		data, err := secretkey.Local(keyFile, create)
 		if err != nil {
 			return nil, errKey
 		}

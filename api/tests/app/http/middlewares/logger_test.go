@@ -25,6 +25,7 @@ func TestModelAccessLogs(t *testing.T) {
 	for _, route := range []string{
 		"/v1/workspace/1/api-keys",
 		"/v1/workspace/1/api-keys/3",
+		"/v1/workspace/1/api-keys/3/reveal",
 		"/v1/external/agents/2/runs",
 		"/v1/external/agents/2/runs/3",
 		"/v1/workspace/1/skills/import",

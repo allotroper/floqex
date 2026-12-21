@@ -23,6 +23,7 @@ func RegisterKeys(workspace *gin.RouterGroup) {
 	keys := workspace.Group("/api-keys", noStore)
 	keys.GET("", overview)
 	keys.POST("", create)
+	keys.POST("/:key_id/reveal", reveal)
 	keys.PUT("/:key_id", update)
 	keys.DELETE("/:key_id", revoke)
 }
@@ -59,6 +60,10 @@ func keyError(c *gin.Context, err error) {
 		reject(c, http.StatusConflict, "密钥已被修改，请刷新后重试")
 	case errors.Is(err, apikey.ErrNotFound):
 		response.Abort404(c, "密钥不存在或已撤销")
+	case errors.Is(err, apikey.ErrSecretUnavailable):
+		reject(c, http.StatusUnprocessableEntity, "旧密钥未保存可查看的原文，请创建新密钥后替换")
+	case errors.Is(err, apikey.ErrSecretStorage):
+		reject(c, http.StatusServiceUnavailable, "密钥存储暂不可用，请联系管理员检查配置")
 	default:
 		response.Abort500(c, "处理 API 授权失败")
 	}
@@ -110,6 +115,22 @@ func create(c *gin.Context) {
 		return
 	}
 	response.Created(c, gin.H{"key": key, "secret": secret})
+}
+
+func reveal(c *gin.Context) {
+	var in struct {
+		Revision int64 `json:"revision"`
+	}
+	if !read(c, &in) {
+		return
+	}
+	id := c.Param("key_id")
+	secret, err := apikey.Reveal(db(c), c.Param("workspace_id"), auth.CurrentUID(c), id, in.Revision)
+	if err != nil {
+		keyError(c, err)
+		return
+	}
+	response.Data(c, gin.H{"id": id, "revision": in.Revision, "secret": secret})
 }
 
 func update(c *gin.Context) {

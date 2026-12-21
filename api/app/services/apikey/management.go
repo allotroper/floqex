@@ -15,15 +15,27 @@ import (
 	"gorm.io/gorm"
 )
 
-func (r record) view() View {
+const visibleKeyLength = 12
+
+func (r record) originalIssuer(userID string) bool {
+	return r.IssuerValid && r.IssuerID == userID
+}
+
+func (r record) view(userID string) View {
 	if r.AppIDs == nil {
 		r.AppIDs = []string{}
 	}
 	if r.Scopes == nil {
 		r.Scopes = []string{}
 	}
+	// Legacy masks included a suffix after the bullets. Only display the
+	// recorded prefix, without attempting to recover any missing characters.
+	visible, _, _ := strings.Cut(r.MaskedKey, "•")
+	visible, _, _ = strings.Cut(visible, "…")
+	hasSecret := r.SecretCiphertext != ""
 	return View{
-		ID: r.ID, Name: r.Name, MaskedKey: r.MaskedKey,
+		ID: r.ID, Name: r.Name, MaskedKey: visible[:min(len(visible), visibleKeyLength)] + "…",
+		HasSecret: hasSecret, CanReveal: hasSecret && r.originalIssuer(userID),
 		Scopes: r.Scopes, AllApps: r.AllApps, AppIDs: r.AppIDs, AppScopes: r.AppScopes,
 		Enabled: r.Enabled, IssuerValid: r.IssuerValid, Revision: r.Revision, CreatedAt: r.CreatedAt, LastUsedAt: r.LastUsedAt,
 	}
@@ -39,7 +51,7 @@ func List(db *gorm.DB, workspaceID, userID string) ([]View, error) {
 	}
 	items := make([]View, len(rows))
 	for i, r := range rows {
-		items[i] = r.view()
+		items[i] = r.view(userID)
 	}
 	return items, nil
 }
@@ -103,14 +115,18 @@ func Create(db *gorm.DB, workspaceID, userID string, in Input) (View, string, er
 			MembershipID: actor.ID, SessionVersion: actor.SessionVersion,
 			Name: in.Name, Scopes: in.Scopes, AllApps: in.AllApps, AppIDs: in.AppIDs, AppScopes: in.AppScopes,
 			Revision: 1, Enabled: in.Enabled == nil || *in.Enabled,
-			Digest: digest(token), MaskedKey: token[:len(prefix)+4] + "••••" + token[len(token)-4:],
+			Digest: digest(token), MaskedKey: token[:visibleKeyLength] + "…",
+		}
+		r.SecretCiphertext, err = sealSecret(tx, r.Key, token)
+		if err != nil || r.SecretCiphertext == "" {
+			return ErrSecretStorage
 		}
 		return tx.Create(&r.Key).Error
 	})
 	if err != nil {
 		return View{}, "", err
 	}
-	return r.view(), token, nil
+	return r.view(userID), token, nil
 }
 
 func existing(tx *gorm.DB, workspaceID, userID, id string, revision int64) (record, error) {
@@ -132,6 +148,19 @@ func existing(tx *gorm.DB, workspaceID, userID, id string, revision int64) (reco
 		return record{}, ErrConflict
 	}
 	return r, nil
+}
+
+// Reveal is a management operation. Disabling a key blocks external calls
+// without transferring or removing the original issuer's access to its value.
+func Reveal(db *gorm.DB, workspaceID, userID, id string, revision int64) (string, error) {
+	r, err := existing(private(db), workspaceID, userID, id, revision)
+	if err != nil {
+		return "", err
+	}
+	if !r.originalIssuer(userID) {
+		return "", ErrDenied
+	}
+	return openSecret(r.Key)
 }
 
 func checkWrite(result *gorm.DB) error {
@@ -168,7 +197,7 @@ func Update(db *gorm.DB, workspaceID, userID, id string, in Input) (View, error)
 		if err = checkWrite(result); err != nil {
 			return err
 		}
-		updated = r.view()
+		updated = r.view(userID)
 		return nil
 	})
 	return updated, err

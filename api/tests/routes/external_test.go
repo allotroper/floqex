@@ -44,6 +44,7 @@ func externalRouter(t *testing.T) (*gin.Engine, *gorm.DB, string, string) {
 
 func externalRouterDB(t *testing.T, dialect gorm.Dialector) (*gin.Engine, *gorm.DB, string, string) {
 	t.Helper()
+	t.Setenv("APPENV_API_KEY_ENCRYPTION_KEY", strings.Repeat("x", 32))
 	db, err := gorm.Open(dialect, &gorm.Config{Logger: logger.Discard})
 	if err != nil {
 		t.Fatal(err)
@@ -107,11 +108,15 @@ func externalCalls(t *testing.T, router *gin.Engine) func(string, string, string
 			t.Fatalf("%s %s: got HTTP %d, want %d", method, path, rec.Code, want)
 		}
 		bodyText := rec.Body.String()
-		if strings.Contains(bodyText, `"digest"`) {
+		if strings.Contains(bodyText, `"digest"`) || strings.Contains(bodyText, `"secret_ciphertext"`) {
 			t.Fatal("credential storage fields leaked")
 		}
-		for _, secret := range secrets {
-			if strings.Contains(bodyText, secret) {
+		for id, secret := range secrets {
+			allowed := 0
+			if method == "POST" && want == 200 && path == keyPath+"/"+id+"/reveal" {
+				allowed = 1
+			}
+			if strings.Count(bodyText, secret) > allowed {
 				t.Fatal("credential leaked")
 			}
 		}
@@ -123,7 +128,7 @@ func externalCalls(t *testing.T, router *gin.Engine) func(string, string, string
 		if err = json.Unmarshal(rec.Body.Bytes(), &envelope); err != nil || (envelope.Status == 0) != (want < 300) {
 			t.Fatalf("unexpected envelope: %v", err)
 		}
-		if want < 300 && rec.Header().Get("Cache-Control") != "no-store" {
+		if (want < 300 || want != 401 && strings.HasSuffix(path, "/reveal")) && rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("cacheable response")
 		}
 		if want >= 300 {

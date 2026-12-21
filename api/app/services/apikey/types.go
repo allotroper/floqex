@@ -13,11 +13,13 @@ const (
 )
 
 var (
-	ErrInvalid      = errors.New("api key: invalid request")
-	ErrUnauthorized = errors.New("api key: invalid credential")
-	ErrDenied       = errors.New("api key: access denied")
-	ErrNotFound     = errors.New("api key: not found")
-	ErrConflict     = errors.New("api key: stale revision")
+	ErrInvalid           = errors.New("api key: invalid request")
+	ErrUnauthorized      = errors.New("api key: invalid credential")
+	ErrDenied            = errors.New("api key: access denied")
+	ErrNotFound          = errors.New("api key: not found")
+	ErrConflict          = errors.New("api key: stale revision")
+	ErrSecretUnavailable = errors.New("api key: secret not stored")
+	ErrSecretStorage     = errors.New("api key: secret storage unavailable")
 )
 
 type Input struct {
@@ -34,6 +36,8 @@ type View struct {
 	ID          string              `json:"id"`
 	Name        string              `json:"name"`
 	MaskedKey   string              `json:"masked_key"`
+	HasSecret   bool                `json:"has_secret"`
+	CanReveal   bool                `json:"can_reveal"`
 	Scopes      []string            `json:"scopes"`
 	AllApps     bool                `json:"all_apps"`
 	AppIDs      []string            `json:"app_ids"`

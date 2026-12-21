@@ -34,6 +34,7 @@ func exec(t *testing.T, db *gorm.DB, sql string) {
 
 func setup(t *testing.T) *gorm.DB {
 	t.Helper()
+	t.Setenv("APPENV_API_KEY_ENCRYPTION_KEY", strings.Repeat("x", 32))
 	open := func(d gorm.Dialector) *gorm.DB {
 		db, err := gorm.Open(d, &gorm.Config{Logger: logger.Discard})
 		if err != nil {
@@ -368,9 +369,12 @@ func TestAPIKeyIssuer(t *testing.T) {
 		if _, err := apikey.AuthorizeRun(tx, view.ID, "10", "30"); !errors.Is(err, apikey.ErrDenied) {
 			t.Fatalf("invalid worker binding: %v", err)
 		}
+		if secret, err := apikey.Reveal(tx, "10", "20", view.ID, view.Revision); !errors.Is(err, apikey.ErrDenied) || secret != "" {
+			t.Fatalf("inactive issuer could reveal key: %v", err)
+		}
 		if !strings.HasPrefix(sql, "DELETE") {
 			keys, err := apikey.List(tx, "10", "21")
-			if err != nil || len(keys) != 1 || keys[0].IssuerValid {
+			if err != nil || len(keys) != 1 || keys[0].IssuerValid || !keys[0].HasSecret || keys[0].CanReveal {
 				t.Fatalf("invalid issuer missing from list: %v", err)
 			}
 			enabled := true

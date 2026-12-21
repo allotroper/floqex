@@ -29,6 +29,7 @@ import (
 
 func issueAPIKey(t *testing.T, db *gorm.DB, scopes ...string) (apikey.View, string) {
 	t.Helper()
+	t.Setenv("APPENV_API_KEY_ENCRYPTION_KEY", strings.Repeat("x", 32))
 	if err := db.Exec("INSERT INTO workspaces(id,name,type) VALUES (10,'test','team') ON CONFLICT DO NOTHING").Error; err != nil {
 		t.Fatal(err)
 	}

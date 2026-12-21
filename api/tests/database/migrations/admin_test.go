@@ -48,7 +48,7 @@ func TestInstallOriginAndRepeatMigration(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !db.Migrator().HasColumn(&apikey.Key{}, "AppIDs") || !db.Migrator().HasColumn(&apikey.Key{}, "AllApps") ||
-					!db.Migrator().HasColumn(&apikey.Key{}, "AppScopes") ||
+					!db.Migrator().HasColumn(&apikey.Key{}, "AppScopes") || !db.Migrator().HasColumn(&apikey.Key{}, "SecretCiphertext") ||
 					!db.Migrator().HasIndex(&apikey.Key{}, "ux_api_keys_digest") {
 					t.Fatalf("missing API key columns or digest index on migration pass %d", pass)
 				}

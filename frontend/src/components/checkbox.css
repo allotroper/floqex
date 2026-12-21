@@ -41,12 +41,12 @@
   box-shadow: 0 0 0 3px var(--color-accent-glow);
 }
 
-.fx-checkbox__control input:checked {
+.fx-checkbox__control input:is(:checked, :indeterminate) {
   background: var(--color-accent);
   border-color: var(--color-accent);
 }
 
-.fx-checkbox__control input:checked + svg { opacity: 1; }
+.fx-checkbox__control input:is(:checked, :indeterminate) + svg { opacity: 1; }
 .fx-checkbox:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
 
 @media (forced-colors: active) {

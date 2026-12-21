@@ -13,6 +13,8 @@
       "tests/api/apiManagement.spec.ts",
       "tests/api/apiDebug.spec.ts",
       "tests/pages/api-management/operations.spec.ts",
+      "tests/pages/api-management/keyGrants.spec.ts",
+      "tests/pages/api-management/KeyPermissions.spec.tsx",
       "tests/api/catalog.spec.ts",
       "tests/pages/harness/runStream.spec.ts",
       "tests/pages/harness/skillChoices.spec.ts",

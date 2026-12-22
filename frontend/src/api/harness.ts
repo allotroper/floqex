@@ -3,6 +3,64 @@ import type { ApiResponseSettings } from './apiManagement'
 import type { Effect, Policy, ToolBinding } from './mcp'
 import type { SkillBinding } from './skills'
 
+export interface WorkflowField {
+  name: string
+  type: 'string' | 'int' | 'float' | 'bool' | 'array' | 'object'
+  required?: boolean
+  has_default?: boolean
+}
+export interface WorkflowSpec {
+  app_id: string
+  version_id: string
+  name: string
+  description?: string
+  current: boolean
+  inputs?: WorkflowField[]
+  outputs?: WorkflowField[]
+  writes?: boolean
+}
+export interface WorkflowInput {
+  source: 'task' | 'current' | 'step' | 'constant' | 'argument'
+  required?: boolean
+  description?: string
+  step_id?: string
+  field?: string
+  value?: unknown
+}
+export interface WorkflowBinding {
+  id: string
+  app_id: string
+  version_id?: string
+  follow_latest?: boolean
+  name?: string
+  description?: string
+  mode?: string
+  optional?: boolean
+  passed_field?: string
+  reason_field?: string
+  allow_switch?: boolean
+  reuse_from?: string
+  source_binding_id?: string
+  role_ids?: string[]
+  inputs?: Record<string, WorkflowInput>
+}
+export type WorkflowStage = 'pre' | 'post' | 'tools' | 'manual'
+export type NodeStage = WorkflowStage | 'handoff'
+export type WorkflowSet = Partial<Record<WorkflowStage, WorkflowBinding[]>>
+export interface WorkflowChoice {
+  binding_id: string
+  mode: 'agent' | 'direct'
+  inputs: Record<string, unknown>
+}
+export interface ManualWorkflow {
+  binding_id: string
+  name: string
+  description?: string
+  mode: WorkflowChoice['mode']
+  allow_switch?: boolean
+  inputs?: WorkflowField[]
+}
+
 export interface RoleModelParams {
   temperature?: number
   top_p?: number
@@ -19,6 +77,7 @@ export interface Role {
   model_params?: RoleModelParams
   mcp_bindings?: ToolBinding[]
   skill_bindings?: SkillBinding[]
+  workflows?: WorkflowSet
   allow_skill_drafts?: boolean
   timeout_seconds?: number
   required: boolean
@@ -28,13 +87,33 @@ export interface Role {
   follow_latest?: boolean
 }
 
-export interface Delegation { from: string; to: string }
+export type LinkTrigger = 'sequence' | 'on_demand'
+export interface Delegation {
+  from: string
+  to: string
+  workflows?: WorkflowBinding[]
+  trigger?: LinkTrigger
+  description?: string
+}
+// Until both ends are connected, the draft keeps the ordered cards and
+// the (optional) attached endpoint. Endpoint IDs are the canvas node keys.
+export interface PendingWorkflow {
+  from?: string
+  to?: string
+  workflows: WorkflowBinding[]
+  trigger?: LinkTrigger
+  description?: string
+}
 
 export interface HarnessDraft extends ApiResponseSettings {
   revision: number
+  workflows?: WorkflowSet
   root_role: Role
   roles: Role[]
   delegations: Delegation[]
+  pending_workflows?: PendingWorkflow[]
+  // Existing drafts deliver the root task by default. Only drafts can leave this open.
+  end_detached?: boolean
   limits: { max_steps: number; max_depth: number; max_children: number }
   failure_policy: 'required' | 'best_effort' | 'fail_fast'
   layout: Record<string, { x: number; y: number }>
@@ -47,6 +126,15 @@ export type PersonalSelection = { skill_id: string; version_id: string; scope: P
 export type Grant = PersonalSelection & { id: string; target: string }
 export type SkillChoices = { expected_skill_grants?: string[]; skip_personal_skills?: boolean; personal_skills?: PersonalSelection[]; excluded_skills?: string[] }
 export interface HarnessStep {
+  workflow?: {
+    phase: 'harness_pre' | 'role_pre' | 'handoff' | 'manual' | 'tool' | 'role_post' | 'harness_post'
+    name: string
+    version_id: string
+    binding_id: string
+    reused?: boolean
+    rejected?: boolean
+    duration_ms?: number
+  }
   skill_name?: string
   draft_id?: string
   loaded_skills?: string[]
@@ -90,6 +178,8 @@ export interface HarnessRun {
   last_seq: number
   answer: string
   error_code: string
+  workflow_reason?: string
+  previews_hidden?: boolean
   steps: HarnessStep[]
 }
 
@@ -119,14 +209,18 @@ export function harnessApi(workspace: string, app: string) {
   const url = (id: string) => base + '/runs/' + encodeURIComponent(id)
 
   return {
+    workflows: (signal: AbortSignal) =>
+      api.get<ApiResponse<{ items: WorkflowSpec[] }>>(base + '/harness/workflows', { ...options, signal }),
+    manualWorkflows: (signal: AbortSignal) =>
+      api.get<ApiResponse<{ items: ManualWorkflow[] }>>('/v1/plaza' + path + '/workflows', { ...options, signal }),
     draft: () => api.get<ApiResponse<HarnessDraft>>(draft, options),
     save: (body: HarnessDraft) => api.put<ApiResponse<HarnessDraft>>(draft, {
       ...body, root_role: roleForSave(body.root_role), roles: body.roles.map(roleForSave),
     }, options),
     release: (draft_revision: number) =>
       api.post<ApiResponse<{ release_id: string; version_id: string }>>(base + '/release', { draft_revision }, options),
-    debug: (query: string, request_id: string, draft_revision: number, failure_policy?: FailurePolicy) =>
-      api.post<ApiResponse<HarnessRun>>(base + '/harness/debug-runs', { query, request_id, draft_revision, failure_policy }, options),
+    debug: (query: string, request_id: string, draft_revision: number, failure_policy?: FailurePolicy, workflow?: WorkflowChoice) =>
+      api.post<ApiResponse<HarnessRun>>(base + '/harness/debug-runs', { query, request_id, draft_revision, failure_policy, workflow }, options),
     async grants(conversation_id: string, signal: AbortSignal) {
       const { data } = await api.get<ApiResponse<{ items: Grant[] }>>(base + '/skill-grants',
         { ...options, params: { conversation_id: conversation_id || undefined }, signal })
@@ -139,8 +233,8 @@ export function harnessApi(workspace: string, app: string) {
       return items
     },
     revokeGrant: (id: string) => api.delete(base + '/skill-grants', { ...options, params: { id } }),
-    submit: (query: string, request_id: string, conversation_id?: string, failure_policy?: FailurePolicy, skills?: SkillChoices) =>
-      api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy, ...skills }, options),
+    submit: (query: string, request_id: string, conversation_id?: string, failure_policy?: FailurePolicy, skills?: SkillChoices, workflow?: WorkflowChoice) =>
+      api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy, ...skills, workflow }, options),
     run: (id: string, signal: AbortSignal) => api.get<ApiResponse<HarnessRun>>(url(id), { ...options, signal }),
     events: (id: string, signal: AbortSignal) => postStream(url(id) + '/events', { stream: true }, signal),
     submission: (id: string, signal: AbortSignal) =>

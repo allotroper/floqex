@@ -75,6 +75,10 @@ func Submit(origin string) gin.HandlerFunc {
 			return
 		}
 		v, err := s.SubmitAgent(c.Request.Context(), scope(c), origin, input)
+		if origin == model.OriginDebug && errors.Is(err, cfg.ErrUnconnected) {
+			response.Error(c, err)
+			return
+		}
 		send(c, v, err)
 	}
 }

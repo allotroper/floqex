@@ -127,7 +127,7 @@ func (s *Service) RunAPIChat(ctx context.Context, scope model.Scope, in APIReque
 		// A tool-capable turn may contain a private plan or assignment.
 		// Only a single, tool-free root turn can be previewed before commit.
 		root := state.Config.RootRole
-		if onText != nil && !root.AllowTemporary && !root.AllowSkillDrafts && len(state.Config.Delegations) == 0 &&
+		if onText != nil && state.Flows == nil && !root.AllowTemporary && !root.AllowSkillDrafts && len(state.Config.Delegations) == 0 &&
 			len(root.MCPBindings) == 0 && len(root.SkillBindings) == 0 && len(state.Personal) == 0 {
 			previewStep = state.FirstStep
 		}

@@ -16,6 +16,7 @@ type Command struct {
 	Action           string `json:"action"`
 }
 type StepView struct {
+	Workflow *WorkflowView `json:"workflow,omitempty"`
 	*ToolView
 	SkillName    string   `json:"skill_name,omitempty"`
 	DraftID      string   `json:"draft_id,omitempty"`
@@ -32,6 +33,8 @@ type StepView struct {
 	Thinking     string   `json:"thinking,omitempty"`
 }
 type RunView struct {
+	PreviewsHidden bool       `json:"previews_hidden,omitempty"`
+	WorkflowReason string     `json:"workflow_reason,omitempty"`
 	Origin         string     `json:"origin"`
 	RunID          string     `json:"run_id"`
 	ConversationID string     `json:"conversation_id"`
@@ -80,6 +83,7 @@ func (s *Service) Snapshot(ctx context.Context, scope model.Scope, id string) (R
 		if state == nil {
 			return nil
 		}
+		v.PreviewsHidden = state.privateTurns()
 		var steps []model.Step
 		if err = tx.Where("run_id=?", id).Order("position").Find(&steps).Error; err != nil {
 			return err
@@ -87,6 +91,13 @@ func (s *Service) Snapshot(ctx context.Context, scope model.Scope, id string) (R
 		tools, err := stepTools(tx, r, steps)
 		if err != nil {
 			return err
+		}
+		workflows, err := state.workflowViews(tx, r, steps)
+		if err != nil {
+			return err
+		}
+		if state.Flows != nil && r.ErrorCode == "workflow_rejected" {
+			v.WorkflowReason = state.Flows.Reason
 		}
 		for _, step := range steps {
 			var input stepInput
@@ -101,7 +112,10 @@ func (s *Service) Snapshot(ctx context.Context, scope model.Scope, id string) (R
 			if !ok {
 				return ErrCheckpoint
 			}
-			v.Steps = append(v.Steps, StepView{ToolView: tools[step.ID], SkillName: input.SkillName, DraftID: input.DraftID, LoadedSkills: input.LoadedSkills, Position: step.Position, Kind: step.Kind, Status: step.Status,
+			if v.PreviewsHidden {
+				step.Assignment, step.PublicText, step.PublicThinking = "", "", ""
+			}
+			v.Steps = append(v.Steps, StepView{Workflow: workflows[step.ID], ToolView: tools[step.ID], SkillName: input.SkillName, DraftID: input.DraftID, LoadedSkills: input.LoadedSkills, Position: step.Position, Kind: step.Kind, Status: step.Status,
 				TaskID: input.Task, ParentID: task.Parent, RoleID: role.ID, RoleName: role.Name,
 				Assignment: step.Assignment, Text: step.PublicText, Thinking: step.PublicThinking})
 		}

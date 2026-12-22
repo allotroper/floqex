@@ -1,0 +1,85 @@
+.hgr-details {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 6;
+  width: min(338px, calc(100% - 24px));
+  max-height: min(394px, 62%);
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  color: var(--color-text-secondary);
+  background: var(--color-surface);
+  box-shadow: var(--shadow-lg);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.hgr-heading, .hgr-summary, .hgr-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.hgr-heading {
+  color: var(--color-text);
+  padding: 9px 9px 0 15px;
+}
+
+.hgr-heading > svg { color: var(--color-accent-light); flex: none; }
+.hgr-details .hgr-heading h3 {
+  flex: 1;
+  font-size: 14px;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hgr-details .hgr-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  color: var(--color-text-muted);
+  border-radius: var(--radius-sm);
+  border: 0;
+  background: transparent;
+}
+
+.hgr-details .hgr-close:hover { color: var(--color-text); background: var(--color-surface-hover); }
+.hgr-summary { padding: 0 15px 10px; color: var(--color-text-muted); }
+.hgr-details [data-state] { flex: none; font-weight: 600; }
+.hgr-details [data-state=succeeded] { color: var(--color-success); }
+.hgr-details [data-state=failed] { color: var(--color-error); }
+.hgr-details [data-state=running] { color: var(--color-accent-light); }
+.hgr-details :is([data-state=waiting_approval], [data-state=needs_reconciliation]) { color: #a6550a; }
+[data-theme=dark] .hgr-details :is([data-state=waiting_approval], [data-state=needs_reconciliation]) { color: #ffba78; }
+.hgr-details > p { margin: 0; padding: 0 15px 14px; }
+.hgr-details ol {
+  margin: 0;
+  padding: 0 15px;
+  border-top: 1px solid var(--color-border);
+  list-style: none;
+  overflow: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+}
+
+.hgr-details li { padding: 10px 0; }
+.hgr-details li + li { border-top: 1px solid var(--color-border); }
+.hgr-row { justify-content: space-between; flex-wrap: wrap; gap: 3px 6px; }
+.hgr-row strong { font-size: 13px; color: var(--color-text); }
+
+@media (max-width: 600px) {
+  .hgr-details { max-height: 52%; }
+}

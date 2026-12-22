@@ -16,6 +16,8 @@ import { useHarnessRun } from './harness/useHarnessRun'
 import { isActive, publicText } from './harness/runStream'
 import RunProgress, { HistoricalRun } from './harness/RunProgress'
 import PersonalSkills, { usePersonalSkills } from './harness/PersonalSkills'
+import { useManualWorkflow } from './harness/ManualWorkflow'
+import { useWorkflows } from './harness/WorkflowForm'
 import TaskPolicy from './harness/TaskPolicy'
 import './plaza-chat.css'
 
@@ -156,6 +158,10 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
   const runningRef = useRef(false)
   const [conversationId, setConversationId] = useState('')
   const personal = usePersonalSkills(workspaceId, appId, conversationId, harness)
+  const menu = useWorkflows(workspaceId, appId, 'menu', harness)
+  const workflow = useManualWorkflow(menu.items)
+  const direct = workflow.choice?.mode === 'direct'
+  const blocked = (personal.blocked && !direct) || (!!workflow.choice && !workflow.current)
   const slash = harness && /^\/[^\s/]*$/.test(input) ? input.slice(1) : undefined
   const [title, setTitle] = useState('')
   const [historyRevision, setHistoryRevision] = useState(0)
@@ -268,7 +274,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
   }, [showMessages])
 
   function resetHistoryLoad() {
-    if (harness) { task.clear(); personal.reset() }
+    if (harness) { task.clear(); personal.reset(); workflow.reset(); menu.retry() }
     historyVersion.current++
     prependSnap.current = null
     setLoadingOlder(false)
@@ -364,9 +370,13 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     if (harness) {
       setError('')
       followLatest.current = true
-      if (slash != null || personal.blocked) return
-      const result = await task.submit(text, undefined, conversationId, personal.choices, personal.reload)
-      if (result) { setInput(''); personal.reset() }
+      if (slash != null || blocked) return
+      const result = await task.submit(text, {
+        conversation: conversationId, workflow: workflow.choice,
+        skills: direct ? { skip_personal_skills: true } : personal.choices,
+        onConflict: () => { personal.reload(); menu.retry() },
+      })
+      if (result) { setInput(''); personal.reset(); workflow.reset() }
       return
     }
     runningRef.current = true
@@ -503,6 +513,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
             </button>
           )}
           {harness && <PersonalSkills key={conversationId} state={personal} disabled={running || opening}
+            workflow={workflow} workflowError={menu.error} retryWorkflows={menu.retry}
             slash={slash} clearSlash={() => { setInput(''); inputRef.current?.focus() }} />}
           <form className="plaza-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
             <textarea
@@ -510,7 +521,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
               rows={1}
               className="plaza-chat-input"
               aria-label="输入消息"
-              placeholder={harness ? "输入消息，或输入 / 选择技能" : "输入消息…"}
+              placeholder={!harness ? '输入消息…' : menu.items.length ? '输入消息，或输入 / 选择工作流或技能' : '输入消息，或输入 / 选择技能'}
               value={input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
@@ -521,7 +532,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
               disabled={opening}
               readOnly={running}
             />
-            <button type="submit" className="plaza-send" disabled={!input.trim() || running || opening || slash != null || personal.blocked}
+            <button type="submit" className="plaza-send" disabled={!input.trim() || running || opening || slash != null || blocked}
               aria-label={running ? '生成中' : '发送'} title={running ? '生成中…' : '发送'}>
               {running ? <LoaderCircle size={18} className="plaza-spin" aria-hidden /> : <ArrowUp size={21} aria-hidden />}
             </button>

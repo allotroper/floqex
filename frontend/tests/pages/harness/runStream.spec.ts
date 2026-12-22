@@ -1,6 +1,9 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { harnessApi, type HarnessRun, type HarnessStep } from '@/api/harness'
+import RunProgress from '@/pages/harness/RunProgress'
 import { checkRun, followRun, InvalidRun, isActive, isWaiting } from '@/pages/harness/runStream'
 
 const call: HarnessStep = {
@@ -34,8 +37,7 @@ async function consume(body: string, status = 200) {
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { setTimeout, clearTimeout } })
   try {
     await followRun(client, 'run', new AbortController().signal, next => {
-      checkRun(next, 'plaza', 'run', 'conversation')
-      seen.push(next)
+      seen.push(checkRun(next, 'plaza', 'run', 'conversation'))
       return true
     })
     assert.equal(signal?.aborted, true)
@@ -98,4 +100,78 @@ test('旧模型轮次接收独立增量，重连时从完整快照开始', async
   assert.equal(seen[2].steps[0].text, '已完成')
   const resumed = await consume(frame('run.snapshot', seen[2]) + frame('step.delta', { position: 1, text: '。' }))
   assert.equal(resumed[1].steps[0].text, '已完成。')
+})
+
+test('工作流进度仅接收公开快照，不拼接工作流正文或推理增量，异常字段拒绝回放', async () => {
+  const workflow = { name: '内容检查', phase: 'manual' as const, version_id: '77', binding_id: 'check', reused: true, duration_ms: 0 }
+  const step = { position: 1, kind: 'workflow', status: 'running', role_id: 'root', role_name: '主智能体', task_id: 'root', parent_id: '', workflow }
+  const original = run('running', step)
+  for (const type of ['step.delta', 'step.thinking']) {
+    const seen = await consume(frame('run.snapshot', original) + frame(type, { position: 1, text: '未公开' }))
+    assert.deepEqual(seen, [original])
+  }
+  const rejected = { ...run('failed', { ...step, status: 'failed' }), error_code: 'workflow_rejected', workflow_reason: '校验未通过' }
+  assert.deepEqual(await consume(frame('run.snapshot', rejected)), [rejected])
+  for (const patch of [{ phase: 'unknown' }, { reused: 'false' }, { rejected: 'false' }, { duration_ms: -1 }, { binding_id: 3 }, { version_id: {} }]) {
+    const invalid = run('running', { ...step, workflow: { ...workflow, ...patch } } as unknown as HarnessStep)
+    assert.throws(() => checkRun(invalid, 'plaza'), InvalidRun)
+  }
+  assert.throws(() => checkRun({ ...rejected, workflow_reason: {} } as HarnessRun, 'plaza'), InvalidRun)
+})
+
+test('后置工作流隐藏整个团队的候选正文、思考和委派，重连与回放仅保留成功的最终答案', async () => {
+  const model = { position: 1, kind: 'agent.turn', status: 'running', role_id: 'planner', role_name: '计划员',
+    task_id: 'a', parent_id: 'root', text: '候选', thinking: '过程', assignment: '草稿' }
+  const pending = { ...run('running', model), previews_hidden: true, answer: '未完成' }
+  const delta = frame('step.delta', { position: 1, text: '片段' })
+  const [first, next] = await consume(frame('run.snapshot', pending) + delta)
+  assert.equal(first.answer, '')
+  assert.equal(first.steps[0].text, undefined)
+  assert.equal(first.steps[0].thinking, undefined)
+  assert.equal(first.steps[0].assignment, undefined)
+  assert.equal(next, undefined)
+  const post = { ...model, position: 2, kind: 'workflow',
+    workflow: { phase: 'role_post' as const, name: '审核', binding_id: 'review', version_id: '8' } }
+  for (const status of ['failed', 'succeeded'] as const) {
+    const restored = { ...run(status), steps: [model, post], answer: '最终结果' }
+    const [snapshot] = await consume(frame('run.snapshot', restored))
+    assert.equal(snapshot.answer, status === 'succeeded' ? '最终结果' : '')
+    assert.equal(snapshot.steps[0].text, undefined)
+    assert.deepEqual(snapshot.steps[1].workflow, post.workflow)
+  }
+  assert.throws(() => checkRun({ ...pending, previews_hidden: 'false' } as unknown as HarnessRun, 'plaza'), InvalidRun)
+})
+
+test('协作记录区分工作流执行完毕和业务审核未通过，仅展示公开原因与步骤摘要', () => {
+  for (const phase of ['harness_pre', 'role_pre', 'role_post', 'harness_post'] as const) {
+    const step: HarnessStep = {
+      position: 0, kind: 'workflow', status: 'succeeded', role_id: 'root', role_name: '主智能体',
+      task_id: 'task', parent_id: '', text: '内部原文', thinking: '内部过程',
+      workflow: { phase, rejected: true, name: '核对订单', binding_id: 'binding', version_id: '4008', duration_ms: 0 },
+    }
+    const failed = checkRun({ ...run('failed', step), error_code: 'workflow_rejected', workflow_reason: '订单号无效' }, 'plaza')
+    const task = { run: failed, active: false } as Parameters<typeof RunProgress>[0]['task']
+    const html = renderToStaticMarkup(createElement(RunProgress, { task }))
+    assert.match(html, /订单号无效/)
+    assert.match(html, /核对订单.*4008.*耗时 0 毫秒/s)
+    assert.match(html, phase.endsWith('_pre') ? /hr-state">校验未通过/ : /hr-state">审核未通过/)
+    assert.doesNotMatch(html, /已完成|历史步骤|内部原文|内部过程/)
+  }
+})
+
+test('角色间工作流可回放，校验失败时不提前展示上游输出', async () => {
+  const model = { position: 1, kind: 'agent.turn', status: 'succeeded', role_id: 'root', role_name: '主角色',
+    task_id: 'root', parent_id: '', text: '未通过的上游结果', thinking: '草稿' }
+  const check: HarnessStep = { position: 2, kind: 'workflow', status: 'failed', role_id: 'worker', role_name: '核对员',
+    task_id: 'child', parent_id: 'root', workflow: { phase: 'handoff', name: '格式校验', version_id: '77', binding_id: 'v', rejected: true } }
+  const failed = { ...run('failed'), steps: [model, check], error_code: 'workflow_rejected' }
+  const [result] = await consume(frame('run.snapshot', failed))
+  assert.equal(result.steps[0].text, undefined)
+  assert.equal(result.steps[0].thinking, undefined)
+  assert.equal(result.steps[1].workflow?.phase, 'handoff')
+  const task = { run: result, active: false } as Parameters<typeof RunProgress>[0]['task']
+  const html = renderToStaticMarkup(createElement(RunProgress, { task }))
+  assert.match(html, /角色间工作流.*格式校验/s)
+  assert.match(html, /hr-state">校验未通过/)
+  assert.doesNotMatch(html, /未通过的上游结果/)
 })

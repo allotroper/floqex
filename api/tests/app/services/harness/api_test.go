@@ -360,6 +360,9 @@ func TestHarnessAPIHTTP(t *testing.T) {
 	for _, id := range []string{"0", "-1", "01", "invalid"} {
 		request(http.MethodPost, path, token, turn(id, "invalid", "invalid"), http.StatusUnprocessableEntity)
 	}
+	for _, field := range []string{`"workflow":{"binding_id":"menu"}`, `"binding_id":"menu"`, `"mode":"direct"`, `"workflow_id":"50"`} {
+		request(http.MethodPost, path, token, `{"query":"question",`+field+`}`, http.StatusBadRequest)
+	}
 	request(http.MethodPost, path, token, `{"query":"question","inputs":{}}`, http.StatusUnprocessableEntity)
 	request(http.MethodPost, path, token, `{"query":"question","inputs":null}`, http.StatusUnprocessableEntity)
 	// Submit before starting the worker, then retry after it finishes under

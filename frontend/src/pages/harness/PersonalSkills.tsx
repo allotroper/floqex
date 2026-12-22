@@ -8,6 +8,7 @@ import Checkbox from '@/components/Checkbox'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import Select from '@/components/Select'
 import { effectiveGrants, skillChoices } from './skillChoices'
+import ManualPicker, { WorkflowShortcut, type useManualWorkflow } from './ManualWorkflow'
 import './personal-skills.css'
 
 const labels = { task: '仅本次任务', conversation: '当前会话', app: '当前智能体' }
@@ -83,11 +84,14 @@ export function usePersonalSkills(workspace: string, app: string, conversation: 
   }
 }
 
-export default function PersonalSkills({ state, disabled, slash, clearSlash }: {
+export default function PersonalSkills({ state, disabled, slash, clearSlash, workflow, workflowError, retryWorkflows }: {
   state: ReturnType<typeof usePersonalSkills>
   disabled: boolean
   slash?: string
   clearSlash: () => void
+  workflow: ReturnType<typeof useManualWorkflow>
+  workflowError: string
+  retryWorkflows: () => void
 }) {
   const { rows, catalog, active, chosen, choose, client } = state
   const [open, setOpen] = useState(false)
@@ -99,6 +103,7 @@ export default function PersonalSkills({ state, disabled, slash, clearSlash }: {
   const trigger = useRef<HTMLButtonElement>(null)
   const query = (slash ?? search).toLowerCase().trim()
   const expanded = !disabled && (open || slash != null)
+  const direct = workflow.choice?.mode === 'direct'
   const matches = catalog.filter(item => (item.name + ' ' + item.description).toLowerCase().includes(query))
   function close() {
     if (slash != null) clearSlash()
@@ -141,25 +146,32 @@ export default function PersonalSkills({ state, disabled, slash, clearSlash }: {
   }
   const nameOf = (id: string) => catalog.find(item => item.id === id)?.name || '不可用技能'
   return <div className="plaza-skills" ref={root}>
-    <button ref={trigger} type="button" className="ps-trigger" disabled={disabled} aria-expanded={expanded}
+    <button ref={trigger} type="button" className="ps-trigger" disabled={disabled || direct} aria-expanded={expanded}
       onClick={() => expanded ? close() : setOpen(true)}>
-      <Sparkles size={15} aria-hidden />技能{!state.error && chosen.size ? ' · ' + chosen.size : ''}<ChevronUp size={13} aria-hidden />
+      <Sparkles size={15} aria-hidden />技能{!direct && !state.error && chosen.size ? ' · ' + chosen.size : ''}<ChevronUp size={13} aria-hidden />
     </button>
-    {state.error && <div className="ps-fallback" role="alert">
+    <ManualPicker state={workflow} disabled={disabled} beforeOpen={expanded ? close : undefined} />
+    {workflowError && <div className="ps-fallback" role="alert">{workflowError}
+      <button type="button" onClick={retryWorkflows}>重试</button>
+    </div>}
+    {direct && <span className="ps-fallback">本次不使用技能</span>}
+    {!direct && state.error && <div className="ps-fallback" role="alert">
       {state.bypass ? '本次不使用个人技能' : '无法核对技能授权'}
       <button type="button" onClick={state.reload}>重试</button>
       {!state.bypass && <button type="button" onClick={state.skipAll}>本次不用技能</button>}
     </div>}
-    {!state.error && <div className="ps-chips">{Array.from(chosen.values()).map(item =>
+    {!direct && !state.error && <div className="ps-chips">{Array.from(chosen.values()).map(item =>
       <button type="button" key={item.skill_id} disabled={disabled} title={nameOf(item.skill_id) + ' · 本次不用'}
         onClick={() => choose({ id: item.skill_id, version_id: item.version_id })}>
         <span>{nameOf(item.skill_id)}</span> · {labels[item.scope]}<X size={13} />
       </button>)}</div>}
     {expanded && <section className="ps-panel" aria-label="我的技能">
-      <header><strong>我的技能</strong><Link to="/skills">管理技能</Link></header>
+      <header><strong>{slash != null && workflow.items.length ? '工作流与技能' : '我的技能'}</strong><Link to="/skills">管理技能</Link></header>
       {slash == null && <input type="search" autoFocus value={search} placeholder="搜索名称或描述" aria-label="搜索技能"
         onChange={e => setSearch(e.target.value)} />}
       <div className="ps-list">
+        {slash != null && <WorkflowShortcut state={workflow} search={query} close={close} />}
+        {direct ? <p>直接返回时不使用个人技能。</p> : <>
         {(error || state.error) && <p role="alert">{error || state.error} <button type="button" onClick={state.reload}>刷新</button></p>}
         {state.loading ? <p>正在加载…</p> : !matches.length && !state.error &&
           <p>{catalog.length ? '没有匹配的技能' : '启用个人技能后，可在这里选择。'}</p>}
@@ -185,6 +197,7 @@ export default function PersonalSkills({ state, disabled, slash, clearSlash }: {
           {rows.map(row => <div key={row.id}><span>{nameOf(row.skill_id)} · {labels[row.scope]}</span>
             <button type="button" disabled={busy} onClick={() => setRevoke(row)}>撤销</button></div>)}
         </div>}
+        </>}
       </div>
       <footer><span>仅主智能体使用。取消勾选仅跳过本次任务。</span>
         <button type="button" className="btn btn-primary" onClick={close}>完成</button></footer>

@@ -1,0 +1,71 @@
+import type { WorkflowNode, WorkflowReturnField } from '@/api/workflow'
+import { fieldTypes } from '@/api/workflowValue'
+import Select from '@/components/Select'
+
+const types = Object.entries(fieldTypes).map(([value, label]) => ({ value, label }))
+const boolOptions = [{ value: 'true', label: 'true' }, { value: 'false', label: 'false' }]
+
+function constant(name: string, type: string): WorkflowReturnField {
+  const value = type === 'bool' ? false : type === 'array' ? [] : type === 'object' ? {} : ''
+  return { name, type, source: 'constant', value }
+}
+
+export default function WorkflowReturnFields({ fields, upstream, onChange }: {
+  fields: WorkflowReturnField[]
+  upstream: WorkflowNode[]
+  onChange: (fields: WorkflowReturnField[]) => void
+}) {
+  const refs = upstream.flatMap(n => (n.slug === 'start' ? n.inputs?.data ?? [] : n.outputs?.data ?? [])
+    .filter(o => o.name && (!o.type || Object.prototype.hasOwnProperty.call(fieldTypes, o.type)))
+    .map(o => ({
+      value: JSON.stringify([n.id, o.name]),
+      label: n.name + ' · ' + o.name + ' (' + (o.type || 'string') + ')',
+      node_id: n.id, field: o.name, type: o.type || 'string',
+    })))
+  const replace = (index: number, field: WorkflowReturnField) =>
+    onChange(fields.map((old, i) => i === index ? field : old))
+  return (
+    <div className="wf-editor-section">
+      <div className="wf-editor-list-header">
+        <div className="wf-editor-section-title">返回字段</div>
+        <button type="button" className="wf-editor-add-btn" aria-label="添加返回字段"
+          onClick={() => onChange([...fields, constant('', 'string')])}>+</button>
+      </div>
+      <p className="text-muted wf-editor-empty">可选。供 Harness 映射参数或审核结果，消息正文仍用 output。</p>
+      {fields.map((f, i) => {
+        const title = '返回字段 ' + (f.name || i + 1)
+        const source = f.source === 'constant' ? 'constant' : JSON.stringify([f.node_id, f.field])
+        const missing = f.source === 'node' && !refs.some(r => r.value === source && r.type === f.type)
+        return <div key={i} className="wf-editor-param-card">
+          <div className="wf-editor-param-row">
+            <input type="text" placeholder="字段名" aria-label={'返回字段 ' + (i + 1) + ' 的名称'} value={f.name}
+              onChange={e => replace(i, { ...f, name: e.target.value })} />
+            <Select className="wf-param-type" aria-label={title + ' 的类型'} options={types} value={f.type}
+              disabled={f.source === 'node'} onChange={type => replace(i, constant(f.name, type))} />
+            <button type="button" className="wf-editor-remove-btn" aria-label={'移除' + title}
+              onClick={() => onChange(fields.filter((_, j) => i !== j))}>×</button>
+          </div>
+          <div className="wf-editor-param-value">
+            <Select aria-label={title + ' 的来源'} value={source} placeholder="重新选择上游参数"
+              options={[{ value: 'constant', label: '常量' }, ...refs]} onChange={key => {
+                const ref = refs.find(r => r.value === key)
+                replace(i, ref
+                  ? { name: f.name, source: 'node', node_id: ref.node_id, field: ref.field, type: ref.type }
+                  : constant(f.name, f.type))
+              }} />
+          </div>
+          {missing && <div className="wf-run-input-error">上游字段已失效，请重新选择来源。</div>}
+          {f.source === 'constant' && <div className="wf-editor-param-value">
+            {f.type === 'bool'
+              ? <Select aria-label={title + ' 的值'} options={boolOptions} value={String(f.value)}
+                  onChange={value => replace(i, { ...f, value: value === 'true' })} />
+              : <textarea aria-label={title + ' 的值'} rows={['object', 'array'].includes(f.type) ? 3 : 1}
+                  placeholder={f.type === 'string' ? '常量文本，可留空' : '输入 ' + f.type + ' 类型的 JSON 值'}
+                  value={typeof f.value === 'string' ? f.value : JSON.stringify(f.value) ?? ''}
+                  onChange={e => replace(i, { ...f, value: e.target.value })} />}
+          </div>}
+        </div>
+      })}
+    </div>
+  )
+}

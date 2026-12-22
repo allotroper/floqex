@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	agent "github.com/allotroper/floqex/api/app/http/controllers/api/v1/agent"
 	apphttp "github.com/allotroper/floqex/api/app/http/controllers/api/v1/app"
 	plazahttp "github.com/allotroper/floqex/api/app/http/controllers/api/v1/plaza"
 	_ "github.com/allotroper/floqex/api/app/http/requests/validators"
@@ -342,6 +343,7 @@ func harnessHTTP(t *testing.T) func(method, path string, body any, status int, d
 	group.POST("/apps", ac.Store)
 	group.GET("/apps/:app_id/harness/draft", ac.GetHarnessDraft)
 	group.PUT("/apps/:app_id/harness/draft", ac.SaveHarnessDraft)
+	group.POST("/apps/:app_id/harness/debug-runs", agent.Submit(harness.OriginDebug))
 	group.POST("/apps/:app_id/release", ac.Release)
 	group.GET("/released", pc.ShowReleasedApps)
 	group.POST("/apps/:app_id/run", pc.RunReleasedApp)

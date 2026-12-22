@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getApiErrorMessage } from '@/api/client'
-import { harnessApi, harnessFailure, type SkillChoices, type FailurePolicy, type HarnessRun, type RunAction } from '@/api/harness'
+import { harnessApi, harnessFailure, type SkillChoices, type FailurePolicy, type HarnessRun, type RunAction, type WorkflowChoice } from '@/api/harness'
 import { useAuth } from '@/contexts/AuthContext'
-import { checkRun, followRun, InvalidRun, isActive, isWaiting } from './runStream'
+import { checkRun, followRun, InvalidRun, isActive, isWaiting, submissionSignature } from './runStream'
 
 function nonce() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
@@ -55,10 +55,11 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
 
   const accept = useCallback((next: HarnessRun, expected?: string, conversation?: string) => {
     const prev = expected && current.current?.run_id === expected ? current.current : null
-    checkRun(next, mode, expected, conversation || prev?.conversation_id)
+    next = checkRun(next, mode, expected, conversation || prev?.conversation_id)
     if (prev && prev.query !== next.query) throw new InvalidRun()
     if (prev && (prev.revision > next.revision ||
       (prev.revision === next.revision && prev.last_seq > next.last_seq))) return false
+    if (prev?.previews_hidden && !next.previews_hidden) throw new InvalidRun()
     current.current = next
     setRun(next)
     setOffline(false)
@@ -146,19 +147,21 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
     request.current.signature = ''
   }
 
-  async function submit(query: string, revision?: number, conversation?: string, skills?: SkillChoices, onConflict?: () => void) {
+  async function submit(query: string, { revision, conversation, skills, workflow, onConflict }: {
+    revision?: number; conversation?: string; skills?: SkillChoices; workflow?: WorkflowChoice; onConflict?: () => void
+  }) {
     if (!query.trim() || !key || locked.current || active || (mode === 'debug' && revision === undefined)) return
     locked.current = true
     setBusy(true)
     setError('')
-    const signature = JSON.stringify([query, revision, conversation, policy, skills])
+    const signature = submissionSignature(query, revision, conversation, policy, skills, workflow)
     if (request.current.signature !== signature) request.current = { signature, id: nonce() }
     const marker = pendingPrefix + request.current.id
     saveBookmark(key, marker)
     try {
       const { data } = mode === 'debug'
-        ? await client.debug(query, request.current.id, revision!, policy)
-        : await client.submit(query, request.current.id, conversation || undefined, policy, skills)
+        ? await client.debug(query, request.current.id, revision!, policy, workflow)
+        : await client.submit(query, request.current.id, conversation || undefined, policy, skills, workflow)
       const next = data.data
       if (next?.query !== query) throw new InvalidRun()
       accept(next, undefined, conversation)

@@ -380,6 +380,7 @@ func TestHarnessPostgres(t *testing.T) {
 	testLeaseRace(t, db, other)
 	testAgentParallelJoin(t, db, other)
 	testAgentPostgresSubmission(t, db, other)
+	t.Run("WorkflowJoin", func(t *testing.T) { left, right := postgresPair(t); testWorkflowRoles(t, left, right) })
 	t.Run("API", func(t *testing.T) {
 		left, right := postgresPair(t)
 		testHarnessAPIIsolation(t, left, right)

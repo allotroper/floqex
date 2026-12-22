@@ -194,9 +194,10 @@
 .he-link { color:var(--color-accent-light); margin-top:8px; }
 .he-answer { font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8; }
 .he-answer h3 { font-size:13px; color:var(--color-text-muted); margin-bottom:4px; }
-.he-mobile { display:none; }
+.he-mobile, .he-fields .he-mobile-path { display:none; }
 
 @media (max-width:900px) {
+  .he-fields .he-mobile-path { display:inline-flex; }
   .he-top { flex-wrap:wrap; padding:10px 12px; }
   .he-title { gap:7px; }
   .he-plaza-link span { display:none; }
@@ -224,4 +225,10 @@
   .he-title small { margin-left:auto; }
   .he-type { display:none; }
   .he-mobile { padding-inline:8px; }
+}
+.he-mobile { overflow-x:auto; }
+.he-mobile button { flex:none; }
+@media (max-width:415px) {
+  .he-mobile button { padding:7px; gap:3px; }
+  .he-mobile button svg { display:none; }
 }

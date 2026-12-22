@@ -1,0 +1,30 @@
+.hw-argument-example {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:6px;
+}
+.hw-argument-example pre {
+  margin:0;
+  overflow:auto;
+  max-height:20em;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  line-height:1.5;
+  padding:8px 12px;
+  border-radius:8px;
+  color:var(--color-accent-light);
+  background:var(--accent-soft);
+}
+.hw-parameter-name > .fx-checkbox {
+  flex:none;
+  margin-left:auto;
+  font-size:12px;
+  font-weight:500;
+  gap:5px;
+}
+.hw-field .hw-source-row textarea.hw-argument-description {
+  min-height:35px;
+  padding:7px 9px;
+  margin:0;
+  font-size:13px;
+}

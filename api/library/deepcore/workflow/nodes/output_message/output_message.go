@@ -11,6 +11,7 @@ import (
 
 type Node struct {
 	base.Node
+	ReturnFields []ReturnField `json:"return_fields,omitempty"`
 }
 
 func Create() (node *Node) {

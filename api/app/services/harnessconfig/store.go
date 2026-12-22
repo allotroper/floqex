@@ -51,7 +51,11 @@ func Initialize(tx *gorm.DB, s harness.Scope, c Config) error {
 	if c.Revision != 1 {
 		return ErrInvalid
 	}
+	c.cloneWorkflowBindings()
 	if err := c.validate(tx, s, false, true); err != nil {
+		return err
+	}
+	if err := c.validateWorkflows(tx, s.WorkspaceID, workflowDraft, nil); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(c)
@@ -99,7 +103,7 @@ func Get(db *gorm.DB, s harness.Scope) (Config, error) { return read(db, s, fals
 
 func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 	// Resolving a new fixed alias must not mutate the caller on a failed CAS.
-	c.Roles = slices.Clone(c.Roles)
+	c.cloneWorkflowBindings()
 	err := private(db).Transaction(func(tx *gorm.DB) error {
 		previous, err := read(tx, s, true)
 		if err != nil {
@@ -108,12 +112,21 @@ func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 		if previous.Revision != c.Revision {
 			return ErrConflict
 		}
+		if err := c.checkConnectionEdit(previous); err != nil {
+			return err
+		}
 		// Clients predating tools or skills must not silently erase a grant. Explicit [] clears it.
+		if c.Workflows.omitted(previous.Workflows) {
+			return invalid("请刷新页面后重新配置工作流")
+		}
 		bound := map[string]Role{}
 		for _, r := range append(previous.Roles, previous.RootRole) {
 			bound[r.ID] = r
 		}
 		for _, r := range append(c.Roles, c.RootRole) {
+			if r.Workflows.omitted(bound[r.ID].Workflows) {
+				return invalid("请刷新页面后在画布上重新配置工作流连线")
+			}
 			if len(bound[r.ID].SkillBindings) > 0 && r.SkillBindings == nil {
 				return invalid("请刷新页面后重新配置角色技能")
 			}
@@ -122,6 +135,9 @@ func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 			}
 		}
 		if err := c.validate(tx, s, false, true); err != nil {
+			return err
+		}
+		if err := c.validateWorkflows(tx, s.WorkspaceID, workflowDraft, bound); err != nil {
 			return err
 		}
 		c.Revision++
@@ -170,6 +186,9 @@ func Publish(db *gorm.DB, s harness.Scope, revision int64) (Release, error) {
 			return ErrConflict
 		}
 		if err := c.validate(tx, s, true, true); err != nil {
+			return err
+		}
+		if err := c.validateWorkflows(tx, s.WorkspaceID, workflowRelease, nil); err != nil {
 			return err
 		}
 		raw, err := json.Marshal(c)
@@ -270,6 +289,11 @@ func published(tx *gorm.DB, s harness.Scope, versionID string, checkReferences b
 		return Config{}, "", err
 	}
 	if err := c.validate(tx, s, true, checkReferences); err != nil {
+		if errors.Is(err, ErrUnconnected) && !errors.Is(err, errDetachedEnd) {
+			// An invalid historical snapshot must not expose private node
+			// names to a caller referencing this published team.
+			return Config{}, "", ErrInvalid
+		}
 		return Config{}, "", err
 	}
 	return c, v.ID, nil

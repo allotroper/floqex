@@ -16,6 +16,8 @@ import (
 type Node struct {
 	base.Node
 
+	MemoryScope string `json:"-"`
+
 	UserScoped      bool                       `json:"user_scoped,omitempty"`
 	RetrievalMethod *knowledge.RetrievalMethod `json:"retrieval_method,omitempty"`
 }
@@ -120,6 +122,9 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		}
 
 		scope, err := deepmemory.ConversationScope(node.UserScoped, node.UserID)
+		if node.MemoryScope != "" {
+			scope = node.MemoryScope
+		}
 		if err != nil {
 			finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
 			return

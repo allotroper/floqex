@@ -2,6 +2,7 @@ package llm
 
 import (
 	"context"
+	"slices"
 	"strings"
 
 	"github.com/allotroper/floqex/api/app/services/skills"
@@ -24,7 +25,13 @@ func (node *Node) PinSkills(db *gorm.DB, workspaceID, userID string, latest map[
 			return nodeutils.FieldError("skill_bindings", "工作流 LLM 节点仅支持常驻技能")
 		}
 	}
-	resolved, err := skills.Inspect(db, workspaceID, userID, node.SkillBindings, false)
+	bindings := slices.Clone(node.SkillBindings)
+	for i, b := range bindings {
+		if id := latest[b.SkillID]; b.FollowLatest && id != "" {
+			bindings[i].VersionID, bindings[i].FollowLatest = id, false
+		}
+	}
+	resolved, err := skills.Inspect(db, workspaceID, userID, bindings, false)
 	if err != nil || len(resolved) != len(node.SkillBindings) {
 		return errSkill
 	}
@@ -33,14 +40,8 @@ func (node *Node) PinSkills(db *gorm.DB, workspaceID, userID string, latest map[
 			return nodeutils.FieldError("skill_bindings", "当前工作流节点不具备技能要求的 MCP 工具授权")
 		}
 		b := s.Binding
-		if node.SkillBindings[i].FollowLatest {
-			// A concurrent publication must not yield two different versions
-			// of the same auto-followed skill within one graph execution.
-			if id, ok := latest[b.SkillID]; ok {
-				b.VersionID = id
-			} else {
-				latest[b.SkillID] = b.VersionID
-			}
+		if bindings[i].FollowLatest {
+			latest[b.SkillID] = b.VersionID
 		}
 		node.pinnedSkills = append(node.pinnedSkills, b)
 	}

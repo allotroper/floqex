@@ -62,6 +62,7 @@ func NewStreamingAgentService(db *gorm.DB, generate StreamGenerator) (*Service, 
 // Each invocation gets a distinct task, even when the same role is delegated
 // multiple times. Slots preserve tool call order independent of completion order.
 type agentTask struct {
+	Flow                  *taskFlow `json:",omitempty"`
 	RoleID, Parent, Query string
 	Depth, Slot           int
 	History               []llm.Turn
@@ -69,6 +70,7 @@ type agentTask struct {
 	Done                  bool
 }
 type agentState struct {
+	Flows       *workflowPlan      `json:",omitempty"`
 	Personal    []model.SkillGrant `json:",omitempty"`
 	SkillNames  map[string]string  `json:",omitempty"`
 	pending     []model.Step
@@ -82,11 +84,12 @@ type agentState struct {
 	Missing     []string
 }
 type stepInput struct {
-	LoadedSkills []string `json:"loaded_skills,omitempty"`
-	SkillName    string   `json:"skill_name,omitempty"`
-	DraftID      string   `json:"draft_id,omitempty"`
-	Task         string   `json:"task"`
-	Slot         int      `json:"slot,omitempty"` // Older turn inputs include slot=-1.
+	Workflow     *workflowRef `json:"workflow,omitempty"`
+	LoadedSkills []string     `json:"loaded_skills,omitempty"`
+	SkillName    string       `json:"skill_name,omitempty"`
+	DraftID      string       `json:"draft_id,omitempty"`
+	Task         string       `json:"task"`
+	Slot         int          `json:"slot,omitempty"` // Older turn inputs include slot=-1.
 }
 
 func newState(config cfg.Config, query, history string) *agentState {
@@ -97,6 +100,9 @@ func newState(config cfg.Config, query, history string) *agentState {
 }
 
 func (a *agentState) encode() (string, error) {
+	if err := a.reservePosts(); err != nil {
+		return "", err
+	}
 	b, err := json.Marshal(a)
 	if err != nil {
 		return "", ErrCheckpoint
@@ -115,10 +121,33 @@ func loadState(db *gorm.DB, id string) (model.AgentSession, *agentState, error) 
 		return session, nil, err
 	}
 	var a agentState
-	if len(session.State) > maxState || json.Unmarshal([]byte(session.State), &a) != nil || a.Schema != 1 || a.Tasks["root"] == nil || a.Steps < 1 || a.Steps > 64 {
+	if len(session.State) > maxState || json.Unmarshal([]byte(session.State), &a) != nil || a.Tasks["root"] == nil || a.Steps < 1 || a.Steps > 64 {
+		return session, nil, ErrCheckpoint
+	}
+	schema, private := delegationSchema(a.Config.Delegations)
+	if schema == 0 || a.Schema != schema || private && !a.privateTurns() {
 		return session, nil, ErrCheckpoint
 	}
 	return session, &a, nil
+}
+
+// Workers reading v1/v2 infer scheduling from the presence of workflows.
+// Mark explicit triggers v3 so an older worker cannot apply that inference.
+func delegationSchema(edges []cfg.Delegation) (int, bool) {
+	schema, private := 1, false
+	for _, edge := range edges {
+		if edge.ValidateTrigger() != nil {
+			return 0, false
+		}
+		if edge.Trigger != "" || edge.Description != "" {
+			schema = 3
+		}
+		if edge.Automatic() || len(edge.Workflows) > 0 {
+			private = true
+			schema = max(schema, 2)
+		}
+	}
+	return schema, private
 }
 
 func (a *agentState) role(id string) (cfg.Role, bool) {
@@ -193,12 +222,19 @@ func (a *agentState) tools(t *agentTask, role cfg.Role, catalog []mcp.Resolved) 
 			tools = append(tools, llm.Tool{Name: "create_assistant", Description: "创建仅用于本次任务的临时助手。继承当前模型，无工具、委派或文件访问权。", Schema: json.RawMessage(`{"type":"object","properties":{"name":{"type":"string"},"prompt":{"type":"string"},"task":{"type":"string"}},"required":["name","prompt","task"],"additionalProperties":false}`)})
 		}
 		for _, edge := range a.Config.Delegations {
-			if edge.From == role.ID {
-				if target, ok := a.role(edge.To); ok {
-					allowed = append(allowed, target.ID)
-					names = append(names, target.ID+" ("+target.Name+")")
-				}
+			if edge.From != role.ID || edge.Automatic() {
+				continue
 			}
+			target, ok := a.role(edge.To)
+			if !ok {
+				continue
+			}
+			if len(edge.Workflows) > 0 {
+				tools = append(tools, a.branchTool(edge, target))
+				continue
+			}
+			allowed = append(allowed, target.ID)
+			names = append(names, strings.TrimSpace(target.ID+" ("+target.Name+") "+edge.Description))
 		}
 	}
 	if len(allowed) > 0 {
@@ -208,12 +244,7 @@ func (a *agentState) tools(t *agentTask, role cfg.Role, catalog []mcp.Resolved) 
 	for _, item := range catalog {
 		tools = append(tools, llm.Tool{Name: toolruntime.Alias(item.Binding), Description: item.ConnectionName + " / " + item.Name + " " + item.Description, Schema: item.InputSchema})
 	}
-	return tools
-}
-
-type delegation struct {
-	RoleID string `json:"role_id"`
-	Task   string `json:"task"`
+	return append(tools, a.workflowTools(role)...)
 }
 
 func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) error {
@@ -228,7 +259,31 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 			return errAction
 		}
 		seen[c.ID] = true
+		if isDelegation(c.Name) {
+			edge, _, err := a.parseDelegation(role.ID, c)
+			if err != nil {
+				return err
+			}
+			if _, ok := a.role(edge.To); !ok {
+				return errAction
+			}
+			for cur := id; cur != ""; {
+				ancestor := a.Tasks[cur]
+				if ancestor == nil || ancestor.RoleID == edge.To {
+					return errAction
+				}
+				cur = ancestor.Parent
+			}
+			children++
+			if children > a.Config.Limits.MaxChildren || t.Depth >= a.Config.Limits.MaxDepth {
+				return errBudget
+			}
+			continue
+		}
 		switch c.Name {
+		case handoff:
+			_, err := a.parseHandoff(a.outgoing(role.ID), turn)
+			return err
 		case loadSkill, readSkill, runScript, createDraft:
 			if !a.allowedSkillCall(role, c) {
 				return errAction
@@ -242,29 +297,23 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 			if children > a.Config.Limits.MaxChildren || t.Depth >= a.Config.Limits.MaxDepth {
 				return errBudget
 			}
-		case "delegate":
-			var d delegation
-			if decode(c.Arguments, &d) != nil || strings.TrimSpace(d.Task) == "" || strings.ContainsRune(d.Task, 0) || len(d.Task) > 16<<10 || !slices.Contains(a.Config.Delegations, cfg.Delegation{From: role.ID, To: d.RoleID}) {
-				return errAction
-			}
-			if _, ok := a.role(d.RoleID); !ok {
-				return errAction
-			}
-			for cur := id; cur != ""; {
-				ancestor := a.Tasks[cur]
-				if ancestor == nil || ancestor.RoleID == d.RoleID {
+		default:
+			if b, ok := workflowTool(role, c.Name); ok {
+				args, err := workflowArguments(c.Arguments)
+				if err != nil || a.validateArguments(b, args) != nil {
 					return errAction
 				}
-				cur = ancestor.Parent
+				continue
 			}
-			children++
-			if children > a.Config.Limits.MaxChildren || t.Depth >= a.Config.Limits.MaxDepth {
-				return errBudget
-			}
-		default:
 			if !slices.ContainsFunc(role.MCPBindings, func(b mcp.Binding) bool { return !b.FollowLatest && toolruntime.Alias(b) == c.Name }) {
 				return errAction
 			}
+		}
+	}
+	if len(turn.Calls) == 0 {
+		if edges := a.outgoing(role.ID); len(edges) > 0 {
+			_, err := a.parseHandoff(edges, turn)
+			return err
 		}
 	}
 	// Reserve one continuation for the caller when dispatching a batch.
@@ -319,6 +368,7 @@ func (s *Service) executeAgent(ctx context.Context, l *lease) (string, json.RawM
 		WorkspaceID: l.run.WorkspaceID, ProviderID: role.ProviderID, ModelID: role.ModelID, ModelParams: params,
 		System: role.Prompt, Query: t.Query, Tools: a.tools(t, role, catalog), History: t.History,
 	}
+	a.attachHandoff(&req, role.ID)
 	if err := a.attachSkills(db, l.run, role, &req); err != nil {
 		return Failed, nil, err
 	}
@@ -360,6 +410,8 @@ func (s *Service) executeAgent(ctx context.Context, l *lease) (string, json.RawM
 	if err := a.validateCalls(in.Task, role, turn); err != nil {
 		return Failed, nil, err
 	}
-	l.finalText = turn.Text
+	if !a.privateTurns() {
+		l.finalText = turn.Text
+	}
 	return Succeeded, output, nil
 }

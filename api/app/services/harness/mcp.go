@@ -209,6 +209,12 @@ func interruptSteps(tx *gorm.DB, id, action string) (bool, error) {
 	if err := tx.Model(&ledger.Invocation{}).Where("engine=? AND run_id=? AND effect=? AND dispatch_state=?", engine, id, ExternalWrite, rt.Dispatching).Pluck("step_id", &writes).Error; err != nil {
 		return false, err
 	}
+	var workflowWrites []string
+	if err := tx.Table("harness_operations AS op").Joins("JOIN harness_steps AS s ON s.id=op.step_id").
+		Where("s.run_id=? AND s.kind=? AND s.effect=? AND op.status=? AND op.receipt=?", id, workflowStep, ExternalWrite, Running, workflowDispatched).Pluck("op.step_id", &workflowWrites).Error; err != nil {
+		return false, err
+	}
+	writes = append(writes, workflowWrites...)
 	uncertain := len(writes) > 0
 	if uncertain {
 		action = Canceled

@@ -15,6 +15,7 @@ import (
 
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/output_message"
 	"github.com/allotroper/floqex/api/library/logger"
 
 	"go.uber.org/zap"
@@ -263,6 +264,8 @@ type RunOption struct {
 type RunResult struct {
 	// 每个节点的执行结果
 	ByNode map[string]base.FinalResult
+	// Explicit, typed return fields from completed output messages only.
+	Fields map[string]any
 	// 有环或结构错误、或被取消的错误
 	Err error
 }
@@ -397,6 +400,11 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		return invalidGraph(errors.New("workflow has no nodes"))
 	}
 
+	if err := g.validateReturnFields(true); err != nil {
+		return invalidGraph(err)
+	}
+
+	resetReturnSources(id2node)
 	outEdges := make(map[string][]string, len(id2node))
 	inDegree := make(map[string]int, len(id2node))
 	for id := range id2node {
@@ -489,6 +497,14 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 			for _, in := range inp.Data {
 				if s, ok := in.Value.(string); ok {
 					add(s)
+				}
+			}
+		}
+		if out, ok := n.(*output_message.Node); ok {
+			for _, f := range out.ReturnFields {
+				if f.Source == "node" && !seen[f.NodeID] {
+					seen[f.NodeID] = true
+					refs = append(refs, f.NodeID)
 				}
 			}
 		}
@@ -910,8 +926,17 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		return RunResult{ByNode: results, Err: ctx.Err()}
 	}
 
+	fields, err := g.returnValues(results, skipped)
+	if err != nil {
+		stream.sendWorkflowFinishedEvent(runID, workflowID, "failed", err.Error(), results, map[string]any{})
+		stream.sendMessageEndEvent(nil)
+		return RunResult{ByNode: results, Err: err}
+	}
 	outFragments := assistantOutputFragments(g, results)
 	outObj := map[string]any{}
+	if opt.EmitOutputNodeEvents && len(fields) > 0 {
+		outObj["fields"] = fields
+	}
 	if len(outFragments) > 0 {
 		outObj["output"] = strings.Join(outFragments, "\n")
 	}
@@ -922,5 +947,5 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 	stream.sendWorkflowFinishedEvent(runID, workflowID, "succeeded", "", results, outObj)
 	stream.sendMessageEndEvent(nil)
 
-	return RunResult{ByNode: results, Err: nil}
+	return RunResult{ByNode: results, Fields: fields}
 }

@@ -4,7 +4,7 @@ import { ArrowLeft, Bot, ChevronRight, GitFork, MessageCircle, Network, Play, Pl
 import { useAuth } from '@/contexts/AuthContext'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
-import { harnessApi, harnessFailure, type HarnessDraft, type Role } from '@/api/harness'
+import { harnessApi, harnessFailure, type HarnessDraft, type Role, type WorkflowSpec } from '@/api/harness'
 import { workspaceApi, type Provider, type ReleasedApp } from '@/api/workspace'
 import { showToast } from '@/utils/toast'
 import Checkbox from '@/components/Checkbox'
@@ -15,10 +15,18 @@ import ApiResponseMode from '@/components/ApiResponseMode'
 import Select from '@/components/Select'
 import RoleSettings, { invalidField, sameSettings, type RolePanel } from './harness/RoleSettings'
 import RoleGraph from './harness/RoleGraph'
+import { cleanLayout } from './harness/boardActions'
+import { nodeRemoval } from './harness/nodeRemoval'
+import { bindingKey, disconnectedNodes, roleKey, type Point } from './harness/graphLayout'
+import WorkflowPicker from './harness/WorkflowPicker'
+import WorkflowNodeInspector, { type NodeEdit } from './harness/WorkflowNodeInspector'
 import RunProgress from './harness/RunProgress'
 import { publicText } from './harness/runStream'
 import TaskPolicy from './harness/TaskPolicy'
 import { useHarnessRun } from './harness/useHarnessRun'
+import ManualPicker, { useManualWorkflow } from './harness/ManualWorkflow'
+import { useWorkflows } from './harness/WorkflowForm'
+import { brokenReference, clearRoleBindings, manualMenu, newBinding, sameWorkflowBindings, withoutShared } from './harness/workflowBindings'
 import './harness/editor.css'
 
 const limits = [
@@ -29,7 +37,14 @@ const limits = [
 
 const researcher = { name: '调研员', prompt: '核对任务提供的资料，逐项列出关键事实、依据和还需要确认的信息。' }
 
-function validate(draft: HarnessDraft) {
+function validate(draft: HarnessDraft, runnable: boolean) {
+  if (runnable) {
+    const missing = disconnectedNodes(draft)
+    if (missing.length) {
+      const names = missing.slice(0, 4).map(n => '「' + n.name + '」').join('、')
+      return names + (missing.length > 4 ? '等 ' + missing.length + ' 个节点' : '') + '尚未连通，请完成连线后再调试或发布'
+    }
+  }
   const roles = [draft.root_role, ...draft.roles]
   for (const [key, label, upper] of limits) {
     const n = draft.limits[key]
@@ -49,8 +64,7 @@ function validate(draft: HarnessDraft) {
       depth.set(to, Math.max(d + 1, depth.get(to) ?? 0))
     }
   }
-  const detached = roles.find(r => !depth.has(r.id))
-  return detached ? `请在委派图中将「${detached.name}」与主智能体连接` : ''
+  return ''
 }
 
 export default function HarnessDetail() {
@@ -85,8 +99,14 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   const [reload, setReload] = useState(0)
   const [showPlazaLink, setShowPlazaLink] = useState(false)
   const [query, setQuery] = useState('')
+  const catalog = useWorkflows(workspace, app, 'catalog', true, reload)
+  const manual = useManualWorkflow(manualMenu(draft?.workflows, catalog.items))
+  const resetManual = manual.reset
   const task = useHarnessRun(workspace, app, 'debug')
-  const [panel, setPanel] = useState<'role' | 'graph' | 'limits' | 'debug'>(task.active ? 'debug' : 'role')
+  const [picker, setPicker] = useState<{ point?: Point }>()
+  const [nodeEdit, setNodeEdit] = useState<NodeEdit>()
+  const [nodeDirty, setNodeDirty] = useState(false)
+  const [panel, setPanel] = useState<'node' | 'path' | 'role' | 'graph' | 'limits' | 'debug'>(task.active ? 'debug' : 'role')
   const inspector = useRef<HTMLElement>(null)
   const followDebug = useRef(true)
   useLayoutEffect(() => {
@@ -97,8 +117,8 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     if (panel === 'debug' && task.run && el && followDebug.current) el.scrollTop = el.scrollHeight
   }, [panel, task.run])
   useLayoutEffect(() => {
-    if (panel === 'role' && inspector.current) inspector.current.scrollTop = 0
-  }, [panel, selected])
+    if (panel !== 'debug' && inspector.current) inspector.current.scrollTop = 0
+  }, [panel, selected, nodeEdit])
 
   const mounted = useRef(false)
   const api = harnessApi(workspace, app)
@@ -130,11 +150,16 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     ]).then(([meta, config, models]) => {
       if (ignore) return
       if (meta.data.data?.mode !== 'harness' || !config.data.data?.root_role) throw new Error('无法读取 Harness 草稿')
+      resetManual()
       setName(meta.data.data.name)
       setDraft(config.data.data)
       setRolePanels(new Map())
       setProviders(models.data.data ?? [])
       setSelected('root')
+      setNodeEdit(undefined)
+      setPicker(undefined)
+      setNodeDirty(false)
+      setPanel(prev => prev === 'node' ? 'graph' : prev)
       setConfirmation(undefined)
       setDirty(false)
       setShowPlazaLink(false)
@@ -147,14 +172,14 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
       setError(getApiErrorMessage(err, '加载草稿失败'))
     }).finally(() => { if (!ignore) setPending('') })
     return () => { ignore = true; mounted.current = false }
-  }, [workspace, app, reload])
+  }, [workspace, app, reload, resetManual])
 
   useEffect(() => {
-    if (!dirty) return
+    if (!dirty && !nodeDirty) return
     const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
-  }, [dirty])
+  }, [dirty, nodeDirty])
 
   if (task.denied) return <div className="he-state" role="alert">{task.error}<Link to="/apps">返回智能体</Link></div>
   if (!draft) return <div className="he-state" role="status">
@@ -166,10 +191,30 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   const roles = [data.root_role, ...data.roles]
   const role = roles.find(r => r.id === selected) ?? data.root_role
   const root = role.id === 'root'
-  const hasDelegations = data.delegations.some(edge => edge.from === role.id)
+  const hasDelegations = data.delegations.some(edge => edge.from === role.id) ||
+    data.pending_workflows?.some(chain => chain.from === roleKey(role.id)) === true
   const publishedGroup = '工作空间已发布的 Harness'
   const disabled = !!pending
-  const debug = panel === 'debug'
+  const debug = panel === 'debug' || panel === 'path'
+  const snapshot = !dirty && task.run?.origin === 'debug' && task.run.version_id === 'draft-' + data.revision
+    ? task.run : undefined
+  function switchView(proceed: () => void) {
+    if (!nodeDirty) return proceed()
+    setConfirmation({
+      title: '放弃未应用的节点修改？',
+      description: '如需保留修改，请取消切换，先在节点设置中点击「应用节点」。',
+      confirmText: '放弃修改',
+      onConfirm: () => {
+        setNodeDirty(false)
+        proceed()
+      },
+    })
+  }
+  function closeNode(bindingId?: string) {
+    setNodeDirty(false)
+    setNodeEdit(bindingId && nodeEdit ? { ...nodeEdit, bindingId } : undefined)
+    setPanel('graph')
+  }
   const rolePanel = rolePanels.get(role.id) ?? {}
   function changePanel(id: string, next: RolePanel) {
     setRolePanels(previous => new Map(previous).set(id, next))
@@ -177,7 +222,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
 
   function edit(next: HarnessDraft) {
     if (disabled) return
-    setDraft(next)
+    const cleaned = cleanLayout(next)
+    if (cleaned.workflows?.manual !== data.workflows?.manual) manual.reset()
+    setDraft(cleaned)
     setDirty(true)
     setError('')
     setShowPlazaLink(false)
@@ -193,22 +240,38 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     setPanel('role')
   }
 
-  function add(parent: string, preset?: Pick<Role, 'name' | 'prompt'>) {
+  function add(preset?: Pick<Role, 'name' | 'prompt'>, point?: Point) {
     if (data.roles.length >= 16) return
     let number = 1
     while (roles.some(r => r.id === `role_${number}`)) number++
-    const child = { id: `role_${number}`, name: `子智能体 ${number}`, prompt: '', required: true, provider_id: '', model_id: '', ...preset }
-    edit({ ...data, roles: [...data.roles, child], delegations: [...data.delegations, { from: parent, to: child.id }] })
-    select(child.id)
+    // A role ID can be reused after a deletion in the same unsaved draft.
+    // Explicit empty lists revoke any prior grants for that ID on save.
+    const child = { id: `role_${number}`, name: `子智能体 ${number}`, prompt: '', required: true, provider_id: '', model_id: '',
+      mcp_bindings: [], skill_bindings: [], workflows: { pre: [], tools: [], post: [] }, ...preset }
+    edit({ ...data, roles: [...data.roles, child], layout: point ? { ...data.layout, [child.id]: point } : data.layout })
+    setNodeEdit(undefined)
+    setSelected(child.id)
+    setPanel('graph')
+  }
+
+  function addWorkflow(spec: WorkflowSpec, point?: Point) {
+    if (disabled) return
+    const binding = { ...newBinding('handoff', spec), mode: 'replace', passed_field: undefined }
+    const next = [...data.pending_workflows ?? [], { workflows: [binding] }]
+    edit({ ...data, pending_workflows: next,
+      layout: point ? { ...data.layout, [bindingKey(binding.id)]: point } : data.layout })
+    setNodeEdit({ stage: 'handoff', pending: true, bindingId: binding.id })
+    setPanel('graph')
   }
 
   function changeTarget(id: string) {
     if (id && !role.app_id && (role.prompt || role.model_id || role.allow_temporary || role.mcp_bindings?.length ||
       role.skill_bindings?.length || role.allow_skill_drafts ||
+      Object.values(role.workflows ?? {}).some(list => list.length) || data.workflows?.tools?.some(row => row.role_ids?.includes(role.id)) ||
       role.model_params || Object.keys(rolePanel.inputs ?? {}).some(k => k !== 'timeout_seconds'))) {
       setConfirmation({
         title: '确认引用已发布的智能体？',
-        description: '引用后将清除当前角色的本地模型、参数、指令、MCP 工具和技能绑定，并关闭创建临时助手和技能草稿的权限。',
+        description: '引用后将清除当前角色的本地模型、参数、指令、MCP 工具、技能、工作流绑定和共享调用权限，并关闭创建临时助手和技能草稿的权限。',
         confirmText: '确认引用',
         onConfirm: () => applyTarget(id),
       })
@@ -221,30 +284,31 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     const target = targets.find(t => t.app_id === id)
     const name = target && role.name.startsWith('子智能体 ') ? target.name : role.name
     changePanel(role.id, { ...rolePanel, inputs: { timeout_seconds: rolePanel.inputs?.timeout_seconds } })
-    update({ name, prompt: '', provider_id: '', model_id: '', model_params: undefined, app_id: id || undefined,
+    const next = { ...role, name, prompt: '', provider_id: '', model_id: '', model_params: undefined, app_id: id || undefined,
       version_id: undefined, follow_latest: id ? false : undefined, allow_temporary: undefined, mcp_bindings: [],
-      skill_bindings: [], allow_skill_drafts: undefined })
+      skill_bindings: [], allow_skill_drafts: undefined, ...clearRoleBindings(role, data.workflows) }
+    edit({ ...data, workflows: withoutShared(data.workflows, role.id), roles: data.roles.map(r => r.id === role.id ? next : r) })
   }
 
-  function requestRemove() {
-    if (disabled || root) return
+  function requestRemove(key: string) {
+    if (disabled || debug || confirmation) return
+    const removal = nodeRemoval(data, key)
+    if (!removal) return
+    const { title, description, confirmText, roleId } = removal
     setConfirmation({
-      title: '确认删除子智能体？',
-      description: `将从当前草稿中移除「${role.name.trim() || '未命名子智能体'}」及其所有委派连线。${role.app_id ? '不会删除被引用的智能体。' : ''}`,
-      confirmText: '删除',
-      onConfirm: () => removeRole(role.id),
+      title, confirmText,
+      description: nodeDirty ? description + '当前节点设置中未应用的修改也会丢失。' : description,
+      onConfirm: () => {
+        if (roleId) {
+          const remaining = new Map(rolePanels)
+          remaining.delete(roleId)
+          setRolePanels(remaining)
+        }
+        edit(removal.draft)
+        closeNode()
+        if (roleId && roleId === selected) select(data.root_role.id)
+      },
     })
-  }
-
-  function removeRole(id: string) {
-    const layout = { ...data.layout }
-    delete layout[id]
-    const remaining = new Map(rolePanels)
-    remaining.delete(id)
-    setRolePanels(remaining)
-    edit({ ...data, layout, roles: data.roles.filter(r => r.id !== id),
-      delegations: data.delegations.filter(e => e.from !== id && e.to !== id) })
-    select('root')
   }
 
   function requestDiscard(action: 'leave' | 'reload') {
@@ -277,7 +341,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
       requestAnimationFrame(() => inspector.current?.querySelector<HTMLInputElement>('#he-role-name')?.focus())
       return
     }
-    const message = validate(data)
+    const message = validate(data, action !== '保存') || brokenReference(data)
     if (message) {
       setError(message)
       return
@@ -300,6 +364,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
         current = res.data.data
         if (!current?.root_role || current.revision <= data.revision) throw new Error('草稿版本未更新，请重新加载')
         if (!sameResponseMode(current, data)) throw new Error('API 响应方式未保存，请重新加载后重试')
+        if (!sameWorkflowBindings(data, current)) throw new Error('工作流绑定保存结果不一致，请重新加载后核对版本、顺序和输入映射')
+        if (Object.entries(data.layout ?? {}).some(([key, p]) => current.layout?.[key]?.x !== p.x || current.layout?.[key]?.y !== p.y))
+          throw new Error('画布位置保存结果不一致，请重新加载后核对')
         const saved = [current.root_role, ...current.roles]
         if (roles.some(item => !sameSettings(item, saved.find(r => r.id === item.id)))) {
           throw new Error('保存结果与角色设置不一致，请重新加载草稿后核对参数、工具和技能')
@@ -317,7 +384,10 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
         showToast(release.message?.trim() || '发布成功', 'success')
         return release.data
       }
-      if (action === '调试') await task.submit(query.trim(), current.revision)
+      if (action === '调试') {
+        const result = await task.submit(query.trim(), { revision: current.revision, workflow: manual.choice })
+        if (result) manual.reset()
+      }
     } catch (e) {
       if ([401, 403, 404].includes(harnessFailure(e))) {
         setDraft(undefined)
@@ -330,19 +400,19 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   }
 
   return (
-    <div className="he-editor" data-panel={panel}>
+    <div className="he-editor" data-panel={panel === 'path' ? 'graph' : panel}>
       <header className="he-top">
         <div className="he-title">
           <Link aria-label="返回智能体" to="/apps" onClick={e => {
-            if (!dirty || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
+            if ((!dirty && !nodeDirty) || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return
             e.preventDefault()
             requestDiscard('leave')
           }}><ArrowLeft size={19} /></Link>
           <span className="he-mark"><Bot size={22} /></span>
           <h1 title={name}>{name}</h1>
           <span className="he-type">Harness</span>
-          {dirty && !pending && <small>未保存</small>}
-          {showPlazaLink && (
+          {(dirty || nodeDirty) && !pending && <small>{nodeDirty ? '节点未应用' : '未保存'}</small>}
+          {showPlazaLink && !nodeDirty && (
             <Link className="he-plaza-link" to={`/plaza/apps/${app}/chat`} aria-label="前往广场对话" title="前往广场对话">
               <MessageCircle size={16} aria-hidden /><span>前往广场对话</span>
             </Link>
@@ -350,64 +420,103 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
         </div>
         <div className="he-actions">
           <button className="he-icon" disabled={disabled} title="重新加载草稿" aria-label="重新加载草稿"
-            onClick={() => dirty ? requestDiscard('reload') : setReload(n => n + 1)}><RefreshCw size={16} /></button>
-          <button className="btn btn-secondary" disabled={!dirty || disabled} onClick={() => void apply('保存')}><Save size={15} />{pending === '保存' ? '保存中…' : '保存'}</button>
-          <button className="btn btn-secondary" aria-pressed={debug} onClick={() => setPanel(debug ? 'role' : 'debug')}><Play size={15} />调试</button>
-          <PublishMenu key={reload} workspaceId={workspace} appId={app} disabled={disabled}
+            onClick={() => dirty || nodeDirty ? requestDiscard('reload') : setReload(n => n + 1)}><RefreshCw size={16} /></button>
+          <button className="btn btn-secondary" disabled={!dirty || nodeDirty || disabled} onClick={() => void apply('保存')}><Save size={15} />{pending === '保存' ? '保存中…' : '保存'}</button>
+          <button className="btn btn-secondary" aria-pressed={debug} onClick={() => switchView(() => setPanel(debug ? 'role' : 'debug'))}><Play size={15} />调试</button>
+          <PublishMenu key={reload} workspaceId={workspace} appId={app} disabled={disabled || nodeDirty}
             responseSettings={data} dirty={dirty} publishing={pending === '发布'} onPublish={() => apply('发布')} />
         </div>
       </header>
       {error && <div className="he-notice" role="alert">{error}</div>}
       <nav className="he-mobile" aria-label="编辑视图">
-        <button aria-pressed={panel === 'role'} onClick={() => setPanel('role')}><Users size={15} />角色</button>
-        <button aria-pressed={panel === 'graph'} onClick={() => setPanel('graph')}><Network size={15} />委派图</button>
-        <button aria-pressed={panel === 'limits'} onClick={() => setPanel('limits')}><SlidersHorizontal size={15} />运行策略</button>
+        <button aria-pressed={panel === 'role'} onClick={() => switchView(() => setPanel('role'))}><Users size={15} />角色</button>
+        <button aria-pressed={panel === 'graph' || panel === 'path' || panel === 'node'} onClick={() => switchView(() => setPanel('graph'))}><Network size={15} />编排画布</button>
+        <button aria-pressed={panel === 'limits'} onClick={() => switchView(() => setPanel('limits'))}><SlidersHorizontal size={15} />运行策略</button>
       </nav>
       <div className="he-layout">
         <aside className="he-roles">
           <div className="he-section"><h2>协作角色 <small>{roles.length}</small></h2>
-            <button className="he-icon" onClick={() => add('root')} disabled={disabled || data.roles.length >= 16}
+            <button className="he-icon" onClick={() => switchView(() => add())} disabled={disabled || data.roles.length >= 16}
               title="添加子智能体" aria-label="添加子智能体"><Plus size={18} /></button>
           </div>
           <div className="he-list">
-            {roles.map(r => <button key={r.id} aria-pressed={panel === 'role' && r.id === selected} onClick={() => select(r.id)}>
+            {roles.map(r => <button key={r.id} aria-pressed={panel === 'role' && r.id === selected} onClick={() => switchView(() => select(r.id))}>
               {r.id === 'root' ? <Bot size={18} /> : <GitFork size={17} />}
               <span>{r.name || '未命名'}</span><ChevronRight size={14} />
             </button>)}
           </div>
-          <button className="he-add" onClick={() => add('root')} disabled={disabled || data.roles.length >= 16}>
+          <button className="he-add" onClick={() => switchView(() => add())} disabled={disabled || data.roles.length >= 16}>
             <Plus size={15} />添加角色
           </button>
           <div className="he-presets"><small>快速添加</small>
-            <button aria-label="快速添加调研员" onClick={() => add('root', researcher)} disabled={disabled || data.roles.length >= 16}>
+            <button aria-label="快速添加调研员" onClick={() => switchView(() => add(researcher))} disabled={disabled || data.roles.length >= 16}>
               <Plus size={13} />{researcher.name}
             </button>
           </div>
-          <button className="he-settings" aria-pressed={panel === 'limits'} onClick={() => setPanel('limits')}>
+          <button className="he-settings" aria-pressed={panel === 'limits'} onClick={() => switchView(() => setPanel('limits'))}>
             <SlidersHorizontal size={17} />运行策略<ChevronRight size={14} />
           </button>
         </aside>
         <div className="he-graph">
-          <RoleGraph draft={data} selected={role.id} onSelect={panel === 'graph' ? setSelected : select} onChange={edit} disabled={disabled} />
+          <RoleGraph draft={data} specs={catalog.items} selected={role.id} onRemove={requestRemove}
+            onAddRole={point => switchView(() => add(undefined, point))}
+            onAddWorkflow={point => {
+              const count = data.pending_workflows?.reduce((sum, row) => sum + row.workflows.length, 0) ?? 0
+              if (count >= 256) return showToast('待连接的工作流已达到 256 个，请先完成部分连线')
+              setPicker({ point })
+            }}
+            onPending={bindingId => switchView(() => {
+              setNodeEdit({ stage: 'handoff', bindingId, pending: true })
+              setPanel('node')
+            })}
+            onArrange={(next, inspect) => switchView(() => {
+              if (next !== data) edit(next)
+              setNodeEdit(inspect)
+              if (inspect?.roleId) setSelected(inspect.roleId)
+              setPanel(inspect ? 'node' : 'graph')
+            })}
+            selectedBinding={panel === 'node' || panel === 'graph' ? nodeEdit?.bindingId : undefined}
+            onSelect={id => switchView(() => {
+              setNodeEdit(undefined)
+              select(id)
+            })} onChange={edit} disabled={disabled}
+            onEdit={next => {
+              if (panel === 'node' && nodeEdit?.stage === next.stage && nodeEdit.roleId === next.roleId && nodeEdit.from === next.from &&
+                nodeEdit.bindingId === next.bindingId && nodeEdit.index === next.index) return
+              switchView(() => {
+                setNodeEdit(next)
+                if (next.roleId) setSelected(next.roleId)
+                setPanel('node')
+              })
+            }}
+            debug={debug} staleRun={debug && !!task.run && !snapshot} run={debug ? snapshot : undefined}
+            onDebug={show => setPanel(show ? 'debug' : 'graph')} />
         </div>
         <aside className="he-inspector" ref={inspector} onScroll={({ currentTarget: el }) => {
           if (debug) followDebug.current = el.scrollHeight - el.clientHeight - el.scrollTop < 64
         }}>
           <div className="he-section">
-            <h2>{debug ? '草稿调试' : panel === 'limits' ? '运行策略' : root ? '主智能体' : '子智能体'}</h2>
-            {(debug || panel === 'limits') ? <button className="he-icon" aria-label="返回角色设置" onClick={() => setPanel('role')}><X size={17} /></button>
+            <h2>{panel === 'node' ? '节点设置' : debug ? '草稿调试' : panel === 'limits' ? '运行策略' : root ? '主智能体' : '子智能体'}</h2>
+            {panel === 'node' ? <button className="he-icon" aria-label="关闭节点设置" onClick={() => switchView(() => closeNode())}><X size={17} /></button>
+              : (debug || panel === 'limits') ? <button className="he-icon" aria-label="返回角色设置" onClick={() => switchView(() => setPanel('role'))}><X size={17} /></button>
               : !root && <button className="he-icon he-delete" disabled={disabled} aria-label="删除角色" title="删除角色"
-                onClick={requestRemove}><Trash2 size={16} /></button>}
+                onClick={() => requestRemove(roleKey(role.id))}><Trash2 size={16} /></button>}
           </div>
-          {debug ? <div className="he-fields">
+          {panel === 'node' && nodeEdit ? <WorkflowNodeInspector draft={data} edit={nodeEdit} catalog={catalog}
+            change={edit} disabled={disabled} close={closeNode} onRemove={requestRemove} onModify={() => setNodeDirty(true)} /> : debug ? <div className="he-fields">
             <label>测试任务<textarea rows={4} value={query} placeholder="输入要交给主智能体的任务" onChange={e => setQuery(e.target.value)} /></label>
             <div className="he-select-field">
               <label htmlFor="he-task-policy">本次任务失败时</label>
               <TaskPolicy id="he-task-policy" task={task} />
             </div>
-            <button className="btn btn-primary" disabled={!query.trim() || task.busy || task.active || disabled} onClick={() => void apply('调试')}>
+            {!!data.workflows?.manual?.length && catalog.error &&
+              <div role="alert">{catalog.error} <button className="he-link" onClick={catalog.retry}>重试</button></div>}
+            <ManualPicker state={manual} disabled={disabled || task.busy || task.active} />
+            <button className="btn btn-primary" disabled={!!manual.choice && !manual.current || !query.trim() || task.busy || task.active || disabled} onClick={() => void apply('调试')}>
               <Play size={15} />{dirty ? '保存并运行' : '开始运行'}</button>
             {task.run?.query && <div className="he-answer"><h3>任务</h3>{task.run.query}</div>}
+            {snapshot && <button type="button" className="btn btn-secondary he-mobile-path" onClick={() => setPanel('path')}>
+              <Network size={15} />查看调试路径</button>}
             <RunProgress task={task} />
             {task.run?.answer && !task.active && <div className="he-answer"><h3>{task.run.status === 'succeeded' ? '运行结果' : '部分结果'}</h3>{publicText(task.run.answer)}</div>}
           </div> : panel === 'limits' ? <fieldset className="he-fields" disabled={disabled}>
@@ -455,10 +564,15 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
             </>}
             <RoleSettings key={role.id} role={role} workspace={workspace} providers={providers} setProviders={setProviders}
               panel={rolePanel} changePanel={next => changePanel(role.id, next)} update={update} disabled={disabled}
-              canAdd={data.roles.length < 16} onAdd={() => add(role.id)} />
+              canAdd={data.roles.length < 16} onAdd={() => add()} />
           </fieldset>}
         </aside>
       </div>
+      {picker && <WorkflowPicker catalog={catalog} onClose={() => setPicker(undefined)}
+        onPick={spec => {
+          setPicker(undefined)
+          switchView(() => addWorkflow(spec, picker.point))
+        }} />}
       {confirmation && <ConfirmDialog
         open
         {...confirmation}

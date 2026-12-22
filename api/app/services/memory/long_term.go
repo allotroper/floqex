@@ -27,6 +27,7 @@ const (
 )
 
 type LongTermWriteOption struct {
+	Scope         string
 	SummaryModel  SummaryModelConfig
 	DedupTopK     int
 	DedupMinScore float32
@@ -44,6 +45,10 @@ func WriteLongTermMemory(
 	workspaceID, appID, userID, content string,
 	opt LongTermWriteOption,
 ) (LongTermWriteResult, error) {
+	scope := opt.Scope
+	if scope == "" {
+		scope = deepmemory.ScopeMemory
+	}
 	content = strings.TrimSpace(content)
 	if content == "" {
 		return LongTermWriteResult{}, fmt.Errorf("content is required")
@@ -72,7 +77,7 @@ func WriteLongTermMemory(
 		ctx,
 		workspaceID,
 		appID,
-		deepmemory.ScopeMemory,
+		scope,
 		deepmemory.SourceTypeUser,
 		userID,
 		facts,
@@ -88,7 +93,7 @@ func WriteLongTermMemory(
 		return LongTermWriteResult{SkippedReason: "duplicate"}, nil
 	}
 	if matched && bestScore >= updateScore && strings.TrimSpace(bestDoc.MetaData.DocumentId) != "" {
-		seg, err := getLongTermSegmentByNodeID(ctx, workspaceID, appID, userID, bestDoc.MetaData.DocumentId)
+		seg, err := getLongTermSegmentByNodeID(ctx, workspaceID, appID, scope, userID, bestDoc.MetaData.DocumentId)
 		if err != nil {
 			return LongTermWriteResult{}, err
 		}
@@ -105,7 +110,7 @@ func WriteLongTermMemory(
 	lib, seg, err := AddSegmentWithLibrary(
 		ctx,
 		workspaceID, appID, userID,
-		deepmemory.ScopeMemory, deepmemory.SourceTypeUser, userID,
+		scope, deepmemory.SourceTypeUser, userID,
 		0,
 		deepmemory.SegmentTypeLongFact, facts, nil, nil, json.RawMessage("[]"),
 		true,
@@ -166,7 +171,7 @@ func pickBestLongTermMatch(docs []document.Document) (document.Document, float32
 	return best, bestScore, found
 }
 
-func getLongTermSegmentByNodeID(ctx context.Context, workspaceID, appID, userID, nodeID string) (*core_memory_segment.CoreMemorySegment, error) {
+func getLongTermSegmentByNodeID(ctx context.Context, workspaceID, appID, scope, userID, nodeID string) (*core_memory_segment.CoreMemorySegment, error) {
 	var seg core_memory_segment.CoreMemorySegment
 	err := database.DB.WithContext(ctx).
 		Model(&core_memory_segment.CoreMemorySegment{}).
@@ -178,7 +183,7 @@ func getLongTermSegmentByNodeID(ctx context.Context, workspaceID, appID, userID,
 		).
 		Where(
 			"l.workspace_id = ? AND l.app_id = ? AND l.scope = ? AND l.source_type = ? AND l.source_id = ? AND l.enable = ?",
-			workspaceID, appID, deepmemory.ScopeMemory, deepmemory.SourceTypeUser, userID, true,
+			workspaceID, appID, scope, deepmemory.SourceTypeUser, userID, true,
 		).
 		First(&seg).Error
 	if err != nil {

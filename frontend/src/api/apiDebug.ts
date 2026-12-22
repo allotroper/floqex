@@ -1,3 +1,4 @@
+import { parseValue } from './workflowValue'
 import type { ApiResponseSettings, ReleasedAgent, WorkflowInputField } from './apiManagement'
 import { streamEvents } from './sse'
 
@@ -42,38 +43,6 @@ interface DebugBody {
   inputs?: Record<string, unknown>
 }
 
-const formats = {
-  string: '不含空字符的文本', int: '安全整数', float: '有限数字',
-  bool: 'true 或 false', array: 'JSON 数组', object: 'JSON 对象',
-}
-const unsafeNumber = Symbol('unsafe JSON number')
-
-function parseValue(type: WorkflowInputField['type'], raw: string): unknown {
-  if (type === 'string') return raw.includes('\0') ? undefined : raw
-  if (type === 'int' && !/^-?(0|[1-9]\d*)$/.test(raw.trim())) return undefined
-  try {
-    const value: unknown = JSON.parse(raw.trim())
-    if (type === 'int' && Number.isSafeInteger(value)) return value
-    if (type === 'float' && Number.isFinite(value)) return value
-    if (type === 'bool' && typeof value === 'boolean') return value
-    if ((type === 'array' && Array.isArray(value)) ||
-      (type === 'object' && value !== null && typeof value === 'object' && !Array.isArray(value))) {
-      // Check every nested number before JSON would silently turn Infinity
-      // into null. The same pass catches excessive nesting in request examples.
-      let unsafe = false
-      JSON.stringify({ inputs: { value } }, (_, item: unknown) => {
-        if (typeof item === 'number' && (!Number.isFinite(item) || (Number.isInteger(item) && !Number.isSafeInteger(item)))) {
-          unsafe = true
-        }
-        return item
-      })
-      return unsafe ? unsafeNumber : value
-    }
-  } catch {
-    return undefined
-  }
-}
-
 function requestBody(params: DebugParams) {
   const body: DebugBody = { query: params.query }
   if (params.conversationId.trim()) body.conversation_id = params.conversationId.trim()
@@ -103,10 +72,11 @@ function requestBody(params: DebugParams) {
       if (required) error ||= '请填写必填参数「' + name + '」。'
       continue
     }
-    const value = parseValue(type, raw)
-    if (value === undefined) error ||= '参数「' + name + '」应为' + formats[type] + '。'
-    else if (value === unsafeNumber) error ||= '参数「' + name + '」中的数字超出安全范围，请将超长 ID 写成字符串。'
-    else values.set(name, value)
+    try {
+      values.set(name, parseValue({ name, type }, raw))
+    } catch (err) {
+      error ||= (err as Error).message
+    }
   }
   for (const name of drafts.keys()) error ||= '当前工作流不接受参数「' + name + '」。'
   if (values.size) body.inputs = Object.fromEntries(values)

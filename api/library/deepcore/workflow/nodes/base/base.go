@@ -94,3 +94,5 @@ func (node *Node) Convert() WorkflowNode {
 func (node *Node) Run(ctx context.Context) NodeRunResult {
 	return NodeRunResult{}
 }
+
+func (node *Node) DeclaredOutputs() *Outputs { return node.Outputs }

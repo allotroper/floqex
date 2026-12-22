@@ -26,15 +26,16 @@ const (
 )
 
 type Submission struct {
-	ExpectedGrants *[]string   `json:"expected_skill_grants,omitempty"`
-	SkipPersonal   bool        `json:"skip_personal_skills,omitempty"`
-	PersonalSkills []Selection `json:"personal_skills,omitempty"`
-	ExcludedSkills []string    `json:"excluded_skills,omitempty"`
-	RequestID      string      `json:"request_id"`
-	Query          string      `json:"query"`
-	ConversationID string      `json:"conversation_id,omitempty"`
-	DraftRevision  int64       `json:"draft_revision,omitempty"`
-	FailurePolicy  string      `json:"failure_policy,omitempty"`
+	Workflow       *cfg.WorkflowChoice `json:"workflow,omitempty"`
+	ExpectedGrants *[]string           `json:"expected_skill_grants,omitempty"`
+	SkipPersonal   bool                `json:"skip_personal_skills,omitempty"`
+	PersonalSkills []Selection         `json:"personal_skills,omitempty"`
+	ExcludedSkills []string            `json:"excluded_skills,omitempty"`
+	RequestID      string              `json:"request_id"`
+	Query          string              `json:"query"`
+	ConversationID string              `json:"conversation_id,omitempty"`
+	DraftRevision  int64               `json:"draft_revision,omitempty"`
+	FailurePolicy  string              `json:"failure_policy,omitempty"`
 }
 
 func validID(id string) bool {
@@ -161,18 +162,27 @@ func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin str
 			config.FailurePolicy = in.FailurePolicy
 		}
 		state := newState(config, in.Query, history)
+		if err = state.chooseWorkflow(in.Workflow, origin); err != nil {
+			return err
+		}
 		if err = state.pin(tx, member, origin); err != nil {
 			return err
 		}
 		if origin == model.OriginPlaza && session.ConversationID != nil {
+			if state.Flows != nil && state.Flows.Manual != nil && state.Flows.Manual.Mode == "direct" {
+				in.SkipPersonal = true
+			}
 			if err = state.selectSkills(tx, r, *session.ConversationID, in); err != nil {
 				return err
 			}
 		}
-		if err := state.scheduleTurn(r.ID, "root", ""); err != nil {
+		if err := state.beginTask(r.ID, "root", in.Query); err != nil {
 			return err
 		}
 		session.State, err = state.encode()
+		if errors.Is(err, errBudget) {
+			return fmt.Errorf("%w: 任务步骤或状态超出运行限制", cfg.ErrInvalid)
+		}
 		if err != nil {
 			return err
 		}

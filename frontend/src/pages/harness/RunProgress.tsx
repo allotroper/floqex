@@ -18,6 +18,8 @@ const states: Record<string, string> = {
   waiting_approval: '等待审批',
 }
 const errors: Record<string, string> = {
+  workflow_rejected: '工作流校验或审核未通过', workflow_failed: '工作流执行失败，请检查绑定和版本',
+  workflow_input: '工作流输入无效，请核对参数和字段映射',
   skill_unavailable: '技能已停用或内容不可用，请核对绑定版本', sandbox_unavailable: '隔离沙箱不可用，脚本未执行',
   sandbox_cleanup: '沙箱清理失败，请联系管理员', script_failed: '技能脚本执行失败', size_limit: '返回内容超出限制',
   budget_exceeded: '本次任务已达到运行上限', model_error: '模型调用失败，请检查模型配置',
@@ -26,6 +28,11 @@ const errors: Record<string, string> = {
   approval_rejected: '工具调用已被拒绝', approval_expired: '工具调用审批已过期',
   mcp_unavailable: 'MCP 工具不可用，请检查服务、授权和绑定版本', mcp_credentials_required: '需要设置个人 MCP 凭据',
   mcp_error: 'MCP 工具调用失败', write_unconfirmed: '写入结果尚未核实。请联系服务方核对原操作，避免重复执行。',
+}
+
+const workflowPhases = {
+  harness_pre: '输入处理', role_pre: '角色输入', manual: '手动调用', tool: '智能体调用',
+  handoff: '角色间工作流', role_post: '角色输出', harness_post: '交付处理',
 }
 
 function roleName(step?: HarnessStep) {
@@ -136,8 +143,10 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
       const first = tasks.get(step.task_id) === step
       const parent = step.parent_id && first ? roleName(tasks.get(step.parent_id)) : ''
       const assignment = parent ? publicText(step.assignment) : ''
-      const done = step.status === 'succeeded' || step.status === 'success'
-      const writing = run.status === 'running' && step.status === 'running'
+      const flow = step.workflow
+      const rejected = flow?.rejected && (flow.phase.endsWith('_post') ? '审核未通过' : '校验未通过')
+      const done = !rejected && (step.status === 'succeeded' || step.status === 'success')
+      const writing = !rejected && run.status === 'running' && step.status === 'running'
       // The canonical final answer has its own chat bubble (or debug result).
       const final = !step.parent_id && index === steps.length - 1 && run.status === 'succeeded' && !!run.answer
       const known = ['agent.turn', 'model', 'llm'].includes(step.kind)
@@ -145,8 +154,10 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
       const text = final || !known ? '' : publicText(step.text)
       const thinking = known && step.thinking
       const status = run.status === 'paused' && !done && step.status === 'running' ? 'paused' : step.status
+      const liveLabel = tool || flow ? '调用中' : step.skill_name ? '处理中' : '生成中'
+      const label = !flow && final && steps.length > 1 ? '已汇总' : states[status] || '处理中'
       return (
-        <li key={step.position} data-state={step.status} data-tone={colors.get(step.role_id)}>
+        <li key={step.position} data-state={rejected ? 'failed' : step.status} data-tone={colors.get(step.role_id)}>
           <span className="hr-avatar" aria-hidden>{step.parent_id ? <UserRound size={15} /> : <Bot size={16} />}</span>
           <div className="hr-content">
             <div className="hr-byline">
@@ -154,7 +165,7 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
               <strong>{roleName(step)}</strong>
               <span className="hr-state">
                 {done && <Check size={13} aria-hidden />}
-                {writing ? (tool ? '调用中' : step.skill_name ? '处理中' : '生成中') : final && steps.length > 1 ? '已汇总' : states[status] || '处理中'}
+                {rejected || (writing ? liveLabel : label)}
               </span>
             </div>
             {assignment && <div className="hr-assignment">{assignment}</div>}
@@ -164,11 +175,16 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
               {step.draft_id && done && <div><Link to={'/skills?skill=' + encodeURIComponent(step.draft_id)}>查看技能草稿</Link> · 待本人确认后启用</div>}
             </div>}
             {tool && <ToolCall step={step} task={task} />}
+            {flow && <div className="hr-tool">
+              <strong>{workflowPhases[flow.phase]} · {flow.name}</strong>
+              <div>工作流版本 {flow.version_id}{flow.reused && ' · 已复用上游结果'}
+                {flow.duration_ms != null && ' · 耗时 ' + flow.duration_ms + ' 毫秒'}</div>
+            </div>}
             {thinking && <Thinking text={thinking} writing={writing} hasReply={!!text} />}
             {text && <div className="hr-output" data-writing={writing}>{text}</div>}
             {writing && !text && !thinking && <span className="hr-dots" aria-hidden><i /><i /><i /></span>}
             {writing && <span id={panel + '-live-' + step.position} className="hr-live-end" aria-hidden />}
-            {!known && !tool && !step.skill_name && <small>历史步骤</small>}
+            {!known && !tool && !flow && !step.skill_name && <small>历史步骤</small>}
           </div>
         </li>
       )
@@ -194,10 +210,12 @@ function RunPanel({ run, task, children }: { run: HarnessRun; task?: LiveTask; c
     </div>
     {children}
     {run.status === 'failed' && <p role="alert">{errors[run.error_code] || '本次任务执行失败'}
+      {run.error_code === 'workflow_rejected' && run.workflow_reason && ' · ' + publicText(run.workflow_reason)}
       {run.error_code === 'mcp_credentials_required' && <> · <Link to="/mcp" target="_blank" rel="noopener noreferrer">设置我的凭据</Link></>}
     </p>}
     {run.status === 'needs_reconciliation' && <p>{errors[run.error_code] || '操作结果尚未确认，请联系管理员核对后再继续。'}</p>}
     <div id={id} hidden={!expanded}>
+      {expanded && run.previews_hidden && <p>已隐藏中间内容，仅展示最终结果。</p>}
       {expanded && count > 0 && <Transcript run={run} panel={id} task={task} />}
     </div>
   </section>
@@ -216,8 +234,7 @@ export function HistoricalRun({ workspace, app, conversation, id }: {
     const controller = new AbortController()
     harnessApi(workspace, app).run(id, controller.signal).then(({ data }) => {
       if (controller.signal.aborted) return
-      checkRun(data.data, 'plaza', id, conversation)
-      setRun(data.data)
+      setRun(checkRun(data.data, 'plaza', id, conversation))
     }).catch(() => {
       if (controller.signal.aborted) return
       setError(true)

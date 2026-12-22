@@ -28,6 +28,9 @@ type Node struct {
 	Language       string `json:"language"`
 	Code           string `json:"code"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
+
+	// Explicit returns must come from the top level, not a legacy flattened alias.
+	ReturnFields map[string]bool `json:"-"`
 }
 
 const defaultPythonCode = `def main(args: Args) -> Output:
@@ -106,7 +109,9 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 				setOrAppendOutput(out, k, v)
 			}
 			for k, v := range flattenLeafObject(obj) {
-				setOrAppendOutput(out, k, v)
+				if !node.ReturnFields[k] {
+					setOrAppendOutput(out, k, v)
+				}
 			}
 		}
 

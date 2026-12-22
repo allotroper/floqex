@@ -25,6 +25,12 @@ func PublishAppWorkflow(app core_app.CoreApp, userID string) (core_app_release.C
 		return core_app_release.CoreAppRelease{}, err
 	}
 
+	if appWorkflow.GraphData == nil {
+		return core_app_release.CoreAppRelease{}, errors.New("workflow graph is empty")
+	}
+	if err := appWorkflow.GraphData.ValidateReturnFields(); err != nil {
+		return core_app_release.CoreAppRelease{}, err
+	}
 	graphRaw, err := workflowGraphRaw(appWorkflow)
 	if err != nil {
 		return core_app_release.CoreAppRelease{}, err

@@ -1,6 +1,7 @@
 package harness
 
 import (
+	"errors"
 	"slices"
 	"strings"
 
@@ -8,6 +9,7 @@ import (
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/allotroper/floqex/api/app/services/skills"
 	"github.com/allotroper/floqex/api/app/services/toolruntime"
+	wf "github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"gorm.io/gorm"
 )
 
@@ -16,6 +18,10 @@ import (
 type applicationRef struct{ AppID, VersionID string }
 
 func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
+	workflowVersions := map[string]string{}
+	if err := a.pinTeamWorkflows(tx, scope, &a.Config, workflowVersions); err != nil {
+		return err
+	}
 	a.SkillNames = map[string]string{}
 	a.References = make(map[string]applicationRef)
 	floating := make(map[string]string)
@@ -46,7 +52,13 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 			return cfg.ErrInvalid
 		}
 		a.References[r.ID] = applicationRef{AppID: r.AppID, VersionID: version}
+		c.Workflows.Manual = nil
+		if err := a.pinTeamWorkflows(tx, scope, &c, workflowVersions); err != nil {
+			return err
+		}
 		root := c.RootRole
+		root.Workflows.Pre = append(c.Workflows.Pre, root.Workflows.Pre...)
+		root.Workflows.Post = append(root.Workflows.Post, c.Workflows.Post...)
 		root.ID, root.Name, root.Required = r.ID, r.Name, r.Required
 		// An alias may shorten a published role's limit but never relax it.
 		if r.TimeoutSeconds > 0 && (root.TimeoutSeconds == 0 || r.TimeoutSeconds < root.TimeoutSeconds) {
@@ -60,7 +72,8 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 			return r.ID + "." + id
 		}
 		for _, e := range c.Delegations {
-			a.Config.Delegations = append(a.Config.Delegations, cfg.Delegation{From: alias(e.From), To: alias(e.To)})
+			e.From, e.To = alias(e.From), alias(e.To)
+			a.Config.Delegations = append(a.Config.Delegations, e)
 		}
 		for _, child := range c.Roles {
 			child.ID = alias(child.ID)
@@ -75,6 +88,16 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 		if err := expand(i, []string{scope.AppID}); err != nil {
 			return err
 		}
+	}
+	// Compute this once after expanding all referenced teams. Even a
+	// workflow-free sequence needs a cursor to collect its child results.
+	schema, private := delegationSchema(a.Config.Delegations)
+	a.Schema = schema
+	if private {
+		if a.Flows == nil {
+			a.Flows = &workflowPlan{}
+		}
+		a.Flows.Private = true
 	}
 	// Freeze tool references on this run copy only, including expanded roles.
 	versions := make(map[string]string)
@@ -129,6 +152,15 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 // Recheck that every pinned target is still available. A later release may
 // change the current version but must never switch the active run's snapshot.
 func (a *agentState) checkReferences(tx *gorm.DB, scope model.Scope) error {
+	if a.Flows != nil {
+		err := wf.CheckVersions(tx, scope.WorkspaceID, a.Flows.Specs)
+		if errors.Is(err, wf.ErrConfiguration) {
+			return ErrDenied
+		}
+		if err != nil {
+			return err
+		}
+	}
 	for _, ref := range a.References {
 		var n int64
 		err := tx.Table("core_app_versions AS v").

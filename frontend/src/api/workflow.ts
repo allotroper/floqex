@@ -1,3 +1,4 @@
+import { canonical, parseValue } from './workflowValue'
 import { api, postStream, type ApiResponse } from './client'
 import type { ApiResponseSettings } from './apiManagement'
 import type { AppReleaseInfo } from './workspace'
@@ -14,6 +15,15 @@ export interface WorkflowNodeInput {
   type: string
   value?: unknown
   required?: boolean
+}
+
+export interface WorkflowReturnField {
+  name: string
+  type: string
+  source: 'constant' | 'node'
+  value?: unknown
+  node_id?: string
+  field?: string
 }
 
 export interface WorkflowNodeOutput {
@@ -42,6 +52,7 @@ export interface WorkflowNode extends ApiResponseSettings {
   icon_svg?: string
   inputs?: { data: WorkflowNodeInput[] }
   outputs?: { data: WorkflowNodeOutput[] }
+  return_fields?: WorkflowReturnField[]
   intent_matching?: { intent: string; node_id: string }[]
   skill_bindings?: SkillBinding[]
   position?: WorkflowNodePosition
@@ -109,13 +120,67 @@ export function migrateLegacyStartNodeFields(graph: WorkflowGraph): WorkflowGrap
           inputs: {
             data: hasOutput ? data : [...data, { name: 'output', type: 'string', value: '' }],
           },
-          outputs: { data: [] },
+          // Keep declarations separate from historical output metadata.
+          return_fields: next.return_fields ?? [],
         }
       }
 
       return next
     }),
   }
+}
+
+/** Preserve constants as text while editing JSON, and validate before saving. */
+export function typedReturnFields(graph: WorkflowGraph): WorkflowGraph {
+  const names = new Set<string>()
+  return {
+    ...graph,
+    nodes: graph.nodes.map(node => {
+      if (node.slug !== 'output_message' || !node.return_fields?.length) return node
+      const return_fields = node.return_fields.map(field => {
+        const { name, type } = field
+        if (!name.trim() || name !== name.trim() || names.has(name)) throw new Error('返回字段名称不能为空或重复，请检查「' + name + '」')
+        names.add(name)
+        if (field.source === 'node') {
+          const upstream = graph.nodes.find(n => n.id === field.node_id)
+          const params = upstream?.slug === 'start' ? upstream.inputs?.data : upstream?.outputs?.data
+          if (!params?.some(o => o.name === field.field && (o.type || 'string') === type)) {
+            throw new Error('返回字段「' + name + '」的来源无效，请检查上游字段和类型')
+          }
+          return field
+        }
+        if (field.value == null) throw new Error('请为返回字段「' + name + '」设置常量')
+        const text = typeof field.value === 'string' ? field.value : JSON.stringify(field.value)
+        return { name, type, source: 'constant' as const, value: parseValue(field, text) }
+      })
+      return { ...node, return_fields }
+    }),
+  }
+}
+
+export function sameReturnFields(draft: WorkflowGraph, saved?: WorkflowGraph) {
+  const fields = (g: WorkflowGraph) => JSON.stringify(canonical(Object.fromEntries(g.nodes
+    .filter(n => n.slug === 'output_message' && n.return_fields?.length)
+    .map(n => [n.id, n.return_fields]))))
+  return !!saved && fields(draft) === fields(saved)
+}
+
+// The debug form uses text boxes. Send native types for structured outputs
+// and exclude stale values left by renamed or deleted start parameters.
+export function workflowDebugInputs(graph: WorkflowGraph, raw: Record<string, string>) {
+  if (!graph.nodes.some(node => node.return_fields?.length)) return raw
+  const fields = graph.nodes.find(n => n.slug === 'start')?.inputs?.data ?? []
+  const values = new Map(Object.entries(raw))
+  const data = fields.flatMap(f => {
+    const text = values.get(f.name) ?? ''
+    const type = f.type || 'string'
+    if (type !== 'string' && !text.trim()) {
+      if (f.required) throw new Error('请填写开始参数「' + f.name + '」')
+      return []
+    }
+    return [{ name: f.name, type, value: parseValue({ name: f.name, type }, text) }]
+  })
+  return { data }
 }
 
 export interface WorkflowDraws {
@@ -179,6 +244,7 @@ interface StreamHandlers {
   onConversation: (id: string) => void
   onMessage: (chunk: string) => void
   onNodes: (nodes: WorkflowRunNode[]) => void
+  onFields?: (fields: Record<string, unknown>) => void
 }
 
 type RunResult = {
@@ -216,6 +282,8 @@ export async function consumeWorkflowStream(response: Response, handlers: Stream
           result = { status: 'canceled', message: '运行已取消' }
         } else if (data?.status === 'succeeded' && !data.error && !event.error &&
           !nodes.some((n) => n.status === 'failed' || n.status === 'canceled')) {
+          const fields = data.outputs?.fields
+          if (fields && typeof fields === 'object' && !Array.isArray(fields)) handlers.onFields?.(fields as Record<string, unknown>)
           result = { status: 'succeeded', message: '' }
         } else {
           result = { status: 'failed', message: '运行失败，请重试', detail }

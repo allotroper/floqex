@@ -1,12 +1,17 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react'
 import { CircleAlert, LocateFixed, ChevronRight } from 'lucide-react'
 import { getNodeFailures, isFailureCurrent, type NodeFailure } from './workflowFailures'
+import WorkflowReturnFields from './WorkflowReturnFields'
+import { showToast } from '@/utils/toast'
 import { NodeProgress, workflowProgress } from './WorkflowRunProgress'
 import SkillBindings from './skills/SkillBindings'
 import { useParams, Link, useNavigate } from 'react-router-dom'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import {
   workflowApi,
+  typedReturnFields,
+  sameReturnFields,
+  workflowDebugInputs,
   consumeWorkflowStream,
   type WorkflowRunNode,
   migrateLegacyStartNodeFields,
@@ -925,7 +930,7 @@ function NodeEditorPanel({
     const currentNames = (node.outputs?.data ?? []).map((o) => o.name)
     if (keys.join(',') === currentNames.join(',')) return
     onUpdate({
-      outputs: { data: keys.map((k) => ({ name: k, type: 'string' })) },
+      outputs: { data: keys.map((k) => ({ name: k, type: node.outputs?.data?.find(o => o.name === k)?.type || 'string' })) },
     })
   }, [isCodeNode, currentLang, currentCode]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -1467,7 +1472,12 @@ function NodeEditorPanel({
           </div>
         )}
 
-        {!isStartNode && !isIntentRecognitionNode && (
+        {slug === 'output_message' && (
+          <WorkflowReturnFields fields={node.return_fields ?? []} upstream={upstreamNodes}
+            onChange={return_fields => onUpdate({ return_fields })} />
+        )}
+
+        {!isStartNode && !isIntentRecognitionNode && slug !== 'output_message' && (
         <div className="wf-editor-section">
           <div className="wf-editor-list-header">
             <div className="wf-editor-section-title">输出参数</div>
@@ -1479,7 +1489,7 @@ function NodeEditorPanel({
           </div>
           {isCodeNode && (
             <p className="text-muted wf-editor-empty" style={{ fontSize: '0.75rem' }}>
-              根据代码 return 语句自动解析
+              根据代码 return 语句自动解析字段名，请选择实际返回类型
             </p>
           )}
           {(node.outputs?.data ?? []).length === 0 && !isCodeNode && (
@@ -1504,7 +1514,7 @@ function NodeEditorPanel({
                   className="wf-param-type"
                   value={out.type}
                   options={PARAM_TYPES}
-                  disabled={isReadOnly}
+                  disabled={isBuiltIn}
                   onChange={(type) => updateOutput(i, { type })}
                 />
                 {isBuiltIn ? (
@@ -1591,6 +1601,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   const [reveal, setReveal] = useState<{ id: string; explicit: boolean } | null>(null)
   const startInputRefs = useRef(new Map<string, HTMLInputElement>())
   const [runStreamText, setRunStreamText] = useState('')
+  const [runFields, setRunFields] = useState<Record<string, unknown>>()
   const [runFinished, setRunFinished] = useState(false)
   const [runErrors, setRunErrors] = useState<string[]>([])
   const [expandedNodes, setExpandedNodes] = useState<Set<string>>(new Set())
@@ -1681,10 +1692,9 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
           ? startNode.inputs.data
           : startNode?.outputs?.data ?? []
       if (fields.length === 0) return
-      const init: Record<string, string> = {}
-      for (const o of fields) {
-        init[o.name] = ''
-      }
+      const init: Record<string, string> = Object.fromEntries(fields.map(o => [
+        o.name, o.name === 'conversation_id' || o.value == null ? '' : typeof o.value === 'string' ? o.value : JSON.stringify(o.value),
+      ]))
       if (wfConvStorageKey && 'conversation_id' in init) {
         try {
           const stored = localStorage.getItem(wfConvStorageKey)
@@ -2069,12 +2079,17 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     if (!workspaceId || !appId || !graph || saving) return false
     setSaving(true)
     try {
-      const { data } = await workflowApi.saveDraws(workspaceId, appId, graph, beforeRun)
+      const payload = typedReturnFields(graph)
+      const { data } = await workflowApi.saveDraws(workspaceId, appId, payload, true)
+      if (!sameReturnFields(payload, data.data?.graph)) {
+        throw new Error('输出消息的返回字段未完整保存，请刷新并检查服务版本')
+      }
       const saved = data.data?.graph?.nodes.find(n => n.slug === 'start')
       if (!sameResponseMode(saved, graph.nodes.find(n => n.slug === 'start'))) {
         throw new Error('开始节点的 API 响应方式未保存，请重新加载后重试')
       }
       savedGraph.current = graph
+      if (!beforeRun) showToast('保存成功', 'success')
       return true
     } catch (err) {
       setRunErrors((prev) => [...prev, `[保存失败] ${getApiErrorMessage(err, '保存失败')}`])
@@ -2089,6 +2104,14 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
 
   const handleRun = async () => {
     if (!workspaceId || !appId || !graph || running) return
+    let inputs
+    try {
+      inputs = workflowDebugInputs(graph, startInputs)
+    } catch (err) {
+      setRunErrors([(err as Error).message])
+      setShowRunPanel(true)
+      return
+    }
     const saved = await handleSave(true)
     if (!saved) return
     setRunFailures(new Map())
@@ -2103,16 +2126,18 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     setRunNodeEvents([])
     setRunStreamText('')
     setRunFinished(false)
+    setRunFields(undefined)
     setRunErrors([])
     setExpandedNodes(new Set())
     setThinkExpanded(true)
     prevIsThinking.current = false
     setShowRunPanel(true)
     try {
-      const response = await workflowApi.runWorkflow(workspaceId, appId, startInputs)
+      const response = await workflowApi.runWorkflow(workspaceId, appId, inputs)
       let events: WorkflowRunNode[] = []
       const result = await consumeWorkflowStream(response, {
         onStart: setCurrentRunId,
+        onFields: setRunFields,
         onNodes: (nodes) => {
           events = nodes
           setRunNodeEvents(nodes)
@@ -2174,7 +2199,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
       if (graph !== savedGraph.current && !await handleSave(true)) return
       const { data } = await workflowApi.releaseWorkflow(workspaceId, appId)
       return data.data ?? {}
-    } catch (err) {
+    } catch {
       // API 拦截器已统一弹错，避免重复提示两次
     } finally {
       setPublishing(false)
@@ -2868,6 +2893,12 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                         )}
                       </div>
                     })}
+                    {runFinished && runFields && (
+                      <div className="wf-run-stream">
+                        <div className="wf-run-stream-label">返回字段</div>
+                        <pre className="wf-run-node-outputs">{JSON.stringify(runFields, null, 2)}</pre>
+                      </div>
+                    )}
                     {(streamParsed.thinking || streamParsed.content) && (
                       <div className="wf-run-stream">
                         <div className="wf-run-stream-label">模型输出</div>

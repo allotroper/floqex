@@ -3,7 +3,6 @@ package harness
 import (
 	"encoding/json"
 	"errors"
-	"strings"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	msg "github.com/allotroper/floqex/api/app/models/plaza_chat_message"
@@ -47,7 +46,12 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 		return fail("invalid_checkpoint")
 	}
 	eventKind := "step.succeeded"
-	if status != Succeeded {
+	if l.step.Kind == workflowStep {
+		err = a.settleWorkflow(l, &session, in, status, output)
+		if status != Succeeded {
+			eventKind = "workflow.failed"
+		}
+	} else if status != Succeeded {
 		// Only a model failure in a permitted child can be summarized as a
 		// missing result. Never tolerate a revoked grant or invalid action.
 		if t.Parent == "" || (r.ErrorCode != "model_error" && r.ErrorCode != "timeout") ||
@@ -56,7 +60,7 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 		}
 		t.Done = true
 		a.Missing = append(a.Missing, role.Name)
-		err = a.deliver(r.ID, t.Parent, t.Slot, "该子任务执行失败，没有可用结果。请在最终回答中明确标注缺失项。", true)
+		err = a.deliver(r.ID, &session, t.Parent, t.Slot, "该子任务执行失败，没有可用结果。请在最终回答中明确标注缺失项。", true)
 		eventKind = "task.failed"
 		r.ErrorCode = ""
 	} else if l.step.Kind == mcpStep || skillStep(l.step.Kind) {
@@ -64,7 +68,7 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 		if json.Unmarshal(output, &result) != nil {
 			return fail("invalid_checkpoint")
 		}
-		err = a.deliver(r.ID, in.Task, in.Slot, result, false)
+		err = a.deliver(r.ID, &session, in.Task, in.Slot, result, false)
 		eventKind = "mcp.completed"
 		if skillStep(l.step.Kind) {
 			eventKind = "skill.completed"
@@ -76,18 +80,14 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 		}
 		// Another sibling may have consumed a reservation since generation.
 		if err = a.validateCalls(in.Task, role, turn); err == nil {
-			if len(turn.Calls) > 0 {
+			if edges := a.outgoing(role.ID); len(edges) > 0 && (len(turn.Calls) == 0 || turn.Calls[0].Name == handoff) {
+				err = a.startHandoff(r.ID, in.Task, edges, turn)
+			} else if len(turn.Calls) > 0 {
 				err = a.dispatch(tx, *r, in.Task, turn)
 				eventKind = "tools.requested"
 			} else {
-				t.Done = true
-				if t.Parent == "" {
-					session.Answer = turn.Text
-					if len(a.Missing) > 0 {
-						session.Answer += "\n\n部分任务未完成：" + strings.Join(a.Missing, "、")
-					}
-				} else {
-					err = a.deliver(r.ID, t.Parent, t.Slot, turn.Text, false)
+				err = a.finishTask(r.ID, &session, in.Task, turn.Text)
+				if t.Done && t.Parent != "" {
 					eventKind = "task.completed"
 				}
 			}
@@ -98,6 +98,20 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 	}
 	if err != nil {
 		switch {
+		case errors.Is(err, errWorkflowRejected):
+			if a.Flows != nil {
+				// Only the configured public field can leave the rejected response.
+				state, e := a.encode()
+				if e != nil {
+					return fail("workflow_rejected")
+				}
+				if e := one(tx.Model(&model.AgentSession{}).Where("run_id=?", r.ID).Update("state", state)); e != nil {
+					return e
+				}
+			}
+			return fail("workflow_rejected")
+		case errors.Is(err, errWorkflow), errors.Is(err, errWorkflowInput):
+			return fail(errorCode(err))
 		case errors.Is(err, errSkill), errors.Is(err, ErrDenied), errors.Is(err, mcp.ErrCredentialRequired), errors.Is(err, mcp.ErrDenied), errors.Is(err, mcp.ErrDisabled), errors.Is(err, mcp.ErrInvalid):
 			return fail(errorCode(err))
 		case errors.Is(err, errBudget), errors.Is(err, errAction), errors.Is(err, ErrCheckpoint):
@@ -136,7 +150,16 @@ func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn
 	parent.History = append(parent.History, turn)
 	parent.Failures = 0
 	for i, c := range turn.Calls {
-		var d delegation
+		if isDelegation(c.Name) {
+			edge, out, err := a.parseDelegation(parent.RoleID, c)
+			if err != nil {
+				return err
+			}
+			if err := a.beginDelegation(runID, id, i, edge, out); err != nil {
+				return err
+			}
+			continue
+		}
 		childID := snowflake.GetStringID()
 		switch c.Name {
 		case loadSkill, readSkill, runScript, createDraft:
@@ -150,32 +173,41 @@ func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn
 			if !ok || !role.AllowTemporary || decode(c.Arguments, &temp) != nil {
 				return errAction
 			}
-			d.RoleID, d.Task = "temp:"+childID, temp.Task
+			roleID := "temp:" + childID
 			a.Config.Roles = append(a.Config.Roles, cfg.Role{
-				ID: d.RoleID, Name: temp.Name, Prompt: temp.Prompt, Required: true,
+				ID: roleID, Name: temp.Name, Prompt: temp.Prompt, Required: true,
 				ProviderID: role.ProviderID, ModelID: role.ModelID, ModelParams: role.ModelParams, TimeoutSeconds: role.TimeoutSeconds,
 			})
-		case "delegate":
-			if decode(c.Arguments, &d) != nil {
-				return errAction
+			a.Tasks[childID] = &agentTask{RoleID: roleID, Parent: id, Query: temp.Task, Depth: parent.Depth + 1, Slot: i}
+			if err := a.beginTask(runID, childID, temp.Task); err != nil {
+				return err
 			}
 		default:
+			role, _ := a.role(parent.RoleID)
+			if b, ok := workflowTool(role, c.Name); ok {
+				if err := a.scheduleWorkflow(runID, id, "tool", b, i); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := a.planMCP(tx, r, id, childID, i, c); err != nil {
 				return err
 			}
 			continue
 		}
-		a.Tasks[childID] = &agentTask{RoleID: d.RoleID, Parent: id, Query: d.Task, Depth: parent.Depth + 1, Slot: i}
-		if err := a.scheduleTurn(runID, childID, PublicText(d.Task, true)); err != nil {
-			return err
-		}
 	}
 	return nil
 }
 
-func (a *agentState) deliver(runID, id string, slot int, result string, failed bool) error {
+func (a *agentState) deliver(runID string, session *model.AgentSession, id string, slot int, result string, failed bool) error {
 	t := a.Tasks[id]
-	if t == nil || t.Done || len(t.History) == 0 || result == "" {
+	if t == nil || t.Done || result == "" {
+		return ErrCheckpoint
+	}
+	if t.Flow != nil && t.Flow.HandoffResults != nil {
+		return a.collectHandoff(runID, session, id, slot, result, failed)
+	}
+	if len(t.History) == 0 {
 		return ErrCheckpoint
 	}
 	last := &t.History[len(t.History)-1]
@@ -192,16 +224,20 @@ func (a *agentState) deliver(runID, id string, slot int, result string, failed b
 		}
 	}
 	if t.Failures == len(last.Results) {
-		// A branch without any usable result fails at its own boundary. A
-		// parent may still have independent successful siblings to deliver.
-		role, ok := a.role(t.RoleID)
-		if !ok || t.Parent == "" || a.Config.FailurePolicy == "fail_fast" ||
-			(a.Config.FailurePolicy == "required" && role.Required) {
-			return errModel
-		}
-		t.Done = true
-		a.Missing = append(a.Missing, role.Name)
-		return a.deliver(runID, t.Parent, t.Slot, "该分支没有可用结果，请注明缺失项。", true)
+		return a.failBranch(runID, session, t)
 	}
 	return a.scheduleTurn(runID, id, "")
+}
+
+func (a *agentState) failBranch(runID string, session *model.AgentSession, t *agentTask) error {
+	// A branch without any usable result fails at its own boundary. A
+	// parent may still have independent successful siblings to deliver.
+	role, ok := a.role(t.RoleID)
+	if !ok || t.Parent == "" || a.Config.FailurePolicy == "fail_fast" ||
+		(a.Config.FailurePolicy == "required" && role.Required) {
+		return errModel
+	}
+	t.Done = true
+	a.Missing = append(a.Missing, role.Name)
+	return a.deliver(runID, session, t.Parent, t.Slot, "该分支没有可用结果，请注明缺失项。", true)
 }

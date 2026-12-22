@@ -56,7 +56,9 @@ func TestCreateHarnessTemplate(t *testing.T) {
 			}
 			for _, id := range tc.children {
 				if !slices.ContainsFunc(draft.Roles, func(r cfg.Role) bool { return r.ID == id }) ||
-					!slices.Contains(draft.Delegations, cfg.Delegation{From: "root", To: id}) {
+					!slices.ContainsFunc(draft.Delegations, func(e cfg.Delegation) bool {
+						return e.From == "root" && e.To == id && len(e.Workflows) == 0
+					}) {
 					t.Fatalf("missing role or root delegation to %q", id)
 				}
 			}

@@ -141,7 +141,11 @@ func (w Worker) execute(ctx context.Context, l *lease) (string, json.RawMessage,
 	if l.run.Origin != "" && step.Kind == mcpStep {
 		return w.Service.executeMCP(ctx, l)
 	}
-	uncertain := step.Effect == ExternalWrite && step.LeaseEpoch > 1
+	workflowCall := l.run.Origin != "" && step.Kind == workflowStep
+	if workflowCall && l.operation.Receipt == workflowDispatched {
+		return NeedsReconciliation, nil, nil
+	}
+	uncertain := step.Effect == ExternalWrite && step.LeaseEpoch > 1 && !workflowCall
 	rejected := Failed
 	if uncertain {
 		rejected = NeedsReconciliation
@@ -162,6 +166,9 @@ func (w Worker) execute(ctx context.Context, l *lease) (string, json.RawMessage,
 			if expired >= 3 {
 				return Failed, nil, errBudget
 			}
+		}
+		if step.Kind == workflowStep {
+			return w.Service.executeWorkflow(ctx, l)
 		}
 		if skillStep(step.Kind) {
 			return w.Service.executeSkill(ctx, l)

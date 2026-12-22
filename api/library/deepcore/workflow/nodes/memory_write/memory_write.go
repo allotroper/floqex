@@ -16,6 +16,8 @@ import (
 type Node struct {
 	base.Node
 
+	MemoryScope string `json:"-"`
+
 	UserScoped         bool               `json:"user_scoped,omitempty"`
 	SummaryModel       SummaryModelConfig `json:"summary_model"`
 	SummaryModelParams SummaryModelParams `json:"summary_model_params"`
@@ -109,6 +111,9 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		}
 		if node.EnableShortTerm {
 			scope, err := deepmemory.ConversationScope(node.UserScoped, userID)
+			if node.MemoryScope != "" {
+				scope = node.MemoryScope
+			}
 			if err != nil {
 				finalCh <- nodeutils.FailResult(node.Inputs, out, err.Error())
 				return
@@ -140,6 +145,7 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 				ctx,
 				workspaceID, appID, userID, content,
 				memory.LongTermWriteOption{
+					Scope:        node.MemoryScope,
 					SummaryModel: summaryModel,
 				},
 			)

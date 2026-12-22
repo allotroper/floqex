@@ -7,30 +7,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	model "github.com/allotroper/floqex/api/app/models/apikey"
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	"github.com/allotroper/floqex/api/app/models/core_app_release"
 	"github.com/allotroper/floqex/api/app/services/apikey"
 	"github.com/allotroper/floqex/api/app/services/harness"
-	"github.com/allotroper/floqex/api/app/services/plaza"
+	"github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/code"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/conversation"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/knowledge_base"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/memory_read"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/memory_write"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/message"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/output_message"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
-var ErrConfiguration = errors.New("external: unsupported or invalid release")
+var ErrConfiguration = workflowruntime.ErrConfiguration
 
 func ValidConversation(id string) bool {
 	if id == "" {
@@ -113,38 +104,15 @@ func runWorkflow(ctx context.Context, db *gorm.DB, p apikey.Principal, appID str
 	return out, err
 }
 
-func prepareWorkflow(db *gorm.DB, p apikey.Principal, release core_app_release.CoreAppRelease, in Request, values map[string]any) (*workflow.Graph, *startConfig, error) {
-	graph, err := plaza.LoadWorkflowGraphFromRelease(release)
-	if err != nil {
-		return nil, nil, ErrConfiguration
-	}
-	start, err := publishedStart(*release.OverrideConfigs)
-	if err != nil {
-		return nil, nil, err
-	}
-	inputs, err := start.customInputs(values)
-	if err != nil {
-		return nil, nil, err
-	}
-	workflow.UpsertInput(inputs, "text", in.Query)
-	workflow.UpsertInput(inputs, "conversation_id", in.ConversationID)
-	starts, _ := plaza.BindWorkflowGraphInputs(graph, inputs, workflow.RunContext{
-		WorkspaceID: p.WorkspaceID, AppID: release.AppId, UserID: p.KeyID,
+func prepareWorkflow(db *gorm.DB, p apikey.Principal, release core_app_release.CoreAppRelease, in Request, values map[string]any) (*workflow.Graph, *workflowruntime.Start, error) {
+	return workflowruntime.Prepare(db, release, workflowruntime.Request{
+		WorkspaceID: p.WorkspaceID, AppID: release.AppId, UserID: p.KeyID, MemberID: p.UserID,
+		Text: in.Query, ConversationID: in.ConversationID, Inputs: values,
 	})
-	if starts != 1 || !prepareNodes(graph, p, in.ConversationID) {
-		return nil, nil, ErrConfiguration
-	}
-	if err := graph.PrepareSkills(db, p.WorkspaceID, p.UserID); err != nil {
-		return nil, nil, ErrConfiguration
-	}
-	return graph, start, nil
 }
 
 func executeWorkflow(ctx context.Context, graph *workflow.Graph, appID, runID, conversationID string, stream Stream) (Answer, error) {
-	opt := workflow.RunOption{
-		Workers: 1, PerNodeTimeout: 30 * time.Second, CancelOnFirstError: true,
-		LiteralStartInputs: true, RunID: runID, WorkflowID: appID,
-	}
+	opt := workflowruntime.RunOptions(appID, runID)
 	var raw strings.Builder
 	var sent string
 	var writeErr error
@@ -188,40 +156,4 @@ func executeWorkflow(ctx context.Context, graph *workflow.Graph, appID, runID, c
 		}
 	}
 	return Answer{RunID: opt.RunID, Status: "succeeded", ConversationID: conversationID, Answer: answer}, nil
-}
-
-// Never let a template select a private conversation, a different memory
-// source or an arbitrary knowledge base. Only this freshly decoded copy changes.
-func prepareNodes(g *workflow.Graph, p apikey.Principal, conversationID string) bool {
-	output := false
-	for _, node := range g.Nodes {
-		switch n := node.(type) {
-		case *conversation.Node, *message.Node:
-			// Legacy chat nodes look up global conversation IDs without a key scope.
-			return false
-		case *code.Node:
-			// Older nodes could take executable source from a dynamic input.
-			if strings.TrimSpace(n.Code) == "" {
-				return false
-			}
-		case *knowledge_base.Node:
-			if strings.TrimSpace(n.DatabaseID) == "" {
-				return false
-			}
-		case *memory_read.Node:
-			n.UserScoped = true
-			n.Inputs = workflow.UpsertInput(n.Inputs, "source_id", conversationID)
-		case *memory_write.Node:
-			n.UserScoped = true
-			n.Inputs = workflow.UpsertInput(n.Inputs, "source_id", conversationID)
-		case *llm.Node:
-			// Skill resolution checks live membership and excludes personal skills.
-			if len(n.SkillBindings) > 0 {
-				n.UserID = p.UserID
-			}
-		case *output_message.Node:
-			output = true
-		}
-	}
-	return output
 }

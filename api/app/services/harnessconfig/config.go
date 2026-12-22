@@ -23,24 +23,30 @@ import (
 var (
 	ErrDenied           = errors.New("无权访问该智能体")
 	ErrInvalid          = errors.New("智能体配置无效")
+	ErrUnconnected      = invalid("存在未连接的节点")
+	errDetachedEnd      = fmt.Errorf("%w，请连接结束节点", ErrUnconnected)
 	ErrConflict         = errors.New("草稿已更新，请重新加载后再操作")
 	ErrModelUnavailable = errors.New("请选择当前工作空间内可用的语言模型")
 	ErrNotPublished     = errors.New("智能体尚未发布")
 )
 
 type Config struct {
-	Revision      int64               `json:"revision"`
-	Stream        bool                `json:"stream"`
-	Async         bool                `json:"async,omitempty"`
-	RootRole      Role                `json:"root_role"`
-	Roles         []Role              `json:"roles"`
-	Delegations   []Delegation        `json:"delegations"`
-	Limits        Limits              `json:"limits"`
-	FailurePolicy string              `json:"failure_policy"`
-	Layout        map[string]Position `json:"layout"`
+	Workflows        WorkflowSet         `json:"workflows,omitzero"`
+	PendingWorkflows []PendingWorkflow   `json:"pending_workflows,omitzero"`
+	EndDetached      *bool               `json:"end_detached,omitempty"`
+	Revision         int64               `json:"revision"`
+	Stream           bool                `json:"stream"`
+	Async            bool                `json:"async,omitempty"`
+	RootRole         Role                `json:"root_role"`
+	Roles            []Role              `json:"roles"`
+	Delegations      []Delegation        `json:"delegations"`
+	Limits           Limits              `json:"limits"`
+	FailurePolicy    string              `json:"failure_policy"`
+	Layout           map[string]Position `json:"layout"`
 }
 
 type Role struct {
+	Workflows        WorkflowSet      `json:"workflows,omitzero"`
 	ID               string           `json:"id"`
 	Name             string           `json:"name"`
 	Prompt           string           `json:"prompt"`
@@ -110,7 +116,7 @@ func (r Role) CheckSkillTools(items []skills.Resolved) error {
 var ErrSkillDependency = invalid("技能所需的 MCP 工具未绑定到当前角色，请检查角色授权或移除该技能")
 
 func (r Role) hasLocalSettings() bool {
-	return r.AllowSkillDrafts || len(r.SkillBindings) > 0 || len(r.MCPBindings) > 0 || r.AllowTemporary || r.Prompt != "" || r.ProviderID != "" || r.ModelID != "" || r.ModelParams != (ModelParams{}) || len(r.Tools) > 0
+	return r.Workflows.hasBindings() || r.AllowSkillDrafts || len(r.SkillBindings) > 0 || len(r.MCPBindings) > 0 || r.AllowTemporary || r.Prompt != "" || r.ProviderID != "" || r.ModelID != "" || r.ModelParams != (ModelParams{}) || len(r.Tools) > 0
 }
 
 // RoundTimeout applies only while this role calls its model. Older snapshots
@@ -129,13 +135,54 @@ type Limits struct {
 }
 
 type Delegation struct {
-	From string `json:"from"`
-	To   string `json:"to"`
+	From        string            `json:"from"`
+	To          string            `json:"to"`
+	Trigger     string            `json:"trigger,omitempty"`
+	Description string            `json:"description,omitempty"`
+	Workflows   []WorkflowBinding `json:"workflows,omitzero"`
+}
+
+func (e Delegation) key() [2]string { return [2]string{e.From, e.To} }
+
+// Automatic preserves the execution rules of drafts, snapshots and running
+// tasks saved before the editor supported an explicit trigger.
+func (e Delegation) Automatic() bool {
+	if e.Trigger == "" {
+		return len(e.Workflows) > 0
+	}
+	return e.Trigger == "sequence"
+}
+
+// ValidateTrigger checks the same connection options on drafts and checkpoints.
+func (e Delegation) ValidateTrigger() error {
+	return validateTrigger(e.Trigger, e.Description)
+}
+
+func validateTrigger(trigger, description string) error {
+	if trigger != "" && trigger != "sequence" && trigger != "on_demand" {
+		return invalid("连线触发方式必须为依次执行或按需调用")
+	}
+	if utf8.RuneCountInString(description) > 4096 || strings.ContainsRune(description, 0) {
+		return invalid("连线调用说明无效或超过 4096 个字符")
+	}
+	return nil
 }
 
 type Position struct {
 	X float64 `json:"x"`
 	Y float64 `json:"y"`
+}
+
+// Role IDs cannot contain a colon. A workflow may be bound more than once,
+// so its position belongs to the binding, not the workflow application.
+const bindingLayoutPrefix = "binding:"
+
+func (c *Config) bindingLayoutKeys() map[string]bool {
+	keys := make(map[string]bool)
+	for _, b := range c.WorkflowBindings() {
+		keys[bindingLayoutPrefix+b.ID] = true
+	}
+	return keys
 }
 
 func validID(id string) bool {
@@ -169,22 +216,34 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 		c.Roles = []Role{}
 	}
 	if c.Delegations == nil {
+		if len(c.Roles) != 0 {
+			return invalid("请显式提交角色连线，暂无连线时使用空数组")
+		}
 		c.Delegations = []Delegation{}
 	}
 	if c.Layout == nil {
 		c.Layout = map[string]Position{}
 	}
-	ids := map[string]Role{}
+	ids := c.roleIndex()
+	if err := c.validateGraph(ids, runnable); err != nil {
+		return err
+	}
+	if err := c.validateLayout(ids); err != nil {
+		return err
+	}
+	// Check the complete stored menu before a caller selects one action or
+	// a referenced team drops its manual actions entirely.
+	if runnable {
+		if err := c.validateManualSources(); err != nil {
+			return err
+		}
+	}
 	checked := map[[2]string]bool{}
 	for i := -1; i < len(c.Roles); i++ {
 		r := &c.RootRole
 		if i >= 0 {
 			r = &c.Roles[i]
 		}
-		if !roleID.MatchString(r.ID) || ids[r.ID].ID != "" || strings.TrimSpace(r.Name) == "" || utf8.RuneCountInString(r.Name) > 128 || utf8.RuneCountInString(r.Prompt) > 16384 {
-			return invalid("角色标识需唯一，名称为 1–128 字符，提示词最多 16384 字符")
-		}
-		ids[r.ID] = *r
 		if _, err := r.RoundTimeout(); err != nil {
 			return err
 		}
@@ -262,24 +321,68 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 		}
 		checked[key] = true
 	}
-	for id, p := range c.Layout {
-		if ids[id].ID == "" || math.IsInf(p.X, 0) || math.IsInf(p.Y, 0) || math.IsNaN(p.X) || math.IsNaN(p.Y) {
-			return invalid("布局包含未知角色或无效坐标")
-		}
-	}
-	return c.validateGraph(ids)
+	return nil
 }
 
-// A shared child is allowed. Evaluate its longest path, not just its first visit.
-func (c Config) validateGraph(ids map[string]Role) error {
-	edges := map[Delegation]bool{}
+func (c Config) roleIndex() map[string]Role {
+	ids := map[string]Role{c.RootRole.ID: c.RootRole}
+	for _, r := range c.Roles {
+		ids[r.ID] = r
+	}
+	return ids
+}
+
+func (c Config) validateLayout(ids map[string]Role) error {
+	var bindings map[string]bool
+	for id, p := range c.Layout {
+		if id != "terminal:start" && id != "terminal:end" && ids[id].ID == "" {
+			if bindings == nil {
+				bindings = c.bindingLayoutKeys()
+			}
+			if !bindings[id] {
+				return invalid("布局包含未知节点")
+			}
+		}
+		if math.IsInf(p.X, 0) || math.IsInf(p.Y, 0) || math.IsNaN(p.X) || math.IsNaN(p.Y) {
+			return invalid("布局包含无效坐标")
+		}
+	}
+	return nil
+}
+
+func (c Config) validateGraph(ids map[string]Role, runnable bool) error {
+	if len(ids) != len(c.Roles)+1 {
+		return invalid("角色标识需唯一")
+	}
+	for _, r := range ids {
+		if !roleID.MatchString(r.ID) || strings.TrimSpace(r.Name) == "" || utf8.RuneCountInString(r.Name) > 128 || utf8.RuneCountInString(r.Prompt) > 16384 {
+			return invalid("角色标识无效、名称为 1–128 字符，提示词最多 16384 字符")
+		}
+	}
+	// Legacy drafts have an implicit connection to End. Only an explicit
+	// detach suppresses it, and a complete delivery chain already reaches End.
+	if c.EndDetached != nil && *c.EndDetached {
+		if runnable {
+			return errDetachedEnd
+		}
+		if len(c.Workflows.Post) != 0 || len(c.RootRole.Workflows.Post) != 0 {
+			return invalid("已有交付工作流连接结束节点，请先断开该工作流")
+		}
+	}
+	if err := c.validatePending(ids, runnable); err != nil {
+		return err
+	}
+	edges := map[[2]string]bool{}
 	out := map[string][]string{}
 	degree := map[string]int{}
 	for _, e := range c.Delegations {
-		if ids[e.From].ID == "" || ids[e.To].ID == "" || ids[e.From].AppID != "" || e.From == e.To || e.To == "root" || edges[e] {
+		if ids[e.From].ID == "" || ids[e.To].ID == "" || ids[e.From].AppID != "" || e.From == e.To || e.To == "root" || edges[e.key()] {
 			return invalid("委派关系包含未知角色、重复边或非法目标")
 		}
-		edges[e] = true
+		if err := e.ValidateTrigger(); err != nil {
+			return err
+		}
+		edges[e.key()] = true
 		out[e.From] = append(out[e.From], e.To)
 		degree[e.To]++
 		if len(out[e.From]) > c.Limits.MaxChildren {
@@ -287,6 +390,16 @@ func (c Config) validateGraph(ids map[string]Role) error {
 		}
 	}
 	queue := []string{"root"}
+	// Each disconnected component has an extra source or a cycle. Traverse
+	// all sources in drafts so depth and cycle checks cover the whole board.
+	for _, r := range c.Roles {
+		if degree[r.ID] == 0 {
+			if runnable {
+				return fmt.Errorf("%w，请将角色「%s」接入主角色所在的路径", ErrUnconnected, r.Name)
+			}
+			queue = append(queue, r.ID)
+		}
+	}
 	depth := map[string]int{}
 	for i := 0; i < len(queue); i++ {
 		id := queue[i]
@@ -302,7 +415,7 @@ func (c Config) validateGraph(ids map[string]Role) error {
 		}
 	}
 	if len(queue) != len(ids) {
-		return invalid("委派图中存在环或无法从主角色到达的角色")
+		return invalid("角色连线形成循环")
 	}
 	return nil
 }

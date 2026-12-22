@@ -1,9 +1,10 @@
-import { useId, type ReactNode } from 'react'
-import { ChevronRight, Cpu, FileText, GitFork, Plug, Plus, Settings2, SlidersHorizontal, Sparkles, type LucideIcon } from 'lucide-react'
+import { useId } from 'react'
+import { Cpu, FileText, GitFork, Plug, Plus, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react'
 import type { Role, RoleModelParams } from '@/api/harness'
 import type { Provider } from '@/api/workspace'
 import Checkbox from '@/components/Checkbox'
 import WorkspaceGroupedModelSelect from '@/components/WorkspaceGroupedModelSelect'
+import Section from './SettingsSection'
 import McpBindings from './McpBindings'
 import SkillBindings from '../skills/SkillBindings'
 
@@ -48,24 +49,6 @@ export function sameSettings(role: Role, saved?: Role) {
     !saved.mcp_bindings?.some(item => item.connection_id === binding.connection_id && item.tool_id === binding.tool_id &&
       !!item.follow_latest === !!binding.follow_latest && (item.tool_version_id ?? '') === (binding.tool_version_id ?? '')))) return false
   return parameters.every(({ key }) => role.model_params?.[key] === saved.model_params?.[key])
-}
-
-function Section({ title, icon: Icon, summary, open, toggle, children }: {
-  title: string; icon: LucideIcon; summary?: string; open: boolean; toggle: () => void; children: ReactNode
-}) {
-  const id = useId()
-  return <section className="he-group">
-    <h3>
-      <button type="button" aria-expanded={open} aria-controls={id}
-        aria-describedby={!open && summary ? id + '-summary' : undefined} onClick={toggle}>
-        <Icon size={16} aria-hidden />
-        {title}
-        <small id={id + '-summary'} aria-hidden title={summary}>{!open && summary}</small>
-        <ChevronRight size={15} aria-hidden />
-      </button>
-    </h3>
-    <div id={id} hidden={!open} className="he-group-body">{open && children}</div>
-  </section>
 }
 
 interface SettingsProps {
@@ -171,7 +154,7 @@ export default function RoleSettings({ role, panel, changePanel, update, workspa
       {!root && <Checkbox label="设为必需角色" checked={role.required}
         onChange={checked => update({ required: checked })} />}
       {!role.app_id && <button type="button" className="btn btn-secondary" disabled={!canAdd} onClick={onAdd}>
-        <Plus size={15} />添加下级角色</button>}
+        <Plus size={15} />添加独立角色</button>}
     </Section>
     <Section title="智能体配置" icon={Settings2} {...group('agent')}>
       <div className="he-timeout">

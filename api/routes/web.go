@@ -53,6 +53,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		plazaRoutes.GET("/apps/released", plazaController.ShowReleasedApps)
 		plazaRoutes.GET("/apps/:app_id/conversations/:conversation_id", plazaController.ShowConversation)
 		plazaRoutes.GET("/apps/:app_id/conversations", plazaController.ShowConversations)
+		plazaRoutes.GET("/apps/:app_id/workflows", agent.ManualWorkflows)
 		plazaRoutes.POST("/apps/:app_id/run", plazaController.RunReleasedApp)
 		plazaRoutes.POST("/apps/:app_id/runs", agent.Submit(harness.OriginPlaza))
 	}
@@ -107,6 +108,7 @@ func RegisterAPIRoutes(r *gin.Engine) {
 			appRoutes.GET("/:app_id/skill-grants", agent.ListSkillGrants)
 			appRoutes.DELETE("/:app_id/skill-grants", agent.RevokeSkillGrant)
 			appRoutes.GET("/:app_id/harness/draft", appController.GetHarnessDraft)
+			appRoutes.GET("/:app_id/harness/workflows", agent.WorkflowCatalog)
 			appRoutes.PUT("/:app_id/harness/draft", appController.SaveHarnessDraft)
 			appRoutes.POST("/:app_id/harness/debug-runs", agent.Submit(harness.OriginDebug))
 			appRoutes.GET("/:app_id/harness/submissions/:request_id", agent.FindSubmission)

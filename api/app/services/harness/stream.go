@@ -121,8 +121,8 @@ func generateTurn(ctx context.Context, db *gorm.DB, l *lease, a *agentState, req
 			}
 			// An unbounded round may stay silent indefinitely. Revoking a
 			// published dependency must still interrupt the upstream request.
-			changed := len(text) > sent || thinking.Len() > sentThinking
-			if !changed && (len(a.References) == 0 || now.Sub(lastReferenceCheck) < time.Second) {
+			changed := !a.privateTurns() && (len(text) > sent || thinking.Len() > sentThinking)
+			if !changed && ((len(a.References) == 0 && a.Flows == nil) || now.Sub(lastReferenceCheck) < time.Second) {
 				continue
 			}
 			if err := a.checkReferences(db, l.run.Scope); err != nil {
@@ -152,7 +152,9 @@ func generateTurn(ctx context.Context, db *gorm.DB, l *lease, a *agentState, req
 				return llm.Turn{}, errModel
 			}
 			turn.Text = PublicText(turn.Text, true)
-			l.finalThinking = thinking.String()
+			if !a.privateTurns() {
+				l.finalThinking = thinking.String()
+			}
 			return turn, nil
 		}
 	}
@@ -174,6 +176,9 @@ func (s *Service) Preview(ctx context.Context, scope model.Scope, previous RunVi
 		}
 		if r.Revision != previous.Revision {
 			refresh = true
+			return nil
+		}
+		if previous.PreviewsHidden {
 			return nil
 		}
 		var steps []model.Step

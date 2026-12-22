@@ -62,6 +62,9 @@ func SaveAppWorkflow(app core_app.CoreApp, userID string, graphRaw json.RawMessa
 	if err := json.Unmarshal(graphRaw, &graph); err != nil {
 		return core_app_workflow.CoreAppWorkflow{}, errors.New("画板数据格式错误")
 	}
+	if err := graph.ValidateReturnFields(); err != nil {
+		return core_app_workflow.CoreAppWorkflow{}, err
+	}
 	if err := graph.PrepareSkills(database.DB, app.WorkspaceId, userID); err != nil {
 		return core_app_workflow.CoreAppWorkflow{}, err
 	}

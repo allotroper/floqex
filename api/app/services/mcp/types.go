@@ -4,6 +4,7 @@ package mcp
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 )
 
 // SystemWorkspaceID is reserved for platform-owned connections. A real
@@ -16,6 +17,8 @@ var (
 	ErrConflict           = errors.New("mcp: stale revision")
 	ErrCredentialRequired = errors.New("mcp: personal credential required")
 	ErrDisabled           = errors.New("mcp: configuration unavailable")
+	ErrAllowlistEmpty     = fmt.Errorf("%w: no allowed hosts configured", ErrDisabled)
+	ErrHostNotAllowed     = fmt.Errorf("%w: host not on allowlist", ErrInvalid)
 	ErrUnavailable        = errors.New("mcp: tool discovery unavailable")
 	ErrUpstream           = errors.New("mcp: service failed")
 )

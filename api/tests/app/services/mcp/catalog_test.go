@@ -113,16 +113,15 @@ func (f *fixture) sql(q string, args ...any) {
 	}
 }
 
-func (f *fixture) request(user, method, path string, body any, status int, dst any) {
+func (f *fixture) request(user, method, path string, body any, status int, dst any) string {
 	f.t.Helper()
 	if f.adminToken != "" {
-		f.requestAt("", f.adminToken, method, "/admin/v1/mcp/connections"+path, body, status, dst)
-		return
+		return f.requestAt("", f.adminToken, method, "/admin/v1/mcp/connections"+path, body, status, dst)
 	}
-	f.requestAt(user, "", method, "/v1/workspace/10/mcp/connections"+path, body, status, dst)
+	return f.requestAt(user, "", method, "/v1/workspace/10/mcp/connections"+path, body, status, dst)
 }
 
-func (f *fixture) requestAt(user, token, method, path string, body any, status int, dst any) {
+func (f *fixture) requestAt(user, token, method, path string, body any, status int, dst any) string {
 	f.t.Helper()
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -140,8 +139,9 @@ func (f *fixture) requestAt(user, token, method, path string, body any, status i
 		f.t.Fatal("credential in HTTP response")
 	}
 	var env struct {
-		Status int
-		Data   json.RawMessage
+		Status  int
+		Message string
+		Data    json.RawMessage
 	}
 	if w.Code != status || w.Header().Get("Cache-Control") != "no-store" || json.Unmarshal(w.Body.Bytes(), &env) != nil || (env.Status == 0) != (status == 200) {
 		f.t.Fatalf("%s %s returned %d: %s", method, path, w.Code, w.Body.String())
@@ -151,6 +151,7 @@ func (f *fixture) requestAt(user, token, method, path string, body any, status i
 			f.t.Fatal(err)
 		}
 	}
+	return env.Message
 }
 
 func (f *fixture) create(mode string) mcp.Connection {
@@ -210,6 +211,43 @@ func (f *fixture) call(user string, b mcp.Binding, args json.RawMessage) (string
 		return "", err
 	}
 	return mcp.CallGuarded(f.ctx, f.db, "10", user, b, args, pin, permit)
+}
+
+func TestMCPKeylessConnection(t *testing.T) {
+	f := setup(t)
+	t.Setenv("MCP_CREDENTIAL_KEY", "")
+	t.Setenv("APPENV_MCP_CREDENTIAL_KEY", "")
+	allow := func(hosts string) {
+		t.Setenv("MCP_ALLOWED_HOSTS", hosts)
+		t.Setenv("APPENV_MCP_ALLOWED_HOSTS", hosts)
+		f.s.Client = mcpclient.New()
+	}
+	input := gin.H{"name": "Search", "endpoint": endpoint, "auth_mode": "service", "enabled": true}
+	allow("")
+	empty := f.request("21", "POST", "", input, 503, nil)
+	allow("other.example")
+	denied := f.request("21", "POST", "", input, 422, nil)
+	if !strings.Contains(empty, "域名访问") || !strings.Contains(denied, "白名单") ||
+		empty == denied || strings.Contains(denied, "other.example") {
+		t.Fatalf("unclear or unsafe allowlist errors: %q / %q", empty, denied)
+	}
+	allow("other.example,test.example")
+	input["token"] = "private-test-team"
+	if msg := f.request("21", "POST", "", input, 503, nil); !strings.Contains(msg, "凭据") || strings.Contains(msg, "域名访问") {
+		t.Fatalf("unexpected credential error: %q", msg)
+	}
+	var catalog mcp.Catalog
+	f.request("21", "GET", "", nil, 200, &catalog)
+	if len(catalog.Connections) != 0 || f.s.lists != 0 {
+		t.Fatal("failed saves persisted a connection or contacted the server")
+	}
+	delete(input, "token")
+	var c mcp.Connection
+	f.request("21", "POST", "", input, 200, &c)
+	c = f.sync(c)
+	if c.CredentialConfigured || f.s.token != "" || len(c.Tools) != 1 || c.Tools[0].Enabled || c.Tools[0].Policy != "deny" {
+		t.Fatal("keyless discovery sent credentials or authorized a tool")
+	}
 }
 
 func TestMCPCatalogLifecycle(t *testing.T) {

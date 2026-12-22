@@ -23,6 +23,8 @@ func Register(group *gin.RouterGroup) {
 // RegisterAdmin must be mounted after the independent admin login, password
 // change and site initialization checks. No workspace URL can enter this path.
 func RegisterAdmin(group *gin.RouterGroup) {
+	group.GET("/mcp/domain-policy", domainPolicy)
+	group.PUT("/mcp/domain-policy", domainPolicy)
 	register(group, true)
 }
 
@@ -65,8 +67,12 @@ func send(c *gin.Context, data any, err error) {
 		return
 	case errors.Is(err, svc.ErrDenied):
 		code, message = http.StatusForbidden, "无权访问此 MCP 服务或工具，或服务已停用"
+	case errors.Is(err, svc.ErrAllowlistEmpty):
+		code, message = http.StatusServiceUnavailable, "远程 MCP 已禁用。请联系平台管理员在「MCP 工具管理」中配置域名访问。"
+	case errors.Is(err, svc.ErrHostNotAllowed):
+		code, message = http.StatusUnprocessableEntity, "服务域名不在白名单中。请核对地址，或联系平台管理员在「MCP 工具管理」中添加域名。"
 	case errors.Is(err, svc.ErrInvalid):
-		code, message = http.StatusUnprocessableEntity, "请检查 MCP 配置、地址白名单和请求参数"
+		code, message = http.StatusUnprocessableEntity, "请检查 MCP 服务地址和请求参数"
 	case errors.Is(err, svc.ErrCredentialRequired):
 		code, message = http.StatusUnprocessableEntity, "请先配置本人的 MCP 凭据"
 	case errors.Is(err, svc.ErrConflict):

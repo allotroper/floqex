@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	model "github.com/allotroper/floqex/api/app/models/mcp"
-	"github.com/allotroper/floqex/api/library/deepcore/mcpclient"
 	"github.com/allotroper/floqex/api/library/deepcore/toolargs"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"gorm.io/gorm"
@@ -203,7 +202,6 @@ func edit(db *gorm.DB, workspaceID, userID, id string, revision int64, personalO
 }
 
 func Save(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, in ConnectionInput) (Connection, error) {
-	cl := client(ctx)
 	return edit(db.WithContext(ctx), workspaceID, userID, id, in.Revision, false, func(tx *gorm.DB, c *model.Connection) error {
 		name := strings.TrimSpace(in.Name)
 		if name == "" || !utf8.ValidString(name) || strings.IndexFunc(name, unicode.IsControl) >= 0 || utf8.RuneCountInString(name) > 80 ||
@@ -213,11 +211,10 @@ func Save(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, in C
 		reset := id != "" && (c.Endpoint != in.Endpoint || c.AuthMode != in.AuthMode || in.Token != nil)
 		// Allow an unchanged destination to be taken offline even after it
 		// was removed from the server allowlist. Re-enabling always validates.
-		if err := cl.ValidateEndpoint(in.Endpoint); err != nil && (id == "" || reset || *in.Enabled) {
-			if errors.Is(err, mcpclient.ErrDisabled) {
-				return ErrDisabled
+		if id == "" || reset || *in.Enabled {
+			if _, err := endpointClient(tx, in.Endpoint); err != nil {
+				return err
 			}
-			return ErrInvalid
 		}
 		if reset {
 			// A system connection can have credentials in many workspaces.
@@ -240,7 +237,7 @@ func Save(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, in C
 		}
 		c.Name, c.Endpoint, c.AuthMode, c.Enabled = name, in.Endpoint, in.AuthMode, *in.Enabled
 		if in.Token != nil {
-			token, err := seal(cl, *c, "", *in.Token)
+			token, err := seal(client(ctx), *c, "", *in.Token)
 			if err != nil {
 				return err
 			}

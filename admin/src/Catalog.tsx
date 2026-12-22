@@ -20,10 +20,11 @@ export function useResource<T>(load: (signal: AbortSignal) => Promise<T>) {
   return { value, error, retry: () => setAttempt(old => old + 1) }
 }
 
-export function CatalogList<T extends { id: string }>({ title, hint, actions, data, search, placeholder, render }: {
+export function CatalogList<T extends { id: string }>({ title, hint, actions, globalSettings, data, search, placeholder, render }: {
   title: string
   hint: string
   actions: ReactNode
+  globalSettings?: ReactNode
   data: { value?: T[]; error: string; retry: () => void }
   search: (row: T) => string
   placeholder: string
@@ -37,6 +38,7 @@ export function CatalogList<T extends { id: string }>({ title, hint, actions, da
       <h1>{title}</h1>
       <div className="actions">{actions}</div>
     </div>
+    {globalSettings}
     <p>{hint}</p>
     <section className="panel users-panel">
       <div className="catalog-filter">

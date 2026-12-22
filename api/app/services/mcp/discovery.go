@@ -82,9 +82,9 @@ func discover(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, 
 	if !c.Enabled || (!manager && c.AuthMode != "personal") {
 		return nil, "", ErrDenied
 	}
-	cl := client(ctx)
-	if cl.ValidateEndpoint(c.Endpoint) != nil {
-		return nil, "", ErrDisabled
+	cl, err := endpointClient(db, c.Endpoint)
+	if err != nil {
+		return nil, "", err
 	}
 	cred, err := credentialFor(db, cl, c, workspaceID, userID)
 	if err != nil {
@@ -113,9 +113,14 @@ func Sync(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, revi
 		return Connection{}, ErrConflict
 	}
 	return edit(db, workspaceID, userID, id, revision, false, func(tx *gorm.DB, c *model.Connection) error {
+		// A domain may have been revoked during remote discovery.
+		cl, err := endpointClient(tx, c.Endpoint)
+		if err != nil {
+			return err
+		}
 		// Personal credential changes don't advance the shared revision.
 		if c.AuthMode == "personal" {
-			now, err := credentialFor(tx, client(ctx), *c, workspaceID, userID)
+			now, err := credentialFor(tx, cl, *c, workspaceID, userID)
 			if err != nil {
 				return err
 			}

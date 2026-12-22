@@ -7,11 +7,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -21,12 +23,13 @@ import (
 )
 
 var (
-	ErrDisabled    = errors.New("MCP is not configured")
-	ErrEndpoint    = errors.New("MCP endpoint not permitted")
-	ErrCredential  = errors.New("invalid MCP credential")
-	ErrProtocol    = errors.New("invalid or unsupported MCP response")
-	ErrTool        = errors.New("MCP tool reported failure")
-	ErrUnavailable = errors.New("MCP server unavailable")
+	ErrDisabled       = errors.New("MCP is not configured")
+	ErrEndpoint       = errors.New("MCP endpoint not permitted")
+	ErrHostNotAllowed = fmt.Errorf("%w: host not on allowlist", ErrEndpoint)
+	ErrCredential     = errors.New("invalid MCP credential")
+	ErrProtocol       = errors.New("invalid or unsupported MCP response")
+	ErrTool           = errors.New("MCP tool reported failure")
+	ErrUnavailable    = errors.New("MCP server unavailable")
 )
 
 // Network supplies trusted process-level dependencies, never connection
@@ -38,9 +41,10 @@ type Network struct {
 }
 
 type Client struct {
-	allowed map[string]bool
-	network Network
-	key     string
+	allowed      map[string]bool
+	unrestricted bool
+	network      Network
+	key          string
 }
 
 func New() *Client { return NewWithNetwork(Network{}) }
@@ -52,20 +56,45 @@ func NewWithNetwork(network Network) *Client {
 	if network.DialContext == nil {
 		network.DialContext = (&net.Dialer{Timeout: 5 * time.Second}).DialContext
 	}
-	c := &Client{network: network, allowed: make(map[string]bool), key: config.GetString("MCP_CREDENTIAL_KEY")}
+	c := &Client{network: network, key: config.GetString("MCP_CREDENTIAL_KEY")}
+	return c.WithAllowedHosts(EnvironmentHosts(), false)
+}
+
+// EnvironmentHosts returns the effective legacy allowlist before a platform
+// administrator has saved a domain policy.
+func EnvironmentHosts() []string {
+	hosts := []string{}
 	for _, name := range strings.Split(config.GetString("MCP_ALLOWED_HOSTS"), ",") {
-		if name = strings.ToLower(strings.TrimSpace(name)); validHost(name) {
-			c.allowed[name] = true
+		name = strings.TrimSpace(name)
+		if !visibleASCII(name, 253) {
+			continue
+		}
+		if name = strings.ToLower(name); ValidHost(name) {
+			hosts = append(hosts, name)
 		}
 	}
-	return c
+	slices.Sort(hosts)
+	return slices.Compact(hosts)
+}
+
+// WithAllowedHosts snapshots a trusted policy for this operation. Only an
+// explicit unrestricted policy permits hosts outside the list.
+func (c *Client) WithAllowedHosts(hosts []string, unrestricted bool) *Client {
+	next := *c
+	next.unrestricted = unrestricted
+	next.allowed = make(map[string]bool, len(hosts))
+	for _, host := range hosts {
+		next.allowed[host] = true
+	}
+	return &next
 }
 
 var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
-func validHost(host string) bool {
+// ValidHost checks a lowercase DNS name. Public addresses are verified when dialing.
+func ValidHost(host string) bool {
 	if len(host) > 253 || !strings.Contains(host, ".") || strings.HasSuffix(host, ".localhost") ||
-		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || strings.HasSuffix(host, ".home.arpa") {
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") || host == "home.arpa" || strings.HasSuffix(host, ".home.arpa") {
 		return false
 	}
 	labels := strings.Split(host, ".")
@@ -91,14 +120,17 @@ func (c *Client) ValidateEndpoint(endpoint string) error {
 		return ErrEndpoint
 	}
 	host := strings.ToLower(u.Hostname())
-	if !visibleASCII(u.Hostname(), 253) || !validHost(host) {
+	if !visibleASCII(u.Hostname(), 253) || !ValidHost(host) {
 		return ErrEndpoint
+	}
+	if c.unrestricted {
+		return nil
 	}
 	if len(c.allowed) == 0 {
 		return ErrDisabled
 	}
 	if !c.allowed[host] {
-		return ErrEndpoint
+		return ErrHostNotAllowed
 	}
 	return nil
 }

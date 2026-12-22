@@ -107,13 +107,15 @@ func TestMCPSystemCatalog(t *testing.T) {
 	f.s.onList = func() {
 		// Removing the host from the server allowlist must not prevent
 		// administrators from withdrawing an already published connection.
-		original := f.s.Client
-		t.Setenv("APPENV_MCP_ALLOWED_HOSTS", "other.example")
-		f.s.Client = mcpclient.New()
+		if _, err := mcp.SetDomainPolicy(f.db, 0, "allowlist", []string{"other.example"}); err != nil {
+			t.Fatal(err)
+		}
 		a.request("", "PUT", "/"+c.ID, update, 200, &c)
 		update["revision"], update["enabled"] = c.Revision, true
 		a.request("", "PUT", "/"+c.ID, update, 422, nil)
-		f.s.Client = original
+		if _, err := mcp.SetDomainPolicy(f.db, 1, "allowlist", []string{"test.example"}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := f.call("22", b, json.RawMessage(arguments)); !errors.Is(err, mcp.ErrDenied) || f.s.calls != 1 {
 		t.Fatal("suspended tool dispatched", err)

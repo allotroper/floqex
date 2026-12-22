@@ -86,6 +86,10 @@ func (migrator *Migrator) Up() error {
 	if migrator.DB.Dialector.Name() == "mysql" {
 		// MySQL DDL commits implicitly. Keep its named lock on one connection.
 		return migrator.DB.Connection(func(db *gorm.DB) error {
+			// Give each operation a fresh statement on the pinned connection.
+			// Otherwise the history query leaks its table into index creation
+			// and a subsequent Create can move RELEASE_LOCK back to the pool.
+			db = db.Session(&gorm.Session{NewDB: true})
 			var locked int
 			if err := db.Raw("SELECT GET_LOCK('floqex_migrate', 60)").Scan(&locked).Error; err != nil {
 				return err

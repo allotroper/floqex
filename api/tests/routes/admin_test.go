@@ -107,7 +107,10 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	call("GET", "/admin/v1/files", "", nil, 401)
 	call("GET", "/admin/v1/skills", "", nil, 401)
 	call("GET", "/admin/v1/mcp/connections", "", nil, 401)
+	const domainPolicy = "/admin/v1/mcp/domain-policy"
+	call("GET", domainPolicy, "", nil, 401)
 	call("PUT", "/admin/v1/settings/files", "", nil, 401)
+	call("PUT", domainPolicy, "", nil, 401)
 	call("PUT", rename, "", gin.H{"username": "operator"}, 401)
 	first := login(initial, 200)
 	if first["must_change_password"] != true {
@@ -118,7 +121,9 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	call("GET", "/admin/v1/files", oldToken, nil, 403)
 	call("GET", "/admin/v1/skills", oldToken, nil, 403)
 	call("GET", "/admin/v1/mcp/connections", oldToken, nil, 403)
+	call("GET", domainPolicy, oldToken, nil, 403)
 	call("PUT", "/admin/v1/settings/files", oldToken, nil, 403)
+	call("PUT", domainPolicy, oldToken, nil, 403)
 	call("POST", setup, oldToken, nil, 403)
 	call("PUT", rename, oldToken, gin.H{"username": "operator"}, 403)
 	changed := call("PUT", "/password", oldToken, gin.H{"password": initial, "new_password": "replacement", "new_password_confirm": "replacement"}, 200)
@@ -129,7 +134,9 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	call("GET", "/admin/v1/files", token, nil, 403)
 	call("GET", "/admin/v1/skills", token, nil, 403)
 	call("GET", "/admin/v1/mcp/connections", token, nil, 403)
+	call("GET", domainPolicy, token, nil, 403)
 	call("GET", "/admin/v1/settings/files", token, nil, 403)
+	call("PUT", domainPolicy, token, nil, 403)
 	call("PUT", settings, token, nil, 403)
 	call("PUT", rename, token, gin.H{"username": "operator"}, 403)
 	checkServer := func(data gin.H, url, prefix string) {
@@ -217,6 +224,8 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	}
 	for _, revoked := range []string{token, another, renamedSession} {
 		call("GET", me, revoked, nil, 401)
+		call("GET", domainPolicy, revoked, nil, 401)
+		call("PUT", domainPolicy, revoked, nil, 401)
 	}
 	loginAs(username, "replacement", 401)
 	login(reset, 401)

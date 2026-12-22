@@ -1,8 +1,9 @@
 import { useCallback, useState } from 'react'
 import { Plus, Plug } from 'lucide-react'
 import { ApiError } from './api'
-import { effects, mcp, policies, type Connection, type Tool } from './catalogApi'
+import { domainPolicyApi, effects, mcp, policies, type Connection, type DomainPolicy, type Tool } from './catalogApi'
 import { CatalogDialog, CatalogList, useResource } from './Catalog'
+import McpDomainPolicy from './McpDomainPolicy'
 import Select from './Select'
 import { LoadState, Message, Password, Toggle, useNotice } from './ui'
 
@@ -73,7 +74,7 @@ function ConnectionEditor({ row, credential, changed, close }: Handlers & { row?
       <label className="field">服务地址
         <input inputMode="url" spellCheck={false} value={endpoint} onChange={e => { setEndpoint(e.target.value); clearInput() }}
           placeholder="https://example.com/mcp" />
-        <small>请使用已加入允许列表的 HTTPS 地址。</small>
+        <small>请输入符合全局域名访问设置的公网 HTTPS 地址。</small>
       </label>
       <div className="field">调用身份
         <Select label="调用身份" options={options(identities)} value={mode} onChange={value => {
@@ -168,10 +169,22 @@ function ToggleService({ row, close, changed }: Handlers & { row: Connection }) 
   </CatalogDialog>
 }
 
-function ServiceRow({ row, open }: { row: Connection; open: (action: Action) => void }) {
+function domainBlock(policy: DomainPolicy | undefined, endpoint: string) {
+  if (policy?.mode === 'disabled') return '全局设置已禁用远程 MCP'
+  if (policy?.mode === 'allowlist') {
+    try {
+      if (!policy.hosts.includes(new URL(endpoint).hostname)) return '服务域名不在全局白名单中'
+    } catch {
+      return '服务地址无效'
+    }
+  }
+}
+
+function ServiceRow({ row, open, policy }: { row: Connection; open: (action: Action) => void; policy?: DomainPolicy }) {
   const personal = row.auth_mode === 'personal'
-  const ready = row.enabled && (!personal || row.credential_configured)
-  const available = row.tools.filter(tool => row.enabled && tool.enabled && tool.policy !== 'deny').length
+  const blocked = domainBlock(policy, row.endpoint)
+  const ready = row.enabled && !blocked && (!personal || row.credential_configured)
+  const available = row.tools.filter(tool => row.enabled && !blocked && tool.enabled && tool.policy !== 'deny').length
   return <>
     <div className="catalog-item">
       <div className="catalog-info">
@@ -179,6 +192,7 @@ function ServiceRow({ row, open }: { row: Connection; open: (action: Action) => 
           <span className={row.enabled ? 'badge' : 'badge off'}>{row.enabled ? '已启用' : '已停用'}</span>
         </h2>
         <small>{row.endpoint}</small>
+        {blocked && <small className="domain-blocked">{blocked}</small>}
         <small>{identities[row.auth_mode]} · {personal ? '发现凭据' : '服务令牌'}{row.credential_configured ? '已设置' : '未设置'}</small>
       </div>
       <div className="actions">
@@ -192,7 +206,7 @@ function ServiceRow({ row, open }: { row: Connection; open: (action: Action) => 
       </div>
     </div>
     {row.tools.length ? <details className="catalog-tools">
-      <summary>工具清单 · 前台可用 {available} / {row.tools.length}</summary>
+      <summary>工具清单 · {policy ? `前台可用 ${available} / ${row.tools.length}` : `共 ${row.tools.length} 项`}</summary>
       {row.tools.map(tool => <div className="catalog-item" key={tool.id}>
         <div className="catalog-info">
           <strong>{tool.name}</strong>
@@ -201,11 +215,13 @@ function ServiceRow({ row, open }: { row: Connection; open: (action: Action) => 
         </div>
         <button type="button" onClick={() => open({ kind: 'policy', row, tool })}>审核策略</button>
       </div>)}
-    </details> : <small>{!row.enabled ? '启用服务后可以同步工具。' : !ready ? '请先设置发现凭据。' : '尚未同步工具。'}</small>}
+    </details> : <small>{blocked ? '调整域名访问设置后可重新连接。' : !row.enabled ? '启用服务后可以同步工具。' :
+      !ready ? '请先设置发现凭据。' : '尚未同步工具。'}</small>}
   </>
 }
 
 export default function SystemMcp() {
+  const policy = useResource(domainPolicyApi.load)
   const data = useResource(mcp.list)
   const [action, setAction] = useState<Action>()
   const [notice, setNotice] = useNotice()
@@ -218,9 +234,10 @@ export default function SystemMcp() {
   return <>
     {notice}
     <CatalogList title="系统 MCP 工具" data={data} search={row => [row.name, row.endpoint, ...row.tools.map(tool => tool.name)].join(' ')}
+      globalSettings={<McpDomainPolicy {...policy} />}
       placeholder="搜索服务、地址或工具" hint="添加服务并同步工具，审核每个工具的调用策略。只有已启用且允许调用的工具才会显示在前台。"
       actions={<button className="primary" onClick={() => setAction({ kind: 'connection' })}><Plus size={16} />添加服务</button>}
-      render={row => <ServiceRow row={row} open={setAction} />} />
+      render={row => <ServiceRow row={row} open={setAction} policy={policy.value} />} />
     {action?.kind === 'policy' && <ToolEditor row={action.row} tool={action.tool} close={close} changed={changed} />}
     {action?.kind === 'toggle' && <ToggleService row={action.row} close={close} changed={changed} />}
     {action?.kind === 'sync' && <SyncDialog row={action.row} close={close} changed={changed} />}

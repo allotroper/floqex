@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,18 +29,66 @@ func allow(t *testing.T, hosts string) {
 
 func network(t *testing.T, h http.HandlerFunc) mcpclient.Network { return mcpstub.Network(t, h) }
 
+func TestMCPClientDomainPolicy(t *testing.T) {
+	allow(t, "*,*.example.com,https://example.com,127.0.0.1,local,host.internal")
+	if hosts := mcpclient.EnvironmentHosts(); hosts == nil || len(hosts) != 0 {
+		t.Fatalf("invalid environment hosts yielded %#v", hosts)
+	}
+	allow(t, " z.example , EXAMPLE.COM,localhost, example.com, *.example, K.example")
+	if got := mcpclient.EnvironmentHosts(); !slices.Equal(got, []string{"example.com", "z.example"}) {
+		t.Fatalf("unexpected environment hosts: %q", got)
+	}
+	for _, host := range []string{"Example.com", "example.com.", ".example.com", "a..com", "host.home.arpa", "home.arpa",
+		"host.local", "host.localhost", "127.1", "10.0.0.1", "host.example:443", "host.example/path", "主机.example",
+		strings.Repeat("a", 64) + ".example", strings.Repeat("a.", 126) + "aa"} {
+		if mcpclient.ValidHost(host) {
+			t.Errorf("accepted noncanonical host %q", host)
+		}
+	}
+
+	const other = "https://api.example.com/mcp"
+	base := mcpclient.New()
+	open := base.WithAllowedHosts(nil, true)
+	hosts := []string{"api.example.com"}
+	listed := open.WithAllowedHosts(hosts, false)
+	disabled := listed.WithAllowedHosts(nil, false)
+	hosts[0] = "example.com"
+	if base.ValidateEndpoint(endpoint) != nil || !errors.Is(base.ValidateEndpoint(other), mcpclient.ErrHostNotAllowed) ||
+		open.ValidateEndpoint(other) != nil || open.ValidateEndpoint(endpoint) != nil ||
+		listed.ValidateEndpoint(other) != nil || !errors.Is(listed.ValidateEndpoint(endpoint), mcpclient.ErrHostNotAllowed) ||
+		!errors.Is(disabled.ValidateEndpoint(other), mcpclient.ErrDisabled) {
+		t.Fatal("domain policies leaked into each other or inherited stale hosts")
+	}
+}
+
 func TestMCPEndpointIsolation(t *testing.T) {
 	allow(t, "")
 	if !errors.Is(mcpclient.New().ValidateEndpoint(endpoint), mcpclient.ErrDisabled) {
 		t.Fatal("missing allowlist enabled outbound traffic")
 	}
 	allow(t, "EXAMPLE.COM, *.example.org,127.0.0.1, metadata.google.internal,localhost,server.local,example.com.evil:8080")
-	c := mcpclient.New()
+	for _, url := range []string{"https://api.example.com/mcp", "https://api.example.org/mcp"} {
+		if !errors.Is(mcpclient.New().ValidateEndpoint(url), mcpclient.ErrHostNotAllowed) {
+			t.Errorf("accepted unlisted host %q", url)
+		}
+	}
+	t.Run("allowlist", func(t *testing.T) {
+		checkEndpointIsolation(t, mcpclient.NewWithNetwork)
+	})
+	t.Run("unrestricted", func(t *testing.T) {
+		checkEndpointIsolation(t, func(n mcpclient.Network) *mcpclient.Client {
+			return mcpclient.NewWithNetwork(n).WithAllowedHosts([]string{"other.example"}, true)
+		})
+	})
+}
+
+func checkEndpointIsolation(t *testing.T, client func(mcpclient.Network) *mcpclient.Client) {
+	c := client(mcpclient.Network{})
 	for _, bad := range []string{
 		"http://example.com/mcp", "https://example.com:444/mcp", "https://example.com:/mcp",
 		"https://example.com@host.invalid/mcp", "https://any@example.com/mcp",
 		"https://example.com/mcp?token=untrusted", endpoint + "#", endpoint + "%00", endpoint + "%5c",
-		"https://example.com./mcp", "https://api.example.com/mcp", "https://api.example.org/mcp",
+		"https://example.com./mcp", "https://*.example.org/mcp", "https://example.localhost/mcp",
 		"https://127.0.0.1/mcp", "https://[::1]/mcp", "https://server.local/mcp", "https://metadata.google.internal/",
 		endpoint + strings.Repeat("x", 2048),
 	} {
@@ -60,7 +109,7 @@ func TestMCPEndpointIsolation(t *testing.T) {
 				return nil, io.ErrClosedPipe
 			},
 		}
-		if _, err := mcpclient.NewWithNetwork(n).ListTools(t.Context(), endpoint, bearer); !errors.Is(err, mcpclient.ErrEndpoint) {
+		if _, err := client(n).ListTools(t.Context(), endpoint, bearer); !errors.Is(err, mcpclient.ErrEndpoint) {
 			t.Errorf("did not reject %s: %v", private, err)
 		}
 	}
@@ -69,11 +118,14 @@ func TestMCPEndpointIsolation(t *testing.T) {
 		hits.Add(1)
 		http.Redirect(w, r, "https://example.com/other", http.StatusTemporaryRedirect)
 	})
-	if _, err := mcpclient.NewWithNetwork(n).ListTools(t.Context(), endpoint, bearer); err == nil || hits.Load() != 1 {
+	if _, err := client(n).ListTools(t.Context(), endpoint, bearer+"\n"); !errors.Is(err, mcpclient.ErrCredential) || hits.Load() != 0 {
+		t.Fatal("unsafe bearer reached the network")
+	}
+	if _, err := client(n).ListTools(t.Context(), endpoint, bearer); err == nil || hits.Load() != 1 {
 		t.Fatal("redirect followed")
 	}
 	n.RootCAs = x509.NewCertPool()
-	if _, err := mcpclient.NewWithNetwork(n).ListTools(t.Context(), endpoint, bearer); err == nil || hits.Load() != 1 {
+	if _, err := client(n).ListTools(t.Context(), endpoint, bearer); err == nil || hits.Load() != 1 {
 		t.Fatal("accepted an untrusted TLS certificate")
 	}
 }
@@ -116,6 +168,9 @@ func TestMCPCredentials(t *testing.T) {
 		}
 	}
 	t.Setenv("APPENV_MCP_CREDENTIAL_KEY", base64.StdEncoding.EncodeToString([]byte(strings.Repeat("y", 32))))
+	if plain, err := c.WithAllowedHosts(nil, true).Open(sealed, binding); err != nil || plain != bearer {
+		t.Fatal("applying a domain policy changed the client credential key")
+	}
 	if _, err := mcpclient.New().Open(sealed, binding); !errors.Is(err, mcpclient.ErrCredential) {
 		t.Fatal("wrong key accepted")
 	}

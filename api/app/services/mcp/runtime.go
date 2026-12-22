@@ -14,6 +14,7 @@ import (
 	"github.com/allotroper/floqex/api/library/deepcore/mcpclient"
 	"github.com/allotroper/floqex/api/library/deepcore/toolargs"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Client is injected by the server, never selected by a tool or request body.
@@ -212,7 +213,13 @@ func CredentialFingerprint(db *gorm.DB, workspaceID, userID string, b Binding) (
 	if err != nil {
 		return "", err
 	}
-	cred, err := credentialFor(db, client(db.Statement.Context), t.connection, workspaceID, userID)
+	// In the dispatch transaction, serialize the final authorization with
+	// policy edits. No network request runs under this lock.
+	cl, err := endpointClient(db.Clauses(clause.Locking{Strength: "SHARE"}), t.connection.Endpoint)
+	if err != nil {
+		return "", ErrDisabled
+	}
+	cred, err := credentialFor(db, cl, t.connection, workspaceID, userID)
 	return cred.fingerprint, err
 }
 
@@ -231,8 +238,8 @@ func CallGuarded(ctx context.Context, db *gorm.DB, workspaceID, userID string, b
 	if toolargs.Validate(t.InputSchema, args) != nil {
 		return "", ErrInvalid
 	}
-	cl := client(ctx)
-	if cl.ValidateEndpoint(t.connection.Endpoint) != nil {
+	cl, err := endpointClient(db, t.connection.Endpoint)
+	if err != nil {
 		return "", ErrDisabled
 	}
 	cred, err := credentialFor(db, cl, t.connection, workspaceID, userID)

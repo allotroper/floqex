@@ -56,6 +56,19 @@
 .catalog-controls input { flex: 1; }
 .catalog-controls span { color: var(--danger); }
 
+.catalog .domain-policy {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 18px 0 22px; padding: 16px 22px;
+}
+.domain-policy h2 { font-size: 16px; flex-wrap: wrap; gap: 6px 10px; }
+.domain-policy .badge { font-weight: 500; }
+.domain-policy .disabled { color: var(--muted); }
+.domain-policy .unrestricted, .catalog-info .domain-blocked { color: var(--warn); }
+.domain-policy .load-state { display: flex; flex-wrap: wrap; padding: 0; }
+.domain-hosts-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.domain-hosts-heading small { margin: 0; }
+.catalog-dialog #mcp-domain-hosts { font: 14px/1.55 ui-monospace, monospace; }
+
 @media (max-width: 1000px) {
   .catalog-item { flex-wrap: wrap; }
   .catalog-item .actions { flex-shrink: 1; justify-content: flex-start; margin-left: -7px; }
@@ -63,6 +76,8 @@
 }
 
 @media (max-width: 560px) {
+  .catalog .domain-policy { padding: 14px; }
+  .domain-policy > button { width: 100%; }
   .catalog article { padding: 16px 14px; }
   .catalog-filter { padding-right: 14px; }
   .catalog .heading .actions { gap: 6px; }

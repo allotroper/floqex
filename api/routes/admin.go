@@ -18,6 +18,8 @@ func registerAdminRoutes(r *gin.Engine) {
 		c.Header("Cache-Control", "no-store")
 		limit := int64(64 << 10)
 		switch c.FullPath() {
+		case "/admin/v1/mcp/domain-policy":
+			limit = mcp.DomainPolicyMaxBytes
 		case "/admin/v1/skills", "/admin/v1/skills/:id", "/admin/v1/skills/import":
 			limit = 1 << 20
 		}

@@ -36,6 +36,8 @@ type toolFixture struct {
 
 func newTools(t *testing.T, db *gorm.DB) *toolFixture {
 	t.Helper()
+	// HTTP approvals revalidate the endpoint without the worker's test client.
+	t.Setenv("APPENV_MCP_ALLOWED_HOSTS", "products.example")
 	f := &toolFixture{db: db, remote: &mcpstub.Catalog{}, bindings: map[string]mcp.Binding{}, config: setupTeam(t, db)}
 	f.ctx = mcp.WithClient(t.Context(), f.remote)
 	if err := db.Exec("UPDATE workspace_has_users SET role=CASE WHEN user_id=20 THEN 'owner' ELSE 'member' END").Error; err != nil {

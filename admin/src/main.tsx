@@ -136,7 +136,7 @@ function AdminLayout() {
           <NavLink to="/users" title="用户管理"><UsersRound aria-hidden="true" /><span>用户管理</span></NavLink>
           <NavLink to="/files" title="文件管理"><FolderOpen aria-hidden="true" /><span>文件管理</span></NavLink>
           <NavLink to="/skills" title="系统技能"><Sparkles aria-hidden="true" /><span>系统技能</span></NavLink>
-          <NavLink to="/mcp" title="系统 MCP 工具"><Plug aria-hidden="true" /><span>系统 MCP 工具</span></NavLink>
+          <NavLink to="/mcp" title="MCP 工具管理"><Plug aria-hidden="true" /><span>MCP 工具管理</span></NavLink>
         </section>
         <section className="sidebar-group" aria-labelledby="sidebar-admin-title">
           <h2 id="sidebar-admin-title">管理后台</h2>

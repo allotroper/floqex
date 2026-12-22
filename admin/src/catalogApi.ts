@@ -51,6 +51,37 @@ export interface Connection extends Resource {
   tools: Tool[]
 }
 
+export interface DomainPolicy {
+  mode: 'disabled' | 'allowlist' | 'unrestricted'
+  hosts: string[]
+  revision: number
+  source: 'environment' | 'database'
+}
+
+function checkDomainPolicy(data: DomainPolicy) {
+  if (!['disabled', 'allowlist', 'unrestricted'].includes(data?.mode) ||
+    !Number.isSafeInteger(data.revision) || data.revision < 0 ||
+    data.source !== (data.revision === 0 ? 'environment' : 'database') ||
+    !Array.isArray(data.hosts) || data.hosts.some(host => typeof host !== 'string') ||
+    (data.mode === 'allowlist' && !data.hosts.length)) {
+    throw new ApiError('无法核对 MCP 域名访问设置，请重新加载。')
+  }
+  return data
+}
+
+// This policy covers both catalogs, regardless of the selected workspace.
+const domainPolicyPath = '/mcp/domain-policy'
+export const domainPolicyApi = {
+  async load(signal: AbortSignal) {
+    return checkDomainPolicy(await request<DomainPolicy>(domainPolicyPath, 'GET', undefined, signal))
+  },
+  async save({ mode, hosts, revision }: Omit<DomainPolicy, 'source'>) {
+    const saved = checkDomainPolicy(await request<DomainPolicy>(domainPolicyPath, 'PUT', { mode, hosts, revision }))
+    if (saved.revision <= revision || saved.mode !== mode) throw new ApiError('无法确认保存结果，请重新加载域名访问设置。')
+    return saved
+  },
+}
+
 type ConnectionInput = Pick<Connection, 'name' | 'endpoint' | 'auth_mode' | 'enabled'> & { token?: string }
 export interface Preview {
   preview_id: string

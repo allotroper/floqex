@@ -87,9 +87,26 @@ func TestSkillMinIO(t *testing.T) {
 	if err != nil || len(resolved) != 1 || resolved[0].Body != "platform release" {
 		t.Fatal("system object not available across workspaces", err)
 	}
-	count := 0
+	admin := skills.WorkspaceAdminLibrary(db, "10")
+	draft, err = admin.Create("", skills.Content{Name: "team", Description: "unit", Body: "team release"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	team, err := admin.Publish(draft.ID, draft.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err = skills.Resolve(db, "10", "22", []skills.Binding{{SkillID: team.ID, VersionID: team.VersionID}}, false)
+	if err != nil || len(resolved) != 1 || resolved[0].Body != "team release" {
+		t.Fatal("admin-created team release unavailable to a member", err)
+	}
+	expected := map[string]bool{
+		"skills/10/personal/22/" + s.ID + "/" + s.VersionID:        true,
+		"skills/0/builtin/0/" + shared.ID + "/" + shared.VersionID: true,
+		"skills/10/workspace/0/" + team.ID + "/" + team.VersionID:  true,
+	}
 	for obj := range cl.ListObjects(ctx, bucket, minio.ListObjectsOptions{Recursive: true}) {
-		if obj.Err != nil || (obj.Key != "skills/10/personal/22/"+s.ID+"/"+s.VersionID && obj.Key != "skills/0/builtin/0/"+shared.ID+"/"+shared.VersionID) {
+		if obj.Err != nil || !expected[obj.Key] {
 			t.Fatal("unexpected skill object", obj.Err)
 		}
 		anon := http.Client{Timeout: 5 * time.Second}
@@ -101,9 +118,9 @@ func TestSkillMinIO(t *testing.T) {
 		if resp.StatusCode != http.StatusForbidden {
 			t.Fatal("anonymous read allowed")
 		}
-		count++
+		delete(expected, obj.Key)
 	}
-	if count != 2 {
-		t.Fatal("expected two immutable packages")
+	if len(expected) != 0 {
+		t.Fatal("missing immutable packages")
 	}
 }

@@ -131,20 +131,25 @@ func TestSystemSkillCatalog(t *testing.T) {
 	})
 }
 
+func seedSkillTools(t *testing.T, f *fixture, localAuth string) {
+	t.Helper()
+	for _, record := range []any{
+		&mcp.Connection{ID: "80", WorkspaceID: "10", AuthMode: localAuth, Enabled: true, Generation: 1},
+		&mcp.Connection{ID: "81", WorkspaceID: "0", AuthMode: "service", Enabled: true, Generation: 1},
+		&mcp.Tool{ID: "90", ConnectionID: "80", Generation: 1, Name: "local", VersionID: "190", Present: true},
+		&mcp.Tool{ID: "91", ConnectionID: "81", Generation: 1, Name: "system", VersionID: "191", Present: true},
+		&mcp.ToolVersion{ID: "190", ToolID: "90", InputSchema: `{"type":"object"}`, Policy: "auto", Effect: "read", Enabled: true},
+		&mcp.ToolVersion{ID: "191", ToolID: "91", InputSchema: `{"type":"object"}`, Policy: "confirm", Effect: "read", Enabled: true},
+	} {
+		if err := f.db.Create(record).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSystemSkillDependencies(t *testing.T) {
 	dialects(t, func(t *testing.T, f *fixture) {
-		for _, record := range []any{
-			&mcp.Connection{ID: "80", WorkspaceID: "10", AuthMode: "service", Enabled: true, Generation: 1},
-			&mcp.Connection{ID: "81", WorkspaceID: "0", AuthMode: "service", Enabled: true, Generation: 1},
-			&mcp.Tool{ID: "90", ConnectionID: "80", Generation: 1, Name: "local", VersionID: "190", Present: true},
-			&mcp.Tool{ID: "91", ConnectionID: "81", Generation: 1, Name: "system", VersionID: "191", Present: true},
-			&mcp.ToolVersion{ID: "190", ToolID: "90", InputSchema: `{"type":"object"}`, Policy: "auto", Effect: "read", Enabled: true},
-			&mcp.ToolVersion{ID: "191", ToolID: "91", InputSchema: `{"type":"object"}`, Policy: "confirm", Effect: "read", Enabled: true},
-		} {
-			if err := f.db.Create(record).Error; err != nil {
-				t.Fatal(err)
-			}
-		}
+		seedSkillTools(t, f, "service")
 		sys := skills.SystemLibrary(f.db)
 		local := skills.MemberLibrary(f.db, "10", "21")
 		c := skills.Content{Name: "example", Description: "example", Body: "text", RequiredToolIDs: []string{"90"}}

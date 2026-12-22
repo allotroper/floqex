@@ -108,7 +108,10 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	call("GET", "/admin/v1/skills", "", nil, 401)
 	call("GET", "/admin/v1/mcp/connections", "", nil, 401)
 	const domainPolicy = "/admin/v1/mcp/domain-policy"
-	call("GET", domainPolicy, "", nil, 401)
+	catalogPaths := []string{"/admin/v1/catalog/workspaces", "/admin/v1/workspaces/10/skills", "/admin/v1/workspaces/10/mcp/connections", domainPolicy}
+	for _, path := range catalogPaths {
+		call("GET", path, "", nil, 401)
+	}
 	call("PUT", "/admin/v1/settings/files", "", nil, 401)
 	call("PUT", domainPolicy, "", nil, 401)
 	call("PUT", rename, "", gin.H{"username": "operator"}, 401)
@@ -121,7 +124,9 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	call("GET", "/admin/v1/files", oldToken, nil, 403)
 	call("GET", "/admin/v1/skills", oldToken, nil, 403)
 	call("GET", "/admin/v1/mcp/connections", oldToken, nil, 403)
-	call("GET", domainPolicy, oldToken, nil, 403)
+	for _, path := range catalogPaths {
+		call("GET", path, oldToken, nil, 403)
+	}
 	call("PUT", "/admin/v1/settings/files", oldToken, nil, 403)
 	call("PUT", domainPolicy, oldToken, nil, 403)
 	call("POST", setup, oldToken, nil, 403)
@@ -134,7 +139,9 @@ func TestAdminAndSetupLifecycle(t *testing.T) {
 	call("GET", "/admin/v1/files", token, nil, 403)
 	call("GET", "/admin/v1/skills", token, nil, 403)
 	call("GET", "/admin/v1/mcp/connections", token, nil, 403)
-	call("GET", domainPolicy, token, nil, 403)
+	for _, path := range catalogPaths {
+		call("GET", path, token, nil, 403)
+	}
 	call("GET", "/admin/v1/settings/files", token, nil, 403)
 	call("PUT", domainPolicy, token, nil, 403)
 	call("PUT", settings, token, nil, 403)

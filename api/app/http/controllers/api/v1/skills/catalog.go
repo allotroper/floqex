@@ -21,9 +21,11 @@ type library func(*gin.Context) svc.Library
 
 func Register(group *gin.RouterGroup) {
 	g := group.Group("/skills")
-	library(func(c *gin.Context) svc.Library {
+	h := library(func(c *gin.Context) svc.Library {
 		return svc.MemberLibrary(database.DB.WithContext(c.Request.Context()), c.Param("workspace_id"), auth.CurrentUID(c))
-	}).register(g)
+	})
+	h.register(g)
+	g.POST("", h.create)
 	g.GET("/:id/references", references)
 	g.POST("/:id/submit", submit)
 }
@@ -31,20 +33,38 @@ func Register(group *gin.RouterGroup) {
 // RegisterAdmin must be mounted after site authentication, password and
 // setup checks. Workspace handlers cannot select this library by URL or body.
 func RegisterAdmin(group *gin.RouterGroup) {
+	registerAdmin(group, func(c *gin.Context) svc.Library {
+		return svc.SystemLibrary(database.DB.WithContext(c.Request.Context()))
+	})
+}
+
+// RegisterWorkspaceAdmin requires the authenticated workspace management group.
+func RegisterWorkspaceAdmin(group *gin.RouterGroup) {
+	registerAdmin(group, func(c *gin.Context) svc.Library {
+		return svc.WorkspaceAdminLibrary(database.DB.WithContext(c.Request.Context()), c.Param("workspace_id"))
+	})
+}
+
+func registerAdmin(group *gin.RouterGroup, h library) {
 	g := group.Group("/skills", func(c *gin.Context) {
 		if admin.CurrentID(c) == "" {
 			send(c, nil, svc.ErrDenied)
 		}
 	})
-	library(func(c *gin.Context) svc.Library {
-		return svc.SystemLibrary(database.DB.WithContext(c.Request.Context()))
-	}).register(g)
+	h.register(g)
+	g.POST("", func(c *gin.Context) {
+		var in svc.Content
+		if !read(c, &in) {
+			return
+		}
+		out, err := h(c).Create("", in)
+		send(c, out, err)
+	})
 }
 
 func (h library) register(g *gin.RouterGroup) {
 	g.GET("", h.list)
 	g.GET("/:id", h.get)
-	g.POST("", h.create)
 	g.POST("/import", h.upload)
 	g.PUT("/:id", h.save)
 	g.POST("/:id/publish", h.publish)

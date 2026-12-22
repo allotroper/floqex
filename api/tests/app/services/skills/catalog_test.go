@@ -31,10 +31,11 @@ import (
 )
 
 type fixture struct {
-	t          *testing.T
-	db         *gorm.DB
-	router     *gin.Engine
-	adminToken string
+	t              *testing.T
+	db             *gorm.DB
+	router         *gin.Engine
+	adminToken     string
+	adminWorkspace string
 }
 
 func setup(t *testing.T) *fixture {
@@ -65,6 +66,7 @@ func setupDB(t *testing.T, dialector gorm.Dialector) *fixture {
 		}
 	}
 	for _, query := range []string{
+		"INSERT INTO workspaces(id,name,type) VALUES(10,'first','custom'),(11,'other','custom')",
 		"INSERT INTO users(id,name) VALUES(21,'owner'),(22,'member'),(23,'outside'),(24,'manager')",
 		"INSERT INTO workspace_has_users(id,workspace_id,user_id,role) VALUES(1,10,21,'owner'),(2,10,22,'member'),(3,11,23,'owner'),(4,10,24,'manager'),(5,11,22,'member')",
 	} {
@@ -106,6 +108,9 @@ func (f *fixture) request(user, method, path string, body any, want int, dst any
 	base := "/v1/workspace/10/skills"
 	if f.adminToken != "" {
 		base = "/admin/v1/skills"
+		if f.adminWorkspace != "" {
+			base = "/admin/v1/workspaces/" + f.adminWorkspace + "/skills"
+		}
 	}
 	req := httptest.NewRequest(method, base+path, &buf).WithContext(f.db.Statement.Context)
 	if f.adminToken != "" {

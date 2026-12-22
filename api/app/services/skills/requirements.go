@@ -50,7 +50,7 @@ func (l Library) checkTools(db *gorm.DB, ids []string, lock bool) error {
 		return nil
 	}
 	spaces := []string{mcp.SystemWorkspaceID}
-	if !l.system {
+	if l.adminScope != Builtin {
 		spaces = append(spaces, l.workspaceID)
 	}
 	var bindings []mcp.Binding
@@ -71,9 +71,12 @@ func (l Library) checkTools(db *gorm.DB, ids []string, lock bool) error {
 	for _, b := range bindings {
 		b.FollowLatest = true
 		var err error
-		if l.system {
+		switch l.adminScope {
+		case Builtin:
 			_, err = mcp.ResolveSystem(db, b)
-		} else {
+		case Workspace:
+			_, err = mcp.ResolveWorkspaceTools(db, l.workspaceID, b)
+		default:
 			_, err = mcp.Resolve(db, l.workspaceID, l.userID, b)
 		}
 		if err != nil {

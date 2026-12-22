@@ -1,9 +1,11 @@
 import { useCallback, useState } from 'react'
 import { Plus, Plug } from 'lucide-react'
 import { ApiError } from './api'
-import { domainPolicyApi, effects, mcp, policies, type Connection, type DomainPolicy, type Tool } from './catalogApi'
-import { CatalogDialog, CatalogList, useResource } from './Catalog'
+import { domainPolicyApi, effects, policies, type Connection, type DomainPolicy, type Tool } from './catalogApi'
+import { CatalogDialog, CatalogList } from './Catalog'
 import McpDomainPolicy from './McpDomainPolicy'
+import { useResource } from './useResource'
+import { CatalogPage, useCatalog } from './WorkspaceCatalog'
 import Select from './Select'
 import { LoadState, Message, Password, Toggle, useNotice } from './ui'
 
@@ -26,6 +28,7 @@ function validAddress(address: string) {
 }
 
 function ConnectionEditor({ row, credential, changed, close }: Handlers & { row?: Connection; credential: boolean }) {
+  const { mcp, scopeLabel, audience } = useCatalog()
   const [name, setName] = useState(row?.name ?? '')
   const [endpoint, setEndpoint] = useState(row?.endpoint ?? '')
   const [mode, setMode] = useState(row?.auth_mode ?? 'service')
@@ -35,7 +38,7 @@ function ConnectionEditor({ row, credential, changed, close }: Handlers & { row?
   const reset = !!row && (endpoint.trim() !== row.endpoint || mode !== row.auth_mode)
   const configured = row?.credential_configured && !reset
   const dirty = reset || !!token || clear || name !== (row?.name ?? '') || enabled !== (row?.enabled ?? true)
-  const warning = reset ? '变更地址或身份将清除已有凭据和工具。所有工作空间都需要重新授权，工具需重新同步并审核。'
+  const warning = reset ? '变更地址或身份将清除已有凭据和工具。' + audience + '需要重新授权，工具需重新同步并审核。'
     : credential ? clear ? '清除后，后台测试连接或同步工具前需重新设置发现凭据。' : ''
       : row && (token || clear) ? '变更服务令牌会使现有工具和绑定失效，需重新同步并审核。'
         : row && enabled !== row.enabled && row.tools.length ? '启停服务将更新所有工具版本，固定了旧版本的智能体需重新绑定。' : ''
@@ -59,10 +62,10 @@ function ConnectionEditor({ row, credential, changed, close }: Handlers & { row?
       name: name.trim(), endpoint: endpoint.trim(), auth_mode: mode, enabled,
       ...(mode === 'service' && (token || clear) ? { token: clear ? '' : token } : {}),
     }, row)
-    changed(row ? '系统 MCP 服务已保存' : '服务已添加，请同步并审核工具')
+    changed(row ? scopeLabel + ' MCP 服务已保存' : '服务已添加，请同步并审核工具')
   }
 
-  return <CatalogDialog title={credential ? '设置发现凭据' : row ? '编辑系统 MCP 服务' : '添加系统 MCP 服务'}
+  return <CatalogDialog title={credential ? '设置发现凭据' : (row ? '编辑' : '添加') + scopeLabel + ' MCP 服务'}
     action="保存" save={save} dirty={dirty} disabled={!dirty} warning={warning} close={close}>
     {credential ? <>
       <p className="subject">{row?.name} · {row?.endpoint}</p>
@@ -82,7 +85,7 @@ function ConnectionEditor({ row, credential, changed, close }: Handlers & { row?
           clearInput()
         }} />
         <small>{mode === 'personal' ? '保存后，请为测试和同步设置发现凭据。前台成员单独配置个人凭据。' :
-          '所有工作空间通过同一个服务账号调用，请限制账号权限。'}</small>
+          audience + '的成员通过同一个服务账号调用，请限制账号权限。'}</small>
       </div>
     </>}
     {(credential || mode === 'service') && <>
@@ -91,12 +94,13 @@ function ConnectionEditor({ row, credential, changed, close }: Handlers & { row?
         placeholder={configured ? '已设置，输入新令牌可替换' : '输入 Bearer 令牌'} />
       {configured && <Toggle title="清除已保存的凭据" hint="保存后生效" value={clear} change={value => { setToken(''); setClear(value) }} />}
     </>}
-    {!credential && <Toggle title="启用服务" hint="启用后可以同步工具。前台只显示审核通过并允许调用的工具。"
+    {!credential && <Toggle title="启用服务" hint="启用后可以同步工具。请单独审核每个工具的调用策略。"
       value={enabled} change={setEnabled} />}
   </CatalogDialog>
 }
 
 function ToolEditor({ row, tool, close, changed }: Handlers & { row: Connection; tool: Tool }) {
+  const { mcp, audience } = useCatalog()
   const [policy, setPolicy] = useState(tool.policy)
   const [effect, setEffect] = useState(tool.effect)
   const [enabled, setEnabled] = useState(tool.enabled)
@@ -121,14 +125,15 @@ function ToolEditor({ row, tool, close, changed }: Handlers & { row: Connection;
     <div className="field">调用策略
       <Select label="调用策略" value={policy} options={options(policies)} onChange={value => setPolicy(value as Tool['policy'])} />
     </div>
-    <Toggle title="启用工具" hint={policy === 'deny' ? '禁止调用的工具不会显示在前台。' : '服务和工具同时启用后向所有工作空间开放。'}
+    <Toggle title="启用工具" hint={policy === 'deny' ? '禁止调用的工具无法执行。' : '服务和工具同时启用后向' + audience + '开放。'}
       value={enabled} change={setEnabled} />
     <p className="hint">策略变更后，固定了旧版本的智能体需重新绑定此工具。</p>
   </CatalogDialog>
 }
 
 function SyncDialog({ row, close, changed }: Handlers & { row: Connection }) {
-  const load = useCallback((signal: AbortSignal) => mcp.preview(row, signal), [row])
+  const { mcp, audience } = useCatalog()
+  const load = useCallback((signal: AbortSignal) => mcp.preview(row, signal), [mcp, row])
   const data = useResource(load)
   const preview = data.value
   if (!preview) return <CatalogDialog title="同步工具预览" close={close}><LoadState error={data.error} retry={data.retry} /></CatalogDialog>
@@ -141,12 +146,13 @@ function SyncDialog({ row, close, changed }: Handlers & { row: Connection }) {
     <p className="subject">{row.name} · {preview.unchanged} 个工具保持不变</p>
     {([['新增', preview.added], ['变更', preview.changed], ['移除', preview.removed]] as const).map(([label, names]) =>
       <div key={label}><strong>{label} {names.length}</strong><p>{names.join('、') || '—'}</p></div>)}
-    {!!changes && <p className="hint warning">新增和变更的工具需要审核后再启用。移除的工具将在所有工作空间失效。</p>}
+    {!!changes && <p className="hint warning">新增和变更的工具需要审核后再启用。移除的工具将在{audience}失效。</p>}
   </CatalogDialog>
 }
 
 function TestConnection({ row, close }: { row: Connection; close: () => void }) {
-  const load = useCallback((signal: AbortSignal) => mcp.test(row, signal), [row])
+  const { mcp } = useCatalog()
+  const load = useCallback((signal: AbortSignal) => mcp.test(row, signal), [mcp, row])
   const test = useResource(load)
   return <CatalogDialog title="测试连接" close={close}>
     <p className="subject">{row.name}</p>
@@ -156,15 +162,16 @@ function TestConnection({ row, close }: { row: Connection; close: () => void }) 
 }
 
 function ToggleService({ row, close, changed }: Handlers & { row: Connection }) {
+  const { mcp, scopeLabel, audience } = useCatalog()
   const { name, endpoint, auth_mode, enabled } = row
   const verb = enabled ? '停用' : '启用'
-  return <CatalogDialog title={verb + '系统 MCP 服务'} close={close} danger={enabled} action={'确认' + verb}
+  return <CatalogDialog title={verb + scopeLabel + ' MCP 服务'} close={close} danger={enabled} action={'确认' + verb}
     save={async () => {
       await mcp.save({ name, endpoint, auth_mode, enabled: !enabled }, row)
       changed('服务已' + verb)
     }}>
     <p className="subject">{name}</p>
-    <p>{enabled ? '所有工作空间都将无法查看和调用此服务的工具。' : '启用后，已审核并允许调用的工具将对所有工作空间开放。'}</p>
+    <p>{enabled ? audience + '将无法调用此服务的工具。' : '启用后，已审核并允许调用的工具将对' + audience + '开放。'}</p>
     {!!row.tools.length && <p className="hint warning">工具版本将更新，固定了旧版本的智能体需重新绑定。</p>}
   </CatalogDialog>
 }
@@ -220,8 +227,8 @@ function ServiceRow({ row, open, policy }: { row: Connection; open: (action: Act
   </>
 }
 
-export default function SystemMcp() {
-  const policy = useResource(domainPolicyApi.load)
+function SystemMcp({ policy }: { policy?: DomainPolicy }) {
+  const { mcp, scopeLabel, audience } = useCatalog()
   const data = useResource(mcp.list)
   const [action, setAction] = useState<Action>()
   const [notice, setNotice] = useNotice()
@@ -233,11 +240,10 @@ export default function SystemMcp() {
   }
   return <>
     {notice}
-    <CatalogList title="系统 MCP 工具" data={data} search={row => [row.name, row.endpoint, ...row.tools.map(tool => tool.name)].join(' ')}
-      globalSettings={<McpDomainPolicy {...policy} />}
-      placeholder="搜索服务、地址或工具" hint="添加服务并同步工具，审核每个工具的调用策略。只有已启用且允许调用的工具才会显示在前台。"
+    <CatalogList title={scopeLabel + ' MCP 服务'} data={data} search={row => [row.name, row.endpoint, ...row.tools.map(tool => tool.name)].join(' ')}
+      placeholder="搜索服务、地址或工具" hint={'添加服务并同步工具，逐个审核调用策略。已启用且允许调用的工具将对' + audience + '开放。'}
       actions={<button className="primary" onClick={() => setAction({ kind: 'connection' })}><Plus size={16} />添加服务</button>}
-      render={row => <ServiceRow row={row} open={setAction} policy={policy.value} />} />
+      render={row => <ServiceRow row={row} open={setAction} policy={policy} />} />
     {action?.kind === 'policy' && <ToolEditor row={action.row} tool={action.tool} close={close} changed={changed} />}
     {action?.kind === 'toggle' && <ToggleService row={action.row} close={close} changed={changed} />}
     {action?.kind === 'sync' && <SyncDialog row={action.row} close={close} changed={changed} />}
@@ -245,4 +251,11 @@ export default function SystemMcp() {
     {(action?.kind === 'connection' || action?.kind === 'credential') &&
       <ConnectionEditor row={action.row} credential={action.kind === 'credential'} close={close} changed={changed} />}
   </>
+}
+
+export default function McpPage() {
+  const policy = useResource(domainPolicyApi.load)
+  return <CatalogPage kind="mcp" globalSettings={<McpDomainPolicy {...policy} />}>
+    <SystemMcp policy={policy.value} />
+  </CatalogPage>
 }

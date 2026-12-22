@@ -5,7 +5,8 @@ interface Resource {
   name: string
   enabled: boolean
   revision: number
-  scope: 'builtin'
+  scope: 'builtin' | 'workspace'
+  workspace_id?: string
 }
 
 export interface Skill extends Resource {
@@ -91,92 +92,145 @@ export interface Preview {
   unchanged: number
 }
 
-function check(row: Resource) {
-  if (row?.scope !== 'builtin' || typeof row.id !== 'string' || !/^[1-9]\d*$/.test(row.id) ||
-    !Number.isSafeInteger(row.revision) || row.revision < 1 || typeof row.enabled !== 'boolean' ||
-    typeof row.name !== 'string') throw new ApiError('无法核对系统资源信息，请重新加载。')
+export interface CatalogWorkspace {
+  id: string
+  name: string
+  skill_count: number
+  mcp_count: number
+  tool_count: number
 }
 
-function checkSkill(row: Skill) {
-  check(row)
+const validID = (id: unknown) => typeof id === 'string' && /^[1-9]\d{0,18}$/.test(id)
+const count = (n: number) => Number.isSafeInteger(n) && n >= 0
+export const pageSize = 20
+
+export async function workspaces(signal: AbortSignal, filter: { keyword: string; page: number } | { id: string }) {
+  if ('id' in filter && !validID(filter.id)) throw new ApiError('工作空间 ID 无效，请返回列表。')
+  const query = 'id' in filter ? new URLSearchParams({ workspace_id: filter.id })
+    : new URLSearchParams({ keyword: filter.keyword.trim(), page: String(filter.page), per_page: String(pageSize) })
+  const data = await request<{ items: CatalogWorkspace[]; total: number }>('/catalog/workspaces?' + query, 'GET', undefined, signal)
+  if (!count(data?.total) || !Array.isArray(data.items) || data.items.length > data.total ||
+    data.items.some(item => !validID(item?.id) || typeof item.name !== 'string' ||
+      ![item.skill_count, item.mcp_count, item.tool_count].every(count))) {
+    throw new ApiError('无法核对工作空间列表，请重新加载。')
+  }
+  if ('id' in filter && (data.total !== 1 || data.items[0]?.id !== filter.id)) {
+    throw new ApiError('找不到该工作空间，请返回列表重新选择。')
+  }
+  return data
+}
+
+function check(row: Resource, workspaceId?: string, expectedId?: string) {
+  const inScope = workspaceId
+    ? row?.scope === 'workspace' && row.workspace_id === workspaceId
+    : row?.scope === 'builtin' && (!row.workspace_id || row.workspace_id === '0')
+  if (!inScope || !validID(row.id) || (expectedId && row.id !== expectedId) ||
+    !Number.isSafeInteger(row.revision) || row.revision < 1 || typeof row.enabled !== 'boolean' ||
+    typeof row.name !== 'string') throw new ApiError('无法核对资源信息或所属范围，请重新加载。')
+}
+
+function checkSkill(row: Skill, workspaceId?: string, expectedId?: string) {
+  check(row, workspaceId, expectedId)
   if (typeof row.version_id !== 'string' || typeof row.description !== 'string' || typeof row.has_draft !== 'boolean' ||
-    (row.enabled && !row.version_id)) throw new ApiError('无法核对系统技能状态，请重新加载。')
+    (row.enabled && !row.version_id)) throw new ApiError('无法核对技能状态，请重新加载。')
   return row
 }
 
-const skillURL = (row: Skill) => '/skills/' + encodeURIComponent(row.id)
-export const skills = {
-  async list(signal: AbortSignal) {
-    const data = await request<{ skills: Skill[] }>('/skills', 'GET', undefined, signal)
-    return (data.skills ?? []).map(checkSkill)
-  },
-  async detail(row: Skill, signal: AbortSignal) {
-    const data = await request<SkillDetail>(skillURL(row), 'GET', undefined, signal)
-    const current = checkSkill(data.skill)
-    if (row.id !== current.id || (!data.draft && !data.published) ||
-      current.has_draft !== !!data.draft || !!current.version_id !== !!data.published) {
-      throw new ApiError('技能版本不完整，请重新加载。')
-    }
-    for (const content of [data.draft, data.published]) {
-      if (!content) continue
-      if (![content.name, content.description, content.body].every(v => typeof v === 'string') ||
-        (content.files != null && (typeof content.files !== 'object' || Array.isArray(content.files) ||
-          Object.values(content.files).some(v => typeof v !== 'string'))) ||
-        (content.required_tool_ids != null && (!Array.isArray(content.required_tool_ids) ||
-          content.required_tool_ids.some(id => typeof id !== 'string')))) {
-        throw new ApiError('无法读取技能内容，请重新加载。')
+function checkConnection(row: Connection, workspaceId?: string, expectedId?: string) {
+  check(row, workspaceId, expectedId)
+  if (!['service', 'personal'].includes(row.auth_mode) || typeof row.endpoint !== 'string' ||
+    typeof row.credential_configured !== 'boolean' || (row.tools ?? []).some(tool =>
+      !validID(tool?.id) || typeof tool.name !== 'string' ||
+      !Object.keys(policies).includes(tool.policy) || !Object.keys(effects).includes(tool.effect) ||
+      typeof tool.enabled !== 'boolean')) throw new ApiError('无法核对 MCP 服务信息，请重新加载。')
+  return { ...row, tools: row.tools ?? [] }
+}
+
+// A dialog keeps the catalog it opened with. Never derive a write target from a response or from a later URL.
+export function catalogApi(workspace?: CatalogWorkspace) {
+  const id = workspace?.id
+  if (workspace && !validID(id)) throw new ApiError('无效的工作空间')
+  const prefix = id ? '/workspaces/' + id : ''
+  const skillBase = prefix + '/skills'
+  const connections = prefix + '/mcp/connections'
+  function item(base: string, row: Resource) {
+    check(row, id)
+    return base + '/' + row.id
+  }
+  const skillURL = (row: Skill) => item(skillBase, row)
+  const connectionURL = (row: Connection) => item(connections, row)
+  const writeSkill = async (path: string, method: string, body: unknown, row?: Skill) =>
+    checkSkill(await request<Skill>(path, method, body), id, row?.id)
+  const writeConnection = async (path: string, method: string, body: unknown, row?: Connection) =>
+    checkConnection(await request<Connection>(path, method, body), id, row?.id)
+
+  const skills = {
+    async list(signal: AbortSignal) {
+      const data = await request<{ skills: Skill[] }>(skillBase, 'GET', undefined, signal)
+      return (data.skills ?? []).map(row => checkSkill(row, id))
+    },
+    async detail(row: Skill, signal: AbortSignal) {
+      const data = await request<SkillDetail>(skillURL(row), 'GET', undefined, signal)
+      const current = checkSkill(data.skill, id, row.id)
+      if ((!data.draft && !data.published) || current.has_draft !== !!data.draft || !!current.version_id !== !!data.published) {
+        throw new ApiError('技能版本不完整，请重新加载。')
       }
-      content.files ??= {}
-    }
-    return data
-  },
-  save: (content: SkillContent, row?: Skill) => row
-    ? request<Skill>(skillURL(row), 'PUT', { ...content, revision: row.revision })
-    : request<Skill>('/skills', 'POST', content),
-  upload(file: File) {
-    const body = new FormData()
-    body.append('file', file)
-    return request<Skill>('/skills/import', 'POST', body)
-  },
-  publish: (row: Skill) => request<Skill>(skillURL(row) + '/publish', 'POST', { revision: row.revision }),
-  toggle: (row: Skill) => request<Skill>(skillURL(row) + '/enabled', 'PUT', { revision: row.revision, enabled: !row.enabled }),
-  archive: (row: Skill) => request<Skill>(skillURL(row) + '?revision=' + row.revision, 'DELETE'),
+      for (const content of [data.draft, data.published]) {
+        if (!content) continue
+        if (![content.name, content.description, content.body].every(v => typeof v === 'string') ||
+          (content.files != null && (typeof content.files !== 'object' || Array.isArray(content.files) ||
+            Object.values(content.files).some(v => typeof v !== 'string'))) ||
+          (content.required_tool_ids != null && (!Array.isArray(content.required_tool_ids) ||
+            !content.required_tool_ids.every(validID)))) {
+          throw new ApiError('无法读取技能内容，请重新加载。')
+        }
+        content.files ??= {}
+      }
+      return data
+    },
+    save: (content: SkillContent, row?: Skill) => row
+      ? writeSkill(skillURL(row), 'PUT', { ...content, revision: row.revision }, row)
+      : writeSkill(skillBase, 'POST', content),
+    upload(file: File) {
+      const body = new FormData()
+      body.append('file', file)
+      return writeSkill(skillBase + '/import', 'POST', body)
+    },
+    publish: (row: Skill) => writeSkill(skillURL(row) + '/publish', 'POST', { revision: row.revision }, row),
+    toggle: (row: Skill) => writeSkill(skillURL(row) + '/enabled', 'PUT', { revision: row.revision, enabled: !row.enabled }, row),
+    archive: (row: Skill) => writeSkill(skillURL(row) + '?revision=' + row.revision, 'DELETE', undefined, row),
+  }
+
+  const mcp = {
+    async list(signal: AbortSignal) {
+      const data = await request<{ connections: Connection[] }>(connections, 'GET', undefined, signal)
+      return (data.connections ?? []).map(row => checkConnection(row, id))
+    },
+    save: (input: ConnectionInput, row?: Connection) => row
+      ? writeConnection(connectionURL(row), 'PUT', { ...input, revision: row.revision }, row)
+      : writeConnection(connections, 'POST', input),
+    credential: (row: Connection, token: string) =>
+      writeConnection(connectionURL(row) + '/credential', 'PUT', { token, revision: row.revision }, row),
+    async test(row: Connection, signal: AbortSignal) {
+      const data = await request<{ tool_count: number }>(connectionURL(row) + '/test', 'POST', { revision: row.revision }, signal)
+      if (!count(data?.tool_count)) throw new ApiError('无法核对测试结果，请重新加载。')
+      return data
+    },
+    async preview(row: Connection, signal: AbortSignal) {
+      const data = await request<Preview>(connectionURL(row) + '/preview', 'POST', { revision: row.revision }, signal)
+      if (!data || !/^[a-f0-9]{64}$/i.test(data.preview_id) || !count(data.unchanged) ||
+        [data.added, data.changed, data.removed].some(names => names != null &&
+          (!Array.isArray(names) || names.some(name => typeof name !== 'string')))) {
+        throw new ApiError('无法核对工具变化，请重新加载。')
+      }
+      return { ...data, added: data.added ?? [], changed: data.changed ?? [], removed: data.removed ?? [] }
+    },
+    sync: (row: Connection, preview: Preview) =>
+      writeConnection(connectionURL(row) + '/sync', 'POST', { revision: row.revision, preview_id: preview.preview_id }, row),
+    configure: (row: Connection, tool: Tool, policy: ToolPolicy) =>
+      writeConnection(connectionURL(row) + '/tools/' + encodeURIComponent(tool.id), 'PUT', { ...policy, revision: row.revision }, row),
+  }
+  return { workspace, skills, mcp }
 }
 
-const connections = '/mcp/connections'
-const connectionURL = (row: Connection) => connections + '/' + encodeURIComponent(row.id)
-
-export const mcp = {
-  async list(signal: AbortSignal) {
-    const data = await request<{ connections: Connection[] }>(connections, 'GET', undefined, signal)
-    return (data.connections ?? []).map(row => {
-      check(row)
-      if (!['service', 'personal'].includes(row.auth_mode) || typeof row.endpoint !== 'string' ||
-        typeof row.credential_configured !== 'boolean' || (row.tools ?? []).some(tool =>
-          !tool?.id || typeof tool.id !== 'string' || typeof tool.name !== 'string' ||
-          !Object.keys(policies).includes(tool.policy) || !Object.keys(effects).includes(tool.effect) ||
-          typeof tool.enabled !== 'boolean')) throw new ApiError('无法核对系统 MCP 服务信息，请重新加载。')
-      return { ...row, tools: row.tools ?? [] }
-    })
-  },
-  save: (input: ConnectionInput, row?: Connection) => row
-    ? request<Connection>(connectionURL(row), 'PUT', { ...input, revision: row.revision })
-    : request<Connection>(connections, 'POST', input),
-  credential: (row: Connection, token: string) =>
-    request<Connection>(connectionURL(row) + '/credential', 'PUT', { token, revision: row.revision }),
-  test: (row: Connection, signal: AbortSignal) =>
-    request<{ tool_count: number }>(connectionURL(row) + '/test', 'POST', { revision: row.revision }, signal),
-  async preview(row: Connection, signal: AbortSignal) {
-    const data = await request<Preview>(connectionURL(row) + '/preview', 'POST', { revision: row.revision }, signal)
-    if (!data || !/^[a-f0-9]{64}$/i.test(data.preview_id) || !Number.isSafeInteger(data.unchanged) ||
-      [data.added, data.changed, data.removed].some(names => names != null &&
-        (!Array.isArray(names) || names.some(name => typeof name !== 'string')))) {
-      throw new ApiError('无法核对工具变化，请重新加载。')
-    }
-    return { ...data, added: data.added ?? [], changed: data.changed ?? [], removed: data.removed ?? [] }
-  },
-  sync: (row: Connection, preview: Preview) =>
-    request<Connection>(connectionURL(row) + '/sync', 'POST', { revision: row.revision, preview_id: preview.preview_id }),
-  configure: (row: Connection, tool: Tool, policy: ToolPolicy) =>
-    request<Connection>(connectionURL(row) + '/tools/' + encodeURIComponent(tool.id), 'PUT', { ...policy, revision: row.revision }),
-}
+export const systemCatalog = catalogApi()

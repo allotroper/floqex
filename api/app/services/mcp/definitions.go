@@ -51,8 +51,8 @@ type Preview struct {
 	PreviewID string   `json:"preview_id"`
 }
 
-func previewID(userID, fingerprint string, revision int64, tools []mcpclient.Tool) string {
-	raw, _ := json.Marshal([]any{userID, fingerprint, revision, tools})
+func previewID(principalWorkspace, userID, fingerprint string, revision int64, tools []mcpclient.Tool) string {
+	raw, _ := json.Marshal([]any{principalWorkspace, userID, fingerprint, revision, tools})
 	digest := sha256.Sum256(raw)
 	return hex.EncodeToString(digest[:])
 }
@@ -75,7 +75,7 @@ func PreviewSync(ctx context.Context, db *gorm.DB, workspaceID, userID, id strin
 	if _, err := get(db, workspaceID, id, revision, false); err != nil {
 		return Preview{}, err
 	}
-	p := Preview{Added: []string{}, Changed: []string{}, Removed: []string{}, PreviewID: previewID(userID, fingerprint, revision, tools)}
+	p := Preview{Added: []string{}, Changed: []string{}, Removed: []string{}, PreviewID: previewID(credentialWorkspace(db, workspaceID), userID, fingerprint, revision, tools)}
 	for _, t := range tools {
 		old, exists := previous[t.Name]
 		delete(previous, t.Name)

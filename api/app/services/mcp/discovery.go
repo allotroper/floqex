@@ -86,7 +86,7 @@ func discover(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, 
 	if err != nil {
 		return nil, "", err
 	}
-	cred, err := credentialFor(db, cl, c, workspaceID, userID)
+	cred, err := credentialFor(db, cl, c, credentialWorkspace(db, workspaceID), userID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -109,7 +109,7 @@ func Sync(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, revi
 	if err != nil {
 		return Connection{}, err
 	}
-	if previewID(userID, fingerprint, revision, tools) != preview {
+	if previewID(credentialWorkspace(db, workspaceID), userID, fingerprint, revision, tools) != preview {
 		return Connection{}, ErrConflict
 	}
 	return edit(db, workspaceID, userID, id, revision, false, func(tx *gorm.DB, c *model.Connection) error {
@@ -120,7 +120,7 @@ func Sync(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, revi
 		}
 		// Personal credential changes don't advance the shared revision.
 		if c.AuthMode == "personal" {
-			now, err := credentialFor(tx, cl, *c, workspaceID, userID)
+			now, err := credentialFor(tx, cl, *c, credentialWorkspace(tx, workspaceID), userID)
 			if err != nil {
 				return err
 			}

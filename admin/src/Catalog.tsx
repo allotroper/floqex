@@ -2,29 +2,12 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { Search, X } from 'lucide-react'
 import { errorText } from './api'
 import { LoadState, Message, Toggle } from './ui'
-import './catalog.css'
+import { useCatalog } from './WorkspaceCatalog'
 
-export function useResource<T>(load: (signal: AbortSignal) => Promise<T>) {
-  const [value, setValue] = useState<T>()
-  const [error, setError] = useState('')
-  const [attempt, setAttempt] = useState(0)
-  useEffect(() => {
-    const controller = new AbortController()
-    setError('')
-    setValue(undefined)
-    load(controller.signal)
-      .then(data => { if (!controller.signal.aborted) setValue(data) })
-      .catch(err => { if (!controller.signal.aborted) setError(errorText(err)) })
-    return () => controller.abort()
-  }, [load, attempt])
-  return { value, error, retry: () => setAttempt(old => old + 1) }
-}
-
-export function CatalogList<T extends { id: string }>({ title, hint, actions, globalSettings, data, search, placeholder, render }: {
+export function CatalogList<T extends { id: string }>({ title, hint, actions, data, search, placeholder, render }: {
   title: string
   hint: string
   actions: ReactNode
-  globalSettings?: ReactNode
   data: { value?: T[]; error: string; retry: () => void }
   search: (row: T) => string
   placeholder: string
@@ -33,13 +16,11 @@ export function CatalogList<T extends { id: string }>({ title, hint, actions, gl
   const [input, setInput] = useState('')
   const keyword = input.trim().toLowerCase()
   const items = data.value?.filter(row => search(row).toLowerCase().includes(keyword))
-  return <main className="content users catalog">
-    <div className="heading">
-      <h1>{title}</h1>
-      <div className="actions">{actions}</div>
+  return <>
+    <div className="catalog-summary">
+      <p>{hint}</p>
+      <fieldset className="actions" disabled={!data.value}>{actions}</fieldset>
     </div>
-    {globalSettings}
-    <p>{hint}</p>
     <section className="panel users-panel">
       <div className="catalog-filter">
         <div className="search">
@@ -55,7 +36,7 @@ export function CatalogList<T extends { id: string }>({ title, hint, actions, gl
             {keyword && <button onClick={() => setInput('')}>清除搜索</button>}
           </div>}
     </section>
-  </main>
+  </>
 }
 
 export function CatalogDialog({ title, children, close, action, save, warning, danger, disabled, dirty, wide }: {
@@ -70,6 +51,7 @@ export function CatalogDialog({ title, children, close, action, save, warning, d
   dirty?: boolean
   wide?: boolean
 }) {
+  const { workspace } = useCatalog()
   const ref = useRef<HTMLDialogElement>(null)
   const [busy, setBusy] = useState(false)
   const [discard, setDiscard] = useState(false)
@@ -111,6 +93,7 @@ export function CatalogDialog({ title, children, close, action, save, warning, d
       <h2 id="catalog-dialog-title">{discard ? '放弃修改' : title}</h2>
       <button className="plain" type="button" aria-label="关闭" disabled={busy} onClick={dismiss}><X size={19} /></button>
     </div>
+    {workspace && <p className="catalog-target">{workspace.name || '未命名工作空间'} · ID {workspace.id}</p>}
     {discard && <div className="catalog-discard">
       <p>退出“{title}”后，未保存的修改将丢失。</p>
       <div className="actions">

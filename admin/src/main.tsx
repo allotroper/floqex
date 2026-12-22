@@ -1,14 +1,15 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
-import { BrowserRouter, NavLink, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router-dom'
+import { BrowserRouter, NavLink, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowRight, FolderOpen, KeyRound, LogOut, Plug, Settings2, ShieldCheck, Sparkles, UsersRound } from 'lucide-react'
 import { errorText, expiredEvent, request, sessionKey, type Account, type LoginResult } from './api'
 import { Brand, LoadState, Message, Password, useNotice } from './ui'
 import SettingsPage, { SettingsLayout } from './Settings'
 import UsersPage from './Users'
 import FilesPage from './Files'
+import { CatalogPage } from './WorkspaceCatalog'
 import SystemSkills from './SystemSkills'
-import SystemMcp from './SystemMcp'
+import McpPage from './SystemMcp'
 import FileSettings from './FileSettings'
 import './style.css'
 
@@ -128,6 +129,8 @@ function AdminUserSettings({ account, saveUsername, acceptPassword }: {
 }
 
 function AdminLayout() {
+  const { pathname, search } = useLocation()
+  const catalogQuery = /^\/(skills|mcp)\/?$/i.test(pathname) ? search : ''
   return <div className="admin-layout">
     <aside className="admin-sidebar">
       <nav aria-label="后台导航">
@@ -135,8 +138,8 @@ function AdminLayout() {
           <h2 id="sidebar-public-title">前台系统</h2>
           <NavLink to="/users" title="用户管理"><UsersRound aria-hidden="true" /><span>用户管理</span></NavLink>
           <NavLink to="/files" title="文件管理"><FolderOpen aria-hidden="true" /><span>文件管理</span></NavLink>
-          <NavLink to="/skills" title="系统技能"><Sparkles aria-hidden="true" /><span>系统技能</span></NavLink>
-          <NavLink to="/mcp" title="MCP 工具管理"><Plug aria-hidden="true" /><span>MCP 工具管理</span></NavLink>
+          <NavLink to={'/skills' + catalogQuery} title="技能管理"><Sparkles aria-hidden="true" /><span>技能管理</span></NavLink>
+          <NavLink to={'/mcp' + catalogQuery} title="MCP 工具管理"><Plug aria-hidden="true" /><span>MCP 工具管理</span></NavLink>
         </section>
         <section className="sidebar-group" aria-labelledby="sidebar-admin-title">
           <h2 id="sidebar-admin-title">管理后台</h2>
@@ -243,8 +246,8 @@ function App() {
           </Route>
           <Route path="/users" element={<UsersPage />} />
           <Route path="/files" element={<FilesPage />} />
-          <Route path="/skills" element={<SystemSkills />} />
-          <Route path="/mcp" element={<SystemMcp />} />
+          <Route path="/skills" element={<CatalogPage kind="skills"><SystemSkills /></CatalogPage>} />
+          <Route path="/mcp" element={<McpPage />} />
           <Route path="/change-password" element={<Navigate replace to="/settings/account" />} />
         </Route>
         <Route path="*" element={<Navigate replace to="/settings" />} />

@@ -40,6 +40,7 @@ type Catalog struct {
 
 type Skill struct {
 	ID              string   `json:"id"`
+	WorkspaceID     string   `json:"workspace_id,omitempty"`
 	Scope           string   `json:"scope"`
 	Source          string   `json:"source"`
 	Revision        int64    `json:"revision"`

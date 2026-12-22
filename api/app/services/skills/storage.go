@@ -57,7 +57,7 @@ func manifest(c *Content) string {
 // files come from the same immutable object and must match that projection.
 func load(ctx context.Context, s model.Skill, v model.Version) (*Content, error) {
 	system := s.Scope == Builtin && s.WorkspaceID == systemID && s.OwnerID == systemID
-	local := (s.Scope == Workspace || s.Scope == Personal) && validID(s.WorkspaceID) && validID(s.OwnerID)
+	local := (s.Scope == Workspace || s.Scope == Personal) && validID(s.WorkspaceID) && validOwner(s.Scope, s.OwnerID)
 	if v.SkillID != s.ID || !validID(v.ID) || !validID(s.ID) || (!system && !local) || v.Size <= 0 || v.Size > 1<<20 {
 		return nil, ErrStorage
 	}

@@ -22,6 +22,7 @@ func systemCatalog(t *testing.T) (workspace, platform *fixture) {
 		c.Header("Cache-Control", "no-store")
 	}, admin.RequireAdmin, admin.RequirePasswordChanged, admin.RequireSetup)
 	controller.RegisterAdmin(g)
+	controller.RegisterWorkspaceAdmin(g.Group("/workspaces/:workspace_id", admin.RequireCatalogWorkspace))
 	account := site.AdminAccount{ID: 21, Username: "site", MustChangePassword: true}
 	if err := f.db.Create(&account).Error; err != nil {
 		t.Fatal(err)

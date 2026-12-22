@@ -45,7 +45,7 @@ func validID(id string) bool {
 }
 
 func access(db *gorm.DB, workspaceID, userID string) (bool, error) {
-	if !validID(workspaceID) || !validID(userID) {
+	if isAdmin(db) || !validID(workspaceID) || !validID(userID) {
 		return false, ErrDenied
 	}
 	var roles []string
@@ -165,6 +165,16 @@ func resolve(db *gorm.DB, workspaceID, userID string, b Binding) (target, error)
 // cannot return a workspace tool, connection secrets or execution authority.
 func ResolveSystem(db *gorm.DB, b Binding) (Resolved, error) {
 	t, err := resolveFrom(db, []string{SystemWorkspaceID}, b)
+	return t.Resolved, err
+}
+
+// ResolveWorkspaceTools checks a dependency for the site administrator editing
+// a workspace skill. Execution still requires a member and their own credential.
+func ResolveWorkspaceTools(db *gorm.DB, workspaceID string, b Binding) (Resolved, error) {
+	if !validID(workspaceID) {
+		return Resolved{}, ErrDenied
+	}
+	t, err := resolveFrom(db, []string{workspaceID, SystemWorkspaceID}, b)
 	return t.Resolved, err
 }
 

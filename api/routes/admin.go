@@ -20,7 +20,9 @@ func registerAdminRoutes(r *gin.Engine) {
 		switch c.FullPath() {
 		case "/admin/v1/mcp/domain-policy":
 			limit = mcp.DomainPolicyMaxBytes
-		case "/admin/v1/skills", "/admin/v1/skills/:id", "/admin/v1/skills/import":
+		case "/admin/v1/skills", "/admin/v1/skills/:id", "/admin/v1/skills/import",
+			"/admin/v1/workspaces/:workspace_id/skills", "/admin/v1/workspaces/:workspace_id/skills/:id",
+			"/admin/v1/workspaces/:workspace_id/skills/import":
 			limit = 1 << 20
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
@@ -47,4 +49,9 @@ func registerAdminRoutes(r *gin.Engine) {
 	adminusers.Register(group)
 	skills.RegisterAdmin(group)
 	mcp.RegisterAdmin(group)
+
+	group.GET("/catalog/workspaces", admin.CatalogWorkspaces)
+	workspaces := group.Group("/workspaces/:workspace_id", admin.RequireCatalogWorkspace)
+	skills.RegisterWorkspaceAdmin(workspaces)
+	mcp.RegisterWorkspaceAdmin(workspaces)
 }

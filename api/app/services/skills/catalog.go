@@ -47,8 +47,11 @@ func access(db *gorm.DB, workspaceID, userID string) (bool, error) {
 func (l Library) visible(db *gorm.DB, manager bool) *gorm.DB {
 	q := db.Model(&model.Skill{}).Where("skills.archived=?", false)
 	system := db.Where("skills.workspace_id=? AND skills.owner_id=? AND skills.scope=?", systemID, systemID, Builtin)
-	if l.system {
+	if l.adminScope == Builtin {
 		return q.Where(system)
+	}
+	if l.adminScope == Workspace {
+		return q.Where("skills.workspace_id=? AND skills.scope=?", l.workspaceID, Workspace)
 	}
 	team := db.Where("skills.scope=?", Workspace)
 	if !manager {
@@ -83,7 +86,7 @@ func (l Library) writable(db *gorm.DB, id string, revision int64, lock bool) (mo
 	if err != nil {
 		return s, err
 	}
-	if !l.canEdit(s.Scope, manager) || !l.system && !validID(s.OwnerID) {
+	if !l.canEdit(s.Scope, manager) || !validOwner(s.Scope, s.OwnerID) {
 		return s, ErrDenied
 	}
 	if revision <= 0 {
@@ -97,6 +100,9 @@ func (l Library) writable(db *gorm.DB, id string, revision int64, lock bool) (mo
 
 func summary(s model.Skill, version model.Version, canEdit bool) (Skill, error) {
 	out := Skill{ID: s.ID, Scope: s.Scope, Source: s.Source, Revision: s.Revision, Enabled: s.Enabled, HasDraft: canEdit && s.Draft.Name != ""}
+	if s.Scope == Workspace {
+		out.WorkspaceID = s.WorkspaceID
+	}
 	if s.VersionID != nil {
 		ids, err := parseTools(version.RequiredToolIDs)
 		if err != nil {
@@ -124,7 +130,7 @@ func (l Library) List() (Catalog, error) {
 		Name, Description, RequiredToolIDs string
 	}
 	err = l.visible(db, manager).
-		Select("skills.id, scope, source, revision, enabled, version_id, draft_name, draft_description, v.name, v.description, v.required_tool_ids").
+		Select("skills.id, skills.workspace_id, scope, source, revision, enabled, version_id, draft_name, draft_description, v.name, v.description, v.required_tool_ids").
 		Joins("LEFT JOIN skill_versions AS v ON v.skill_id=skills.id AND v.id=skills.version_id").
 		Order("skills.workspace_id = 0 DESC, skills.id DESC").Scan(&rows).Error
 	if err != nil {
@@ -202,11 +208,20 @@ func (l Library) create(scope, source string, c Content) (Skill, error) {
 	if err != nil {
 		return Skill{}, err
 	}
-	if l.system {
+	if l.adminScope != "" {
 		if scope != "" {
 			return Skill{}, ErrInvalid
 		}
-		return insert(db, systemID, systemID, Builtin, Builtin, c)
+		if l.adminScope == Builtin {
+			return insert(db, systemID, systemID, Builtin, Builtin, c)
+		}
+		var out Skill
+		err = l.write(func(tx *gorm.DB) error {
+			var err error
+			out, err = insert(tx, l.workspaceID, systemID, Workspace, source, c)
+			return err
+		})
+		return out, err
 	}
 	if scope != Personal && scope != Workspace {
 		return Skill{}, ErrInvalid
@@ -230,7 +245,7 @@ func CreateAgentDraft(tx *gorm.DB, workspaceID, userID, name, description, body 
 
 func (l Library) edit(id string, revision int64, apply func(*gorm.DB, *model.Skill) error) (Skill, error) {
 	var out Skill
-	err := l.db.Transaction(func(tx *gorm.DB) error {
+	err := l.write(func(tx *gorm.DB) error {
 		s, err := l.writable(tx, id, revision, true)
 		if err != nil {
 			return err
@@ -239,7 +254,7 @@ func (l Library) edit(id string, revision int64, apply func(*gorm.DB, *model.Ski
 			return err
 		}
 		s.Revision++
-		r := tx.Model(&s).Where("workspace_id=? AND revision=?", l.workspaceID, revision).
+		r := tx.Model(&s).Where("workspace_id=? AND scope=? AND revision=?", l.workspaceID, s.Scope, revision).
 			Select("Revision", "Enabled", "VersionID", "Archived", "draft_name", "draft_description", "draft_body", "draft_files", "draft_required_tool_ids", "UpdatedAt").Updates(&s)
 		if r.Error != nil {
 			return r.Error

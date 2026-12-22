@@ -1,7 +1,7 @@
-import type { AxiosRequestConfig } from 'axios'
 import { api, type ApiResponse } from '@/api/client'
 
-type SilentRequest = AxiosRequestConfig & { skipSuccessToast?: boolean }
+// 记忆管理在当前对话框中显示反馈。
+const dialogFeedback = { skipSuccessToast: true, skipErrorToast: true }
 
 export interface MemoryLibrary {
   id?: string
@@ -68,6 +68,7 @@ export interface AppMemoryConfig {
 export async function getMemoryConfig(workspaceId: string, appId: string) {
   return api.get<ApiResponse<AppMemoryConfig>>(
     `/v1/workspace/${workspaceId}/apps/${appId}/memories/config`,
+    dialogFeedback,
   )
 }
 
@@ -79,6 +80,7 @@ export async function updateMemoryEmbeddingModel(
   return api.put<ApiResponse<AppMemoryConfig>>(
     `/v1/workspace/${workspaceId}/apps/${appId}/memories/embedding-model`,
     body,
+    dialogFeedback,
   )
 }
 
@@ -89,13 +91,13 @@ export async function listMemoryLibraries(
   appId: string,
   params?: { page?: number; per_page?: number; source_id?: string },
 ) {
-  const cfg: SilentRequest = {
+  const cfg = {
     params: {
       page: params?.page ?? 1,
       per_page: params?.per_page ?? LIBRARIES_DEFAULT_PER_PAGE,
       ...(params?.source_id?.trim() ? { source_id: params.source_id.trim() } : {}),
     },
-    skipSuccessToast: true,
+    ...dialogFeedback,
   }
   return api.get<ApiResponse<MemoryLibrariesListData>>(
     `/v1/workspace/${workspaceId}/apps/${appId}/memories/libraries`,
@@ -104,10 +106,9 @@ export async function listMemoryLibraries(
 }
 
 export async function getMemoryLibrary(workspaceId: string, appId: string, libraryId: string) {
-  const cfg: SilentRequest = { skipSuccessToast: true }
   return api.get<ApiResponse<MemoryLibrary>>(
     `/v1/workspace/${workspaceId}/apps/${appId}/memories/libraries/${libraryId}`,
-    cfg,
+    dialogFeedback,
   )
 }
 
@@ -119,12 +120,12 @@ export async function listMemoryLibrarySegments(
   libraryId: string,
   params?: { page?: number; per_page?: number },
 ) {
-  const cfg: SilentRequest = {
+  const cfg = {
     params: {
       page: params?.page ?? 1,
       per_page: params?.per_page ?? SEGMENTS_DEFAULT_PER_PAGE,
     },
-    skipSuccessToast: true,
+    ...dialogFeedback,
   }
   return api.get<ApiResponse<MemorySegmentsListData>>(
     `/v1/workspace/${workspaceId}/apps/${appId}/memories/libraries/${libraryId}/segments`,
@@ -146,6 +147,7 @@ export async function createMemoryLibrarySegment(
   return api.post<ApiResponse<MemorySegment>>(
     `/v1/workspace/${workspaceId}/apps/${appId}/memories/libraries/${libraryId}/segments`,
     body,
+    dialogFeedback,
   )
 }
 
@@ -159,6 +161,7 @@ export async function updateMemoryLibrarySegment(
   return api.put<ApiResponse<unknown>>(
     `/v1/workspace/${workspaceId}/apps/${appId}/memories/libraries/${libraryId}/segments/${segmentId}`,
     body,
+    dialogFeedback,
   )
 }
 
@@ -170,5 +173,6 @@ export async function deleteMemoryLibrarySegment(
 ) {
   return api.delete<ApiResponse<unknown>>(
     `/v1/workspace/${workspaceId}/apps/${appId}/memories/libraries/${libraryId}/segments/${segmentId}`,
+    dialogFeedback,
   )
 }

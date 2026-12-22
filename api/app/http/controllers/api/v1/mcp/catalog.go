@@ -17,7 +17,7 @@ import (
 
 // Register requires the authenticated workspace route group.
 func Register(group *gin.RouterGroup) {
-	register(group, false)
+	register(group, memberCatalog)
 }
 
 // RegisterAdmin must be mounted after the independent admin login, password
@@ -25,25 +25,44 @@ func Register(group *gin.RouterGroup) {
 func RegisterAdmin(group *gin.RouterGroup) {
 	group.GET("/mcp/domain-policy", domainPolicy)
 	group.PUT("/mcp/domain-policy", domainPolicy)
-	register(group, true)
+	register(group, systemCatalog)
 }
+
+// RegisterWorkspaceAdmin is for the site administration routes after their
+// login, setup and target workspace checks.
+func RegisterWorkspaceAdmin(group *gin.RouterGroup) {
+	register(group, workspaceAdminCatalog)
+}
+
+type catalogMode int
+
+const (
+	memberCatalog catalogMode = iota
+	systemCatalog
+	workspaceAdminCatalog
+)
 
 type action func(*gin.Context, context.Context, string, string)
 
-func register(group *gin.RouterGroup, system bool) {
+func register(group *gin.RouterGroup, mode catalogMode) {
 	handle := func(next action) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			ctx := c.Request.Context()
-			if system {
-				id := admin.CurrentID(c)
-				if id == "" {
-					send(c, nil, svc.ErrDenied)
-					return
-				}
+			if mode == memberCatalog {
+				next(c, ctx, c.Param("workspace_id"), auth.CurrentUID(c))
+				return
+			}
+			id := admin.CurrentID(c)
+			if id == "" {
+				send(c, nil, svc.ErrDenied)
+				return
+			}
+			if mode == systemCatalog {
 				next(c, svc.WithSystemAdmin(ctx, id), svc.SystemWorkspaceID, id)
 				return
 			}
-			next(c, ctx, c.Param("workspace_id"), auth.CurrentUID(c))
+			workspace := c.Param("workspace_id")
+			next(c, svc.WithWorkspaceAdmin(ctx, workspace, id), workspace, id)
 		}
 	}
 	g := group.Group("/mcp/connections")

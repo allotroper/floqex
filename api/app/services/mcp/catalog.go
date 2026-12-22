@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	model "github.com/allotroper/floqex/api/app/models/mcp"
+	"github.com/allotroper/floqex/api/app/services/admincatalog"
 	"github.com/allotroper/floqex/api/library/deepcore/toolargs"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"gorm.io/gorm"
@@ -18,17 +19,45 @@ import (
 
 type adminKey struct{}
 
+type adminScope struct {
+	workspaceID, adminID string
+}
+
 // WithSystemAdmin is used only by the authenticated administration routes.
 // Supplying workspace 0 alone never grants access, even for a workspace owner.
 func WithSystemAdmin(ctx context.Context, adminID string) context.Context {
-	return context.WithValue(ctx, adminKey{}, adminID)
+	return context.WithValue(ctx, adminKey{}, adminScope{SystemWorkspaceID, adminID})
+}
+
+// WithWorkspaceAdmin binds a site administrator to a single positive workspace
+// ID. An invalid target must not fall back to the member or system catalog.
+func WithWorkspaceAdmin(ctx context.Context, workspaceID, adminID string) context.Context {
+	if !admincatalog.ValidWorkspaceID(workspaceID) {
+		adminID = ""
+	}
+	return context.WithValue(ctx, adminKey{}, adminScope{workspaceID, adminID})
+}
+
+func isAdmin(db *gorm.DB) bool {
+	return db.Statement.Context.Value(adminKey{}) != nil
+}
+
+// A connection ID is globally unique. Use the reserved administrator namespace
+// for discovery credentials, even on a workspace-owned connection, so an admin
+// and a member with equal numeric IDs never share a token or encryption context.
+func credentialWorkspace(db *gorm.DB, workspaceID string) string {
+	if isAdmin(db) {
+		return SystemWorkspaceID
+	}
+	return workspaceID
 }
 
 func catalogAccess(db *gorm.DB, workspaceID, userID string) (bool, error) {
-	if workspaceID != SystemWorkspaceID {
+	scope, ok := db.Statement.Context.Value(adminKey{}).(adminScope)
+	if !ok {
 		return access(db, workspaceID, userID)
 	}
-	if !validID(userID) || db.Statement.Context.Value(adminKey{}) != userID {
+	if !validID(userID) || scope.adminID != userID || scope.workspaceID != workspaceID {
 		return false, ErrDenied
 	}
 	return true, nil
@@ -63,6 +92,8 @@ func views(db *gorm.DB, workspaceID, userID string, manager bool, rows []model.C
 			Enabled: c.Enabled, Revision: c.Revision, Tools: []Tool{}}
 		if c.WorkspaceID == SystemWorkspaceID {
 			v.Scope = "builtin"
+		} else {
+			v.WorkspaceID = c.WorkspaceID
 		}
 		if c.WorkspaceID == workspaceID {
 			v.Endpoint = c.Endpoint
@@ -71,7 +102,7 @@ func views(db *gorm.DB, workspaceID, userID string, manager bool, rows []model.C
 		items = append(items, v)
 	}
 	var owned []string
-	if err := db.Model(&model.Credential{}).Where("workspace_id=? AND connection_id IN ? AND user_id=?", workspaceID, ids, userID).
+	if err := db.Model(&model.Credential{}).Where("workspace_id=? AND connection_id IN ? AND user_id=?", credentialWorkspace(db, workspaceID), ids, userID).
 		Pluck("connection_id", &owned).Error; err != nil {
 		return nil, err
 	}
@@ -100,10 +131,10 @@ func views(db *gorm.DB, workspaceID, userID string, manager bool, rows []model.C
 	return items, nil
 }
 
-// Workspace callers can see enabled system connections only when listing or
-// changing their own credential. All management and discovery is owner-only.
+// Only workspace members see shared connections in their catalog. The admin
+// catalog is restricted to the selected owner, including credential changes.
 func connections(db *gorm.DB, workspaceID string, shared bool) *gorm.DB {
-	if shared && workspaceID != SystemWorkspaceID {
+	if shared && !isAdmin(db) {
 		return db.Where("(workspace_id=? OR (workspace_id=? AND enabled=?))", workspaceID, SystemWorkspaceID, true)
 	}
 	return db.Where("workspace_id=?", workspaceID)
@@ -159,6 +190,17 @@ func edit(db *gorm.DB, workspaceID, userID, id string, revision int64, personalO
 		}
 		if !manager && !personalOnly {
 			return ErrDenied
+		}
+		// Discovery can take time. Recheck and lock the workspace before the
+		// write, including after returning from a remote sync.
+		if isAdmin(tx) && workspaceID != SystemWorkspaceID {
+			exists, err := admincatalog.WorkspaceExists(tx.Clauses(clause.Locking{Strength: "SHARE"}), workspaceID)
+			if err != nil {
+				return err
+			}
+			if !exists {
+				return ErrDenied
+			}
 		}
 		var c model.Connection
 		if id == "" {
@@ -220,7 +262,7 @@ func Save(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, in C
 			// A system connection can have credentials in many workspaces.
 			credentials := tx.Where("connection_id=?", id)
 			if workspaceID != SystemWorkspaceID {
-				credentials = credentials.Where("workspace_id=?", workspaceID)
+				credentials = credentials.Where("workspace_id IN ?", []string{workspaceID, SystemWorkspaceID})
 			}
 			if err := credentials.Delete(&model.Credential{}).Error; err != nil {
 				return err
@@ -253,7 +295,7 @@ func SaveCredential(ctx context.Context, db *gorm.DB, workspaceID, userID, id st
 			return ErrDenied
 		}
 		principal := *c
-		principal.WorkspaceID = workspaceID
+		principal.WorkspaceID = credentialWorkspace(tx, workspaceID)
 		if token == "" {
 			return personal(tx, principal, userID).Delete(&model.Credential{}).Error
 		}
@@ -261,7 +303,7 @@ func SaveCredential(ctx context.Context, db *gorm.DB, workspaceID, userID, id st
 		if err != nil {
 			return err
 		}
-		row := model.Credential{WorkspaceID: workspaceID, ConnectionID: id, UserID: userID, Token: sealed}
+		row := model.Credential{WorkspaceID: principal.WorkspaceID, ConnectionID: id, UserID: userID, Token: sealed}
 		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "workspace_id"}, {Name: "connection_id"}, {Name: "user_id"}},
 			DoUpdates: clause.AssignmentColumns([]string{"token", "updated_at"})}).Create(&row).Error
 	})

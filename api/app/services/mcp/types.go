@@ -44,6 +44,7 @@ type Catalog struct {
 
 type Connection struct {
 	ID                   string `json:"id"`
+	WorkspaceID          string `json:"workspace_id,omitempty"`
 	Scope                string `json:"scope"`
 	Name                 string `json:"name"`
 	Endpoint             string `json:"endpoint"`

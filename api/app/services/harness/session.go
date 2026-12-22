@@ -52,7 +52,8 @@ func authorizeRun(db *gorm.DB, r model.Run) error {
 }
 
 // User runs are issued by the member directly. API runs keep the key as
-// their owner and use the issuer only to read shared, published resources.
+// their owner. The issuer authorizes shared resources, service-account MCP
+// tools and confirmations, never a personal credential or conversation.
 func authorizeMember(db *gorm.DB, r model.Run) (model.Scope, error) {
 	if r.Origin == model.OriginAPI {
 		return apiMember(db, r.Scope)

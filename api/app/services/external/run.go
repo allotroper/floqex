@@ -23,12 +23,14 @@ type Request struct {
 }
 
 type Answer struct {
-	RunID          string `json:"run_id"`
-	Status         string `json:"status"`
-	ConversationID string `json:"conversation_id,omitempty"`
-	Answer         string `json:"answer,omitempty"`
-	ErrorCode      string `json:"error_code,omitempty"`
-	Async          bool   `json:"-"`
+	RunID                string `json:"run_id"`
+	Status               string `json:"status"`
+	ConversationID       string `json:"conversation_id,omitempty"`
+	Answer               string `json:"answer,omitempty"`
+	ErrorCode            string `json:"error_code,omitempty"`
+	*harness.APIMCPError `gorm:"-"`
+	Async                bool                  `json:"-"`
+	Approvals            []harness.APIApproval `json:"approvals,omitempty" gorm:"-"`
 }
 
 // The immutable release that actually executes chooses whether to call Start.
@@ -36,6 +38,18 @@ type Answer struct {
 type Stream interface {
 	Start(runID, conversationID string) error
 	Delta(text string) error
+}
+
+// HarnessStream also supports opt-in progress reporting for multi-step runs.
+func HarnessStream(stream Stream) harness.APIStream {
+	if stream == nil {
+		return harness.APIStream{}
+	}
+	out := harness.APIStream{Start: stream.Start, Delta: stream.Delta}
+	if steps, ok := stream.(interface{ StepProgress() func(int) error }); ok {
+		out.Progress = steps.StepProgress()
+	}
+	return out
 }
 
 var ErrRun = errors.New("external: agent failed or returned no answer")
@@ -66,22 +80,37 @@ func Run(ctx context.Context, db *gorm.DB, p apikey.Principal, appID string, in 
 			return Answer{}, err
 		}
 		scope := model.Scope{WorkspaceID: p.WorkspaceID, AppID: appID, UserID: p.KeyID}
-		var start func(string, string) error
-		var delta func(string) error
-		if stream != nil {
-			start, delta = stream.Start, stream.Delta
-		}
 		v, err := s.RunAPIChat(ctx, scope, harness.APIRequest{
 			RequestID: in.RequestID, Query: in.Query, ConversationID: in.ConversationID,
-		}, start, delta)
+		}, HarnessStream(stream))
 		if err != nil {
 			return Answer{}, err
 		}
-		if !v.Async && (v.Status != harness.Succeeded || strings.TrimSpace(v.Answer) == "") {
-			return Answer{}, ErrRun
-		}
-		return Answer{RunID: v.RunID, ConversationID: v.ConversationID, Status: v.Status, Answer: v.Answer, Async: v.Async}, nil
+		return HarnessAnswer(v)
 	default:
 		return Answer{}, apikey.ErrDenied
 	}
+}
+
+// HarnessAnswer keeps initial and resumed streams on the same public contract.
+func HarnessAnswer(v harness.APIResult) (Answer, error) {
+	out := Answer{RunID: v.RunID, ConversationID: v.ConversationID, Status: v.Status, Async: v.Async}
+	if v.Status == harness.WaitingApproval {
+		out.Approvals = v.Approvals
+		return out, nil
+	}
+	if v.Async {
+		return out, nil
+	}
+	if v.Status != harness.Succeeded || strings.TrimSpace(v.Answer) == "" {
+		// Preserve the terminal reason (including a rejected approval or
+		// an unconfirmed write) even when the tool sent no error body.
+		if (v.Status == harness.Failed || v.Status == harness.NeedsReconciliation) && v.ErrorCode != "" {
+			out.ErrorCode, out.APIMCPError = v.ErrorCode, v.APIMCPError
+			return out, ErrRun
+		}
+		return Answer{}, ErrRun
+	}
+	out.Answer = v.Answer
+	return out, nil
 }

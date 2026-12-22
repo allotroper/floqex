@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
@@ -44,6 +45,7 @@ type ApprovalView struct {
 	AppID    string `json:"app_id"`
 	RoleName string `json:"role_name"`
 	Status   string `json:"status"`
+	Origin   string `json:"origin,omitempty"`
 }
 
 type Decision struct {
@@ -156,18 +158,28 @@ func (s *Service) Approvals(ctx context.Context, workspace, user string) ([]Appr
 	if err != nil {
 		return nil, err
 	}
-	var rows []ledger.Invocation
-	q := db.Where("engine=? AND workspace_id=? AND approval=? AND expires_at>?", engine, workspace, rt.Pending, now).
-		Where("(policy=? AND user_id=?) OR (policy=? AND ?)", "confirm", user, "admin", admin)
-	if err = q.Order("expires_at,step_id").Find(&rows).Error; err != nil {
+	var rows []struct {
+		ledger.Invocation `gorm:"embedded"`
+		Origin            string
+	}
+	q := db.Table("tool_invocations AS i").Select("i.*, r.origin").
+		Joins("JOIN harness_runs AS r ON r.id=i.run_id AND r.workspace_id=i.workspace_id AND r.app_id=i.app_id").
+		Where("i.engine=? AND i.workspace_id=? AND i.approval=? AND i.expires_at>?", engine, workspace, rt.Pending, now).
+		Where("(i.policy=? AND i.user_id=?) OR (i.policy=? AND ?)", "confirm", user, "admin", admin)
+	if err = q.Order("i.expires_at,i.step_id").Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	items := []ApprovalView{}
-	for _, v := range rows {
+	for _, row := range rows {
+		v := row.Invocation
 		if !canDecide(v, user, admin) {
 			continue
 		}
-		items = append(items, ApprovalView{ToolView: *toolView(v, user, admin, now), ID: v.StepID, Revision: v.Revision, RunID: v.RunID, AppID: v.AppID, RoleName: v.RoleName, Status: v.Approval})
+		item := ApprovalView{ToolView: *toolView(v, user, admin, now), ID: v.StepID, Revision: v.Revision, RunID: v.RunID, AppID: v.AppID, RoleName: v.RoleName, Status: v.Approval}
+		if row.Origin == model.OriginAPI {
+			item.Origin = model.OriginAPI
+		}
+		items = append(items, item)
 	}
 	return items, nil
 }
@@ -177,9 +189,15 @@ func lockApproval(tx *gorm.DB, workspace, id string) (model.Run, ledger.Invocati
 	var r model.Run
 	var v ledger.Invocation
 	query := tx.Model(&ledger.Invocation{}).Select("run_id").Where("engine=? AND workspace_id=? AND step_id=?", engine, workspace, id)
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id=? AND id IN (?) AND origin IN ?", workspace, query, []string{model.OriginDebug, model.OriginPlaza}).Take(&r).Error
+	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("workspace_id=? AND id IN (?) AND origin IN ?", workspace, query, []string{model.OriginDebug, model.OriginPlaza, model.OriginAPI}).Take(&r).Error
 	if err == nil {
-		err = tx.Where("engine=? AND step_id=? AND run_id=? AND user_id=? AND workspace_id=? AND app_id=?", engine, id, r.ID, r.UserID, workspace, r.AppID).Take(&v).Error
+		// Expiry must still be able to close a pending request after the key
+		// is deleted. Decide reauthorizes the issuer before accepting a decision.
+		invocation := tx.Where("engine=? AND step_id=? AND run_id=? AND workspace_id=? AND app_id=?", engine, id, r.ID, workspace, r.AppID)
+		if r.Origin != model.OriginAPI {
+			invocation = invocation.Where("user_id=?", r.UserID)
+		}
+		err = invocation.Take(&v).Error
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		err = ErrDenied
@@ -196,6 +214,13 @@ func closePending(tx *gorm.DB, r *model.Run, v ledger.Invocation, status, code s
 }
 
 func (s *Service) Decide(ctx context.Context, workspace, user, id string, d Decision) (DecisionResult, error) {
+	if strings.HasPrefix(d.CommandID, apiDecisionPrefix) {
+		return DecisionResult{}, ErrInvalid
+	}
+	return s.decide(ctx, workspace, user, id, d, nil)
+}
+
+func (s *Service) decide(ctx context.Context, workspace, user, id string, d Decision, target *apiApprovalTarget) (DecisionResult, error) {
 	if !validID(workspace) || !validID(user) || !validID(id) || !validKey(d.CommandID) || d.ExpectedRevision < 1 || d.Decision != "approve" && d.Decision != "reject" {
 		return DecisionResult{}, ErrInvalid
 	}
@@ -209,12 +234,20 @@ func (s *Service) Decide(ctx context.Context, workspace, user, id string, d Deci
 		if err != nil {
 			return err
 		}
-		admin, err := activeMember(tx, workspace, user)
-		if err != nil {
-			return err
-		}
-		if !canDecide(v, user, admin) {
-			return ErrDenied
+		// Check the caller and parent even on retries and expired decisions.
+		// A key never inherits its issuer's administrator privileges.
+		if target != nil {
+			if err := target.check(tx, r, v, user); err != nil {
+				return err
+			}
+		} else {
+			admin, err := activeMember(tx, workspace, user)
+			if err != nil {
+				return err
+			}
+			if !canDecide(v, user, admin) {
+				return ErrDenied
+			}
 		}
 		if d.Remember && (v.SkillPath == "" || v.AuthMode != "personal" || status != rt.Approved) {
 			return ErrInvalid
@@ -239,7 +272,7 @@ func (s *Service) Decide(ctx context.Context, workspace, user, id string, d Deci
 			return err
 		}
 		var grant model.ScriptGrant
-		err = authorizeRun(tx, r)
+		err = authorizeInvocation(tx, r, v)
 		if err == nil && status == rt.Approved {
 			if step.Kind == runScript {
 				grant, err = checkScript(tx, r, step, v)

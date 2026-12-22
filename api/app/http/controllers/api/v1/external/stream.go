@@ -4,10 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mime"
+	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/allotroper/floqex/api/app/services/apikey"
 	"github.com/allotroper/floqex/api/app/services/external"
+	"github.com/allotroper/floqex/api/app/services/harness"
 	"github.com/gin-gonic/gin"
 )
 
@@ -18,8 +24,71 @@ type runStream struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	runID  string
+	accept streamOptions
 	mu     sync.Mutex
 	wg     sync.WaitGroup
+}
+
+func newRunStream(c *gin.Context) *runStream {
+	c.Writer.Header().Add("Vary", "Accept")
+	ctx, cancel := context.WithTimeout(c.Request.Context(), external.RunTimeout)
+	return &runStream{w: c.Writer, ctx: ctx, cancel: cancel, accept: streamAccept(c.Request.Header)}
+}
+
+type streamOptions struct {
+	requested bool
+	steps     bool
+}
+
+// Approvals and result lookups default to JSON, including for */* clients.
+func streamAccept(header http.Header) streamOptions {
+	var opts streamOptions
+	for _, line := range header.Values("Accept") {
+		for item := range strings.SplitSeq(line, ",") {
+			media, params, err := mime.ParseMediaType(strings.TrimSpace(item))
+			if err != nil || media != "text/event-stream" {
+				continue
+			}
+			if q, ok := params["q"]; ok {
+				weight, err := strconv.ParseFloat(q, 64)
+				if err != nil || !(weight > 0 && weight <= 1) {
+					continue
+				}
+			}
+			opts.requested = true
+			if params["progress"] == "steps" {
+				opts.steps = true
+			}
+		}
+	}
+	return opts
+}
+
+// A successful decision is committed before opening the reader. Closing the
+// HTTP connection only stops this reader and cannot roll back the decision.
+func resumeStream(c *gin.Context, p apikey.Principal, s *harness.Service, grant string) bool {
+	stream := newRunStream(c)
+	defer stream.close()
+	if !stream.accept.requested {
+		return false
+	}
+	v, err := s.ResumeAPIStream(stream.ctx, actor(c, p), c.Param("run_id"), grant, external.HarnessStream(stream))
+	if c.Request.Context().Err() != nil {
+		return true
+	}
+	if stream.runID == "" {
+		if err != nil {
+			runError(c, err)
+			return true
+		}
+		return false
+	}
+	var answer external.Answer
+	if err == nil {
+		answer, err = external.HarnessAnswer(v)
+	}
+	stream.finish(answer, err)
+	return true
 }
 
 func (s *runStream) Start(runID, conversationID string) error {
@@ -78,10 +147,27 @@ func (s *runStream) Delta(text string) error {
 	return s.event("message.delta", gin.H{"text": text})
 }
 
+func (s *runStream) StepProgress() func(int) error {
+	if !s.accept.steps {
+		return nil
+	}
+	return func(completed int) error {
+		return s.event("run.progress", gin.H{"run_id": s.runID, "completed_steps": completed})
+	}
+}
+
 func (s *runStream) finish(answer external.Answer, err error) {
 	s.close() // Stop heartbeats before writing the terminal frame.
+	if err == nil && answer.Status == harness.WaitingApproval {
+		_ = s.event("run.waiting_approval", answer)
+		return
+	}
 	if err == nil {
 		_ = s.event("run.completed", answer)
+		return
+	}
+	if errors.Is(err, external.ErrRun) && answer.ErrorCode != "" && answer.RunID == s.runID {
+		_ = s.event("run.failed", answer)
 		return
 	}
 	code := "run_failed"

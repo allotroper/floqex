@@ -15,6 +15,7 @@ import (
 	catalog "github.com/allotroper/floqex/api/app/models/mcp"
 	msg "github.com/allotroper/floqex/api/app/models/plaza_chat_message"
 	ledger "github.com/allotroper/floqex/api/app/models/toolruntime"
+	"github.com/allotroper/floqex/api/app/services/apikey"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/allotroper/floqex/api/app/services/mcp"
@@ -36,6 +37,11 @@ type toolFixture struct {
 
 func newTools(t *testing.T, db *gorm.DB) *toolFixture {
 	t.Helper()
+	return newToolsWithLookupPolicy(t, db, "auto")
+}
+
+func newToolsWithLookupPolicy(t *testing.T, db *gorm.DB, lookupPolicy string) *toolFixture {
+	t.Helper()
 	// HTTP approvals revalidate the endpoint without the worker's test client.
 	t.Setenv("APPENV_MCP_ALLOWED_HOSTS", "products.example")
 	f := &toolFixture{db: db, remote: &mcpstub.Catalog{}, bindings: map[string]mcp.Binding{}, config: setupTeam(t, db)}
@@ -56,7 +62,7 @@ func newTools(t *testing.T, db *gorm.DB) *toolFixture {
 		t.Fatal("catalog", err)
 	}
 	for _, tool := range c.Tools {
-		policy := map[string]string{"lookup": "auto", "save_draft": "confirm", "set_price": "admin", "delete": "deny"}[tool.Name]
+		policy := map[string]string{"lookup": lookupPolicy, "save_draft": "confirm", "set_price": "admin", "delete": "deny"}[tool.Name]
 		effect := "write"
 		if tool.Name == "lookup" {
 			effect = "read"
@@ -228,6 +234,164 @@ func TestHarnessMCPApproval(t *testing.T) {
 			f := newTools(t, database(t))
 			s, v := f.start(t, name)
 			checkApproval(t, f, s, s, v, name)
+		})
+	}
+}
+
+func apiLookupService(t *testing.T, f *toolFixture, b mcp.Binding) *harness.Service {
+	t.Helper()
+	alias := rt.Alias(b)
+	return agentService(t, f.db, func(req llm.Request) (llm.Turn, error) {
+		if req.System == "sub" {
+			if !hasTool(req, alias) {
+				t.Error("child did not receive its reviewed MCP tool")
+			}
+			if len(req.History) == 0 {
+				return llm.Turn{Calls: []llm.Call{call("lookup", alias, `{"sku":"private-arg"}`)}}, nil
+			}
+			if req.History[0].Results[0] != "private-receipt-private-arg" {
+				t.Error("child lost MCP receipt")
+			}
+			return llm.Turn{Text: "reviewed"}, nil
+		}
+		if hasTool(req, alias) {
+			t.Error("root inherited a child's tool")
+		}
+		if len(req.History) == 0 {
+			return llm.Turn{Calls: []llm.Call{delegate("a", "reviewer", "review")}}, nil
+		}
+		return llm.Turn{Text: strings.Join(req.History[0].Results, "/")}, nil
+	})
+}
+
+func pendingAPIApproval(t *testing.T, f *toolFixture, s *harness.Service, scope model.Scope, invocation ledger.Invocation) (string, harness.Decision) {
+	t.Helper()
+	if result, err := s.APIResult(f.ctx, scope, invocation.RunID); err != nil || result.Status != harness.WaitingApproval || result.Answer != "" {
+		t.Fatal("approval did not suspend the API run", err, result.Status)
+	}
+	if worked, err := worker(s, "waiting").Once(f.ctx); err != nil || worked || f.remote.Calls.Load() != 0 {
+		t.Fatal("MCP ran before approval", err)
+	}
+	actor := member.UserID
+	cmd := harness.Decision{CommandID: "decide", Decision: "approve", ExpectedRevision: invocation.Revision}
+	if invocation.Policy == "admin" {
+		actor = owner.UserID
+	} else if _, err := s.Decide(f.ctx, invocation.WorkspaceID, owner.UserID, invocation.StepID, cmd); !errors.Is(err, harness.ErrDenied) {
+		t.Fatal("app creator confirmed for a different issuer", err)
+	}
+	items, err := s.Approvals(f.ctx, invocation.WorkspaceID, actor)
+	if err != nil || len(items) != 1 || items[0].ID != invocation.StepID || !items[0].CanApprove || items[0].Origin != model.OriginAPI {
+		t.Fatal("missing API approval in member inbox", err)
+	}
+	raw, _ := json.Marshal(items)
+	if strings.Contains(string(raw), "private-") {
+		t.Fatal("approval leaked private content")
+	}
+	return actor, cmd
+}
+
+func testHarnessAPIMCP(t *testing.T) {
+	for _, tc := range []struct{ name, policy string }{
+		{"automatic", "auto"}, {"system", "confirm"}, {"administrator", "admin"},
+		{"rejected", "confirm"}, {"revoked", "confirm"}, {"revoked_pending", "confirm"}, {"expired", "confirm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newToolsWithLookupPolicy(t, database(t), tc.policy)
+			b := f.bindings["lookup"]
+			if tc.name == "system" {
+				if err := f.db.Model(&catalog.Connection{}).Where("id=?", b.ConnectionID).Update("workspace_id", mcp.SystemWorkspaceID).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			c := team(f.config)
+			c.Roles[0].MCPBindings = []mcp.Binding{b}
+			publish(t, f.db, owner, save(t, f.db, owner, c))
+			// Neither the app creator nor the key ID is the member who issued this key.
+			if err := f.db.Exec("UPDATE workspace_has_users SET role='manager' WHERE user_id=?", member.UserID).Error; err != nil {
+				t.Fatal(err)
+			}
+			key, _ := issueAPIKeyFor(t, f.db, member.UserID, apikey.ScopeRun, apikey.ScopeRunsRead)
+			scope := member
+			scope.UserID = key.ID
+			s := apiLookupService(t, f, b)
+			run, err := s.SubmitAPI(f.ctx, scope, "api", "private-query")
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.step(t, s)
+			f.step(t, s)
+			var invocation ledger.Invocation
+			if err := f.db.Where("run_id=?", run.RunID).Take(&invocation).Error; err != nil || invocation.UserID != member.UserID || invocation.RoleID != "reviewer" || invocation.Policy != tc.policy {
+				t.Fatal("wrong invocation identity or policy", err)
+			}
+			if tc.policy != "auto" {
+				actor, cmd := pendingAPIApproval(t, f, s, scope, invocation)
+				decide := func() error {
+					_, err := s.Decide(f.ctx, scope.WorkspaceID, actor, invocation.StepID, cmd)
+					return err
+				}
+				revoke := func() {
+					t.Helper()
+					if err := apikey.Revoke(f.db, scope.WorkspaceID, member.UserID, key.ID, key.Revision); err != nil {
+						t.Fatal(err)
+					}
+				}
+				switch tc.name {
+				case "rejected":
+					cmd.Decision = "reject"
+					if err := decide(); err != nil {
+						t.Fatal(err)
+					}
+					if result, err := s.APIResult(f.ctx, scope, run.RunID); err != nil || result.Status != harness.Failed || result.ErrorCode != "approval_rejected" || f.remote.Calls.Load() != 0 {
+						t.Fatal("API run escaped rejection", err, result.Status)
+					}
+					return
+				case "revoked_pending", "expired":
+					revoke()
+					want, code := rt.Revoked, "access_denied"
+					if tc.name == "expired" {
+						want, code = rt.Expired, "approval_expired"
+						if err := f.db.Model(&ledger.Invocation{}).Where("step_id=?", invocation.StepID).Update("expires_at", 0).Error; err != nil {
+							t.Fatal(err)
+						}
+						f.step(t, s)
+					} else if err := decide(); !errors.Is(err, harness.ErrConflict) {
+						t.Fatal("approval accepted a revoked key", err)
+					}
+					var stopped model.Run
+					if err := f.db.Where("id=?", run.RunID).Take(&stopped).Error; err != nil || stopped.Status != harness.Failed || stopped.ErrorCode != code || f.remote.Calls.Load() != 0 {
+						t.Fatal("pending run did not terminate safely", err, stopped.Status, stopped.ErrorCode)
+					}
+					if err := f.db.Where("step_id=?", invocation.StepID).Take(&invocation).Error; err != nil || invocation.Approval != want {
+						t.Fatal("stale approval", err, invocation.Approval)
+					}
+					return
+				}
+				if err := decide(); err != nil {
+					t.Fatal(err)
+				}
+				if tc.name == "revoked" {
+					revoke()
+					if _, err := worker(s, "revoked").Once(f.ctx); !errors.Is(err, harness.ErrDenied) || f.remote.Calls.Load() != 0 {
+						t.Fatal("MCP ignored API key revocation", err)
+					}
+					return
+				}
+			}
+			for range 3 {
+				f.step(t, s)
+			}
+			if result, err := s.APIResult(f.ctx, scope, run.RunID); err != nil || result.Status != harness.Succeeded || result.Answer != "reviewed" || f.remote.Calls.Load() != 1 {
+				t.Fatal("MCP did not complete exactly once", err, result.Status, result.ErrorCode)
+			}
+			other, _ := issueAPIKeyFor(t, f.db, member.UserID, apikey.ScopeRun, apikey.ScopeRunsRead)
+			scope.UserID = other.ID
+			if _, err := s.APIResult(f.ctx, scope, run.RunID); !errors.Is(err, harness.ErrDenied) {
+				t.Fatal("another key from the issuer read the result", err)
+			}
+			if _, err := s.Snapshot(f.ctx, member, run.RunID); !errors.Is(err, harness.ErrDenied) {
+				t.Fatal("approval exposed a key-owned run to the issuer", err)
+			}
 		})
 	}
 }

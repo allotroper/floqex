@@ -381,6 +381,18 @@ func TestHarnessPostgres(t *testing.T) {
 	testAgentParallelJoin(t, db, other)
 	testAgentPostgresSubmission(t, db, other)
 	t.Run("WorkflowJoin", func(t *testing.T) { left, right := postgresPair(t); testWorkflowRoles(t, left, right) })
+	t.Run("APIApproval", func(t *testing.T) {
+		left, right := postgresPair(t)
+		testAPIApprovalHTTP(t, left, right, "stream")
+	})
+	t.Run("APIKeyApproval", func(t *testing.T) {
+		left, _ := postgresPair(t)
+		testAPIKeyApproval(t, left, "approve")
+	})
+	t.Run("APIMCPError", func(t *testing.T) {
+		left, _ := postgresPair(t)
+		testAPIMCPError(t, left, "sync")
+	})
 	t.Run("API", func(t *testing.T) {
 		left, right := postgresPair(t)
 		testHarnessAPIIsolation(t, left, right)

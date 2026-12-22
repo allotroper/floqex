@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	ledger "github.com/allotroper/floqex/api/app/models/toolruntime"
@@ -39,10 +40,19 @@ func (a *agentState) planMCP(tx *gorm.DB, r model.Run, task, step string, slot i
 	if err != nil {
 		return err
 	}
+	// API runs and conversations belong to the key. The tool invocation and
+	// any confirmation belong to its issuer, never to a user matching the key ID.
+	member := r.Scope
+	if r.Origin == model.OriginAPI {
+		member, err = authorizeMember(tx, r)
+		if err != nil {
+			return err
+		}
+	}
 	origin := rt.Origin{
-		Engine: engine, WorkspaceID: r.WorkspaceID, UserID: r.UserID, AppID: r.AppID,
+		Engine: engine, WorkspaceID: r.WorkspaceID, UserID: member.UserID, AppID: r.AppID,
 		RunID: r.ID, TaskID: task, StepID: step, RoleID: role.ID, RoleName: role.Name,
-		Round: len(parent.History), Slot: slot,
+		Round: len(parent.History), Slot: slot, ServiceOnly: r.Origin == model.OriginAPI,
 	}
 	v, err := rt.Prepare(tx, origin, role.MCPBindings, c.Name, c.Arguments, now)
 	if err != nil {
@@ -59,9 +69,34 @@ func (a *agentState) planMCP(tx *gorm.DB, r model.Run, task, step string, slot i
 	return nil
 }
 
+// Recheck the run authority and its recorded tool principal before accepting
+// a decision, discovering tools, and reserving a dispatch.
+func authorizeInvocation(tx *gorm.DB, r model.Run, v ledger.Invocation) error {
+	if r.Origin == model.OriginAPI && (v.AuthMode != "service" || v.SkillPath != "") {
+		return ErrDenied
+	}
+	// A workspace member's decision is independent of the key's approval
+	// grant. For key decisions, check that grant again at dispatch.
+	if r.Origin == model.OriginAPI && v.CommandID != nil && strings.HasPrefix(*v.CommandID, apiDecisionPrefix) {
+		if v.Policy != "confirm" || !strings.HasPrefix(*v.CommandID, apiDecisionPrefix+r.UserID+":") {
+			return ErrDenied
+		}
+		issuer, err := approvalIssuer(tx, r.Scope)
+		if err == nil && issuer != v.UserID {
+			return ErrDenied
+		}
+		return err
+	}
+	member, err := authorizeMember(tx, r)
+	if err == nil && v.UserID != member.UserID {
+		return ErrDenied
+	}
+	return err
+}
+
 func invocationArgs(tx *gorm.DB, r model.Run, step model.Step, v ledger.Invocation) (json.RawMessage, error) {
 	var in stepInput
-	if v.Engine != engine || v.RunID != r.ID || v.UserID != r.UserID || v.WorkspaceID != r.WorkspaceID || v.AppID != r.AppID ||
+	if v.Engine != engine || v.RunID != r.ID || v.WorkspaceID != r.WorkspaceID || v.AppID != r.AppID ||
 		step.Kind != mcpStep || step.Effect != v.Effect || step.ID != v.StepID || step.RunID != r.ID ||
 		decode([]byte(step.Input), &in) != nil || in.Task != v.TaskID || in.Slot != v.Slot {
 		return nil, ErrCheckpoint
@@ -97,7 +132,7 @@ func (s *Service) executeMCP(ctx context.Context, l *lease) (string, json.RawMes
 	if v.DispatchState == rt.Dispatching && l.step.Effect == ExternalWrite {
 		return NeedsReconciliation, nil, rt.ErrUnconfirmed
 	}
-	if err := authorizeRun(db, l.run); err != nil {
+	if err := authorizeInvocation(db, l.run, v); err != nil {
 		if errors.Is(err, ErrDenied) {
 			return Failed, nil, err
 		}
@@ -128,7 +163,7 @@ func (s *Service) executeMCP(ctx context.Context, l *lease) (string, json.RawMes
 		if n != 1 || r.Status != Running || r.Scope != l.run.Scope {
 			return ErrLeaseLost
 		}
-		if err := authorizeRun(tx, r); err != nil {
+		if err := authorizeInvocation(tx, r, v); err != nil {
 			return err
 		}
 		if v.Policy == "admin" {
@@ -143,7 +178,7 @@ func (s *Service) executeMCP(ctx context.Context, l *lease) (string, json.RawMes
 				return ErrDenied
 			}
 		}
-		if v.Policy == "confirm" && (v.DecidedBy == nil || *v.DecidedBy != r.UserID) {
+		if v.Policy == "confirm" && (v.DecidedBy == nil || *v.DecidedBy != v.UserID) {
 			return ErrDenied
 		}
 		_, err := invocationArgs(tx, r, l.step, v)
@@ -153,10 +188,11 @@ func (s *Service) executeMCP(ctx context.Context, l *lease) (string, json.RawMes
 		if errors.Is(err, ErrLeaseLost) || errors.Is(err, mcp.ErrConflict) {
 			return "", nil, err
 		}
+		receipt := mcpFailureReceipt(l.run, err)
 		if errors.Is(err, rt.ErrUnconfirmed) || v.Effect == ExternalWrite && errors.Is(err, mcp.ErrUpstream) {
-			return NeedsReconciliation, nil, err
+			return NeedsReconciliation, receipt, err
 		}
-		return Failed, nil, err
+		return Failed, receipt, err
 	}
 	if result == "" {
 		result = "工具执行成功，无返回内容。"

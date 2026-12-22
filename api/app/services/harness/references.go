@@ -31,9 +31,8 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 		if r.AppID == "" {
 			return nil
 		}
-		if origin == model.OriginAPI {
-			return ErrAPIUnsupported
-		}
+		// Only a reference from the immutable team config can reach here.
+		// Resolving it does not grant the key direct access to another app.
 		if slices.Contains(ancestors, r.AppID) || len(ancestors) > a.Config.Limits.MaxDepth || len(a.References) >= 16 {
 			return cfg.ErrInvalid
 		}
@@ -106,8 +105,8 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 		if i >= 0 {
 			role = &a.Config.Roles[i]
 		}
-		if origin == model.OriginAPI && (role.AllowSkillDrafts || len(role.MCPBindings) != 0) {
-			return ErrAPIUnsupported
+		if origin == model.OriginAPI && role.AllowSkillDrafts {
+			return ErrAPISkillDrafts
 		}
 		if len(role.SkillBindings) > 0 {
 			for j, b := range role.SkillBindings {
@@ -127,7 +126,7 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 				if origin == model.OriginAPI {
 					for path := range item.Files {
 						if strings.HasPrefix(path, "scripts/") {
-							return ErrAPIUnsupported
+							return ErrAPISkillScript
 						}
 					}
 				}
@@ -143,6 +142,9 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 			return cfg.ErrInvalid
 		}
 		for j, t := range catalog {
+			if origin == model.OriginAPI && t.AuthMode != "service" {
+				return ErrAPIPersonalMCP
+			}
 			role.MCPBindings[j] = t.Binding
 		}
 	}

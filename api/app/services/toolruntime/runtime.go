@@ -90,6 +90,7 @@ func keys(schema, args json.RawMessage) string {
 type Origin struct {
 	Engine, WorkspaceID, UserID, AppID, RunID, TaskID, StepID, RoleID, RoleName string
 	Round, Slot                                                                 int
+	ServiceOnly                                                                 bool
 }
 
 func Prepare(tx *gorm.DB, o Origin, bindings []mcp.Binding, alias string, args json.RawMessage, now int64) (model.Invocation, error) {
@@ -101,6 +102,10 @@ func Prepare(tx *gorm.DB, o Origin, bindings []mcp.Binding, alias string, args j
 		t, err := mcp.Resolve(tx, o.WorkspaceID, o.UserID, b)
 		if err != nil {
 			return v, err
+		}
+		// Reject before reading any personal credential for a service caller.
+		if o.ServiceOnly && t.AuthMode != "service" {
+			return v, mcp.ErrDenied
 		}
 		if toolargs.Validate(t.InputSchema, args) != nil {
 			return v, mcp.ErrInvalid
@@ -138,7 +143,8 @@ func Check(tx *gorm.DB, v model.Invocation) error {
 	// Serialize the final check with edits to the connection, credentials
 	// and tool versions. No network I/O is performed under this lock.
 	var row catalog.Connection
-	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Where("id=? AND workspace_id=?", v.ConnectionID, v.WorkspaceID).Take(&row).Error
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+		Where("id=? AND workspace_id IN ?", v.ConnectionID, []string{v.WorkspaceID, mcp.SystemWorkspaceID}).Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return mcp.ErrDenied
 	}

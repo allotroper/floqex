@@ -151,7 +151,8 @@ func (w Worker) execute(ctx context.Context, l *lease) (string, json.RawMessage,
 		rejected = NeedsReconciliation
 	}
 	db := w.Service.db.WithContext(ctx)
-	if err := authorizeRun(db, l.run); err != nil {
+	member, err := authorizeMember(db, l.run)
+	if err != nil {
 		if errors.Is(err, ErrDenied) {
 			return rejected, nil, err
 		}
@@ -173,7 +174,7 @@ func (w Worker) execute(ctx context.Context, l *lease) (string, json.RawMessage,
 		if skillStep(step.Kind) {
 			return w.Service.executeSkill(ctx, l)
 		}
-		return w.Service.executeAgent(ctx, l)
+		return w.Service.executeAgent(ctx, l, member.UserID)
 	}
 	t, ok := w.Service.tools[step.Kind]
 	if step.Effect == ReadOnly && step.LeaseEpoch > 3 {

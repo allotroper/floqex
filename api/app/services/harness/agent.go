@@ -120,15 +120,20 @@ func loadState(db *gorm.DB, id string) (model.AgentSession, *agentState, error) 
 		}
 		return session, nil, err
 	}
+	state, err := decodeState(session.State)
+	return session, state, err
+}
+
+func decodeState(raw string) (*agentState, error) {
 	var a agentState
-	if len(session.State) > maxState || json.Unmarshal([]byte(session.State), &a) != nil || a.Tasks["root"] == nil || a.Steps < 1 || a.Steps > 64 {
-		return session, nil, ErrCheckpoint
+	if len(raw) > maxState || json.Unmarshal([]byte(raw), &a) != nil || a.Tasks["root"] == nil || a.Steps < 1 || a.Steps > 64 {
+		return nil, ErrCheckpoint
 	}
 	schema, private := delegationSchema(a.Config.Delegations)
 	if schema == 0 || a.Schema != schema || private && !a.privateTurns() {
-		return session, nil, ErrCheckpoint
+		return nil, ErrCheckpoint
 	}
-	return session, &a, nil
+	return &a, nil
 }
 
 // Workers reading v1/v2 infer scheduling from the presence of workflows.
@@ -323,7 +328,7 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 	return nil
 }
 
-func (s *Service) executeAgent(ctx context.Context, l *lease) (string, json.RawMessage, error) {
+func (s *Service) executeAgent(ctx context.Context, l *lease, memberID string) (string, json.RawMessage, error) {
 	db := s.db.WithContext(ctx)
 	if l.step.Effect != ReadOnly {
 		return Failed, nil, ErrInvalid
@@ -360,7 +365,7 @@ func (s *Service) executeAgent(ctx context.Context, l *lease) (string, json.RawM
 	if err != nil {
 		return Failed, nil, ErrCheckpoint
 	}
-	catalog, err := toolruntime.Catalog(db, l.run.WorkspaceID, l.run.UserID, role.MCPBindings)
+	catalog, err := toolruntime.Catalog(db, l.run.WorkspaceID, memberID, role.MCPBindings)
 	if err != nil {
 		return Failed, nil, err
 	}

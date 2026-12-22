@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -130,4 +131,11 @@ func TestHarnessMCPTLS(t *testing.T) {
 	if calls.Load() != 2 || v.Status != harness.Succeeded || v.Steps[1].ConnectionName != "service" || v.Steps[2].AuthMode != "personal" {
 		t.Fatal("identity metadata or dispatch failed", v.Status)
 	}
+	// The issuer has a real personal credential for this connection. A key
+	// granted the same published application must never inherit that secret.
+	scope := newAPIKey(t, db)
+	if _, err := s.SubmitAPI(ctx, scope, "api", "lookup"); !errors.Is(err, harness.ErrAPIPersonalMCP) {
+		t.Fatal("API accepted a personal MCP credential", err)
+	}
+	count(t, db, &model.Run{}, 1)
 }

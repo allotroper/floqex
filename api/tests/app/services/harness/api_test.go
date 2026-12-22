@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,7 +20,6 @@ import (
 	"github.com/allotroper/floqex/api/app/services/apikey"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
-	"github.com/allotroper/floqex/api/app/services/mcp"
 	"github.com/allotroper/floqex/api/app/services/skills"
 	dbglobal "github.com/allotroper/floqex/api/library/database"
 	llm "github.com/allotroper/floqex/api/library/deepcore/harnessmodel"
@@ -29,6 +29,11 @@ import (
 
 func issueAPIKey(t *testing.T, db *gorm.DB, scopes ...string) (apikey.View, string) {
 	t.Helper()
+	return issueAPIKeyFor(t, db, owner.UserID, scopes...)
+}
+
+func issueAPIKeyFor(t *testing.T, db *gorm.DB, issuerID string, scopes ...string) (apikey.View, string) {
+	t.Helper()
 	t.Setenv("APPENV_API_KEY_ENCRYPTION_KEY", strings.Repeat("x", 32))
 	if err := db.Exec("INSERT INTO workspaces(id,name,type) VALUES (10,'test','team') ON CONFLICT DO NOTHING").Error; err != nil {
 		t.Fatal(err)
@@ -36,7 +41,7 @@ func issueAPIKey(t *testing.T, db *gorm.DB, scopes ...string) (apikey.View, stri
 	if err := db.Exec("UPDATE workspace_has_users SET role='owner' WHERE id=1").Error; err != nil {
 		t.Fatal(err)
 	}
-	key, token, err := apikey.Create(db, owner.WorkspaceID, owner.UserID, apikey.Input{
+	key, token, err := apikey.Create(db, owner.WorkspaceID, issuerID, apikey.Input{
 		Name: "test", AppIDs: []string{owner.AppID}, Scopes: scopes,
 	})
 	if err != nil {
@@ -186,7 +191,7 @@ func testHarnessAPIRun(t *testing.T, db, workerDB *gorm.DB) {
 	runStep(t, worker(w, "async"))
 	got, err = s.RunAPI(ctx, scope, "async", "question", unexpected, unexpected)
 	accepted.Status = harness.Succeeded
-	if err != nil || got != accepted || got.Answer != "" || got.ErrorCode != "" {
+	if err != nil || !reflect.DeepEqual(got, accepted) || got.Answer != "" || got.ErrorCode != "" {
 		t.Fatal("async replay changed mode or exposed the result", err)
 	}
 	got, err = s.RunAPI(ctx, scope, "once", "question", func(string) error {
@@ -377,7 +382,7 @@ func TestHarnessAPIHTTP(t *testing.T) {
 	if accepted.Status != harness.Queued {
 		t.Fatal("unexpected async submission status")
 	}
-	if retry := request(http.MethodPost, path, token, asyncBody, http.StatusAccepted); retry != accepted {
+	if retry := request(http.MethodPost, path, token, asyncBody, http.StatusAccepted); !reflect.DeepEqual(retry, accepted) {
 		t.Fatal("replayed submission opened a new conversation")
 	}
 	request(http.MethodPost, path, token, turn(accepted.ConversationID, "early", "early"), http.StatusConflict)
@@ -422,10 +427,10 @@ func TestHarnessAPIHTTP(t *testing.T) {
 	publish(t, db, owner, c)
 	checkMode(true, false)
 	replay := request(http.MethodPost, path, token, body, http.StatusOK)
-	if replay != v {
+	if !reflect.DeepEqual(replay, v) {
 		t.Fatal("invalid replay response")
 	}
-	if retry := request(http.MethodPost, path, token, secondBody, http.StatusOK); retry != second {
+	if retry := request(http.MethodPost, path, token, secondBody, http.StatusOK); !reflect.DeepEqual(retry, second) {
 		t.Fatal("failed to replay the conversation turn")
 	}
 	stream := request(http.MethodPost, path, token, turn(v.ConversationID, "round-three", "third"), http.StatusOK, "run.started", "message.delta", "run.completed")
@@ -450,7 +455,7 @@ func TestHarnessAPIHTTP(t *testing.T) {
 		t.Fatal("missing async answer after granting runs:read")
 	}
 	got := request(http.MethodGet, url, token, "", http.StatusOK)
-	if got != v {
+	if !reflect.DeepEqual(got, v) {
 		t.Fatal("missing final answer")
 	}
 	count(t, db, &model.Run{}, 6)
@@ -548,12 +553,12 @@ func testHarnessAPIIsolation(t *testing.T, db, workerDB *gorm.DB) {
 	in := harness.APIRequest{RequestID: "next", Query: "follow up", ConversationID: got.ConversationID}
 	otherScope := first
 	otherScope.AppID = target.AppID
-	if _, err := s.RunAPIChat(ctx, otherScope, in, nil, nil); !errors.Is(err, harness.ErrDenied) {
+	if _, err := s.RunAPIChat(ctx, otherScope, in, harness.APIStream{}); !errors.Is(err, harness.ErrDenied) {
 		t.Fatal("continued a conversation across apps", err)
 	}
 	plazaInput := in
 	plazaInput.ConversationID = plaza.ConversationID
-	if _, err := s.RunAPIChat(ctx, first, plazaInput, nil, nil); !errors.Is(err, harness.ErrDenied) {
+	if _, err := s.RunAPIChat(ctx, first, plazaInput, harness.APIStream{}); !errors.Is(err, harness.ErrDenied) {
 		t.Fatal("API key continued a Plaza conversation", err)
 	}
 	if _, err := s.SubmitAgent(ctx, owner, model.OriginPlaza, harness.Submission{RequestID: "api", Query: "other", ConversationID: got.ConversationID}); !errors.Is(err, harness.ErrDenied) {
@@ -573,7 +578,7 @@ func testHarnessAPIIsolation(t *testing.T, db, workerDB *gorm.DB) {
 		req.RequestID += strconv.Itoa(i)
 		go func() {
 			<-start
-			run, err := svc.RunAPIChat(ctx, first, req, nil, nil)
+			run, err := svc.RunAPIChat(ctx, first, req, harness.APIStream{})
 			results <- result{req, run, err}
 		}()
 	}
@@ -585,7 +590,7 @@ func testHarnessAPIIsolation(t *testing.T, db, workerDB *gorm.DB) {
 	if a.err != nil || !errors.Is(b.err, harness.ErrConversationBusy) || a.run.Status != harness.Queued || a.run.ConversationID != got.ConversationID {
 		t.Fatal("expected exactly one pending turn", a.err, b.err)
 	}
-	if retry, err := s.RunAPIChat(ctx, first, a.in, nil, nil); err != nil || retry != a.run {
+	if retry, err := s.RunAPIChat(ctx, first, a.in, harness.APIStream{}); err != nil || !reflect.DeepEqual(retry, a.run) {
 		t.Fatal("pending conversation turn was not idempotent", err)
 	}
 	count(t, db, &model.Run{}, 4)
@@ -673,35 +678,67 @@ func TestHarnessAPISkills(t *testing.T) {
 			t.Fatal("skill result", err)
 		}
 	})
-	for _, kind := range []string{"draft", "mcp", "script", "reference"} {
-		t.Run(kind, func(t *testing.T) {
-			var db *gorm.DB
-			var c cfg.Config
-			if kind == "mcp" {
-				db = database(t)
-				f := newTools(t, db)
-				c = team(f.config)
-				c.Roles[0].MCPBindings = []mcp.Binding{f.bindings["save_draft"]}
-			} else {
-				_, db, c = skillTeam(t)
-				c = team(c)
-				switch kind {
-				case "draft":
-					c.RootRole.AllowSkillDrafts = true
-				case "script":
-					row := publishedSkill(t, db, "workspace")
-					c.Roles[0].SkillBindings = []skills.Binding{{SkillID: row.ID, FollowLatest: true}}
-				case "reference":
-					target := model.Scope{WorkspaceID: "10", AppID: "31", UserID: "21"}
-					publish(t, db, target, save(t, db, target, initTeam(t, db, target)))
-					c.Roles[0] = cfg.Role{ID: "reviewer", Name: "reviewer", AppID: target.AppID, FollowLatest: true}
+	t.Run("mcp", testHarnessAPIMCP)
+	t.Run("reference", func(t *testing.T) {
+		db := database(t)
+		c := team(setupTeam(t, db))
+		target := model.Scope{WorkspaceID: "10", AppID: "31", UserID: "21"}
+		child := initTeam(t, db, target)
+		child.RootRole.Prompt = "published reviewer"
+		child = save(t, db, target, child)
+		publish(t, db, target, child)
+		c.Roles[0] = cfg.Role{ID: "reviewer", Name: "reviewer", AppID: target.AppID, FollowLatest: true}
+		publish(t, db, owner, save(t, db, owner, c))
+		scope := newAPIKey(t, db)
+		if _, err := apikey.AuthorizeRun(db, scope.UserID, scope.WorkspaceID, target.AppID); !errors.Is(err, apikey.ErrDenied) {
+			t.Fatal("reference granted direct access", err)
+		}
+		s := agentService(t, db, func(req llm.Request) (llm.Turn, error) {
+			switch req.System {
+			case "published reviewer":
+				return llm.Turn{Text: "reviewed"}, nil
+			case "private prompt":
+				if len(req.History) == 0 {
+					return llm.Turn{Calls: []llm.Call{delegate("a", "reviewer", "review")}}, nil
 				}
+				return llm.Turn{Text: strings.Join(req.History[0].Results, "/")}, nil
+			default:
+				return llm.Turn{}, errors.New("referenced application changed during the run")
+			}
+		})
+		run, err := s.SubmitAPI(t.Context(), scope, "reference", "question")
+		if err != nil {
+			t.Fatal(err)
+		}
+		child.RootRole.Prompt = "new version"
+		child.RootRole.AllowSkillDrafts = true
+		publish(t, db, target, save(t, db, target, child))
+		for range 3 {
+			runStep(t, worker(s, "api"))
+		}
+		if result, err := s.APIResult(t.Context(), scope, run.RunID); err != nil || result.Status != harness.Succeeded || result.Answer != "reviewed" {
+			t.Fatal("missing pinned team result", err, result.Status)
+		}
+		if _, err := s.SubmitAPI(t.Context(), scope, "next", "question"); !errors.Is(err, harness.ErrAPISkillDrafts) {
+			t.Fatal("referenced team bypassed API restrictions", err)
+		}
+		count(t, db, &model.Run{}, 1)
+	})
+	for kind, want := range map[string]error{"draft": harness.ErrAPISkillDrafts, "script": harness.ErrAPISkillScript} {
+		t.Run(kind, func(t *testing.T) {
+			_, db, c := skillTeam(t)
+			c = team(c)
+			if kind == "draft" {
+				c.RootRole.AllowSkillDrafts = true
+			} else {
+				row := publishedSkill(t, db, "workspace")
+				c.Roles[0].SkillBindings = []skills.Binding{{SkillID: row.ID, FollowLatest: true}}
 			}
 			publish(t, db, owner, save(t, db, owner, c))
 			scope := newAPIKey(t, db)
 			s := agentService(t, db, nil)
-			if _, err := s.SubmitAPI(t.Context(), scope, "invalid", "question"); !errors.Is(err, harness.ErrAPIUnsupported) {
-				t.Fatal("unsupported configuration accepted", err)
+			if _, err := s.SubmitAPI(t.Context(), scope, "invalid", "question"); !errors.Is(err, want) || !errors.Is(err, harness.ErrAPIUnsupported) {
+				t.Fatal("expected an unsupported configuration error for", kind, err)
 			}
 			count(t, db, &model.Run{}, 0)
 			count(t, db, &model.Outbox{}, 0)

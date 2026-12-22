@@ -8,12 +8,21 @@ export interface GrantDraft {
   rows: GrantRows
 }
 
+type GrantTarget = { id: string; mode: ReleasedAgent['mode'] | undefined }
+
+export function applicable(app: GrantTarget, scope: string) {
+  return scope !== 'runs:approve' || app.mode !== 'workflow'
+}
+
 export function initialGrants(apps: ReleasedAgent[], row?: ApiKey): GrantDraft {
-  const available = new Set(apps.map(app => app.id))
+  const available = new Map(apps.map(app => [app.id, app]))
   const rows: GrantRows = {}
   if (row) {
     for (const id of keyAppIDs(row)) {
-      if (available.has(id)) rows[id] = row.app_scopes?.[id] ?? row.scopes
+      const app = available.get(id)
+      if (!app) continue
+      const scopes = (row.app_scopes?.[id] ?? row.scopes).filter(scope => applicable(app, scope))
+      if (scopes.length) rows[id] = scopes
     }
   }
   return { allApps: row ? row.all_apps === true : true, scopes: row?.scopes ?? [], rows }
@@ -31,13 +40,19 @@ export function grantFields(allApps: boolean, scopes: string[], rows: GrantRows)
   return { all_apps: false, scopes: [], app_ids: [], app_scopes: rows }
 }
 
+export function fullySelected(rows: GrantRows, apps: GrantTarget[], scopes: string[]) {
+  return apps.length > 0 && apps.every(app => scopes.every(scope => !applicable(app, scope) || rows[app.id]?.includes(scope)))
+}
+
 // Cells, rows, columns and filtered results use the same selection behavior.
-export function toggleRows(rows: GrantRows, ids: string[], scopes: string[]): GrantRows {
-  const clear = ids.every(id => scopes.every(scope => rows[id]?.includes(scope)))
+export function toggleRows(rows: GrantRows, apps: GrantTarget[], scopes: string[]): GrantRows {
+  const clear = fullySelected(rows, apps, scopes)
   const next = { ...rows }
-  for (const id of ids) {
+  for (const app of apps) {
+    const { id } = app
     const grants = new Set(rows[id])
     for (const scope of scopes) {
+      if (!applicable(app, scope)) continue
       if (clear) grants.delete(scope)
       else grants.add(scope)
     }

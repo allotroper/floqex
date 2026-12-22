@@ -135,7 +135,7 @@ dialog.api-key-dialog {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-dialog.api-key-dialog:has(.api-grants) { width: 842px; }
+dialog.api-key-dialog:has(.api-grants) { width: 968px; }
 .api-key-dialog header, .api-key-dialog header h2 {
   display: flex;
   align-items: center;
@@ -257,7 +257,7 @@ dialog.api-key-dialog:has(.api-grants) { width: 842px; }
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
 }
-.api-grants:has(.api-grant-pages) .api-grant-grid { max-height: clamp(180px, 92dvh - 360px, 438px); }
+.api-grants:has(.api-grant-pages) .api-grant-grid { max-height: clamp(180px, 92dvh - 394px, 438px); }
 .api-grant-pages {
   display: flex;
   align-items: center;
@@ -270,8 +270,8 @@ dialog.api-key-dialog:has(.api-grants) { width: 842px; }
 .api-grant-pages .pagination { margin-top: 0; }
 .api-grant-grid table { table-layout: fixed; width: 100%; border-spacing: 0; font-size: 13px; }
 .api-grant-grid th, .api-grant-grid td { padding: 10px 6px; text-align: center; font-weight: 500; }
-.api-grant-grid th:first-child { width: 32%; text-align: left; padding-left: 16px; }
-.api-grant-grid th:last-child { width: 11%; }
+.api-grant-grid th:first-child { width: 28%; text-align: left; padding-left: 16px; }
+.api-grant-grid th:last-child { width: 9%; }
 .api-grant-grid thead {
   position: sticky;
   top: 0;
@@ -302,6 +302,7 @@ dialog.api-key-dialog:has(.api-grants) { width: 842px; }
 .api-grant-agent bdi { direction: rtl; text-overflow: ellipsis; overflow: hidden; }
 .api-key-dialog p { color: var(--color-text-secondary); }
 .api-key-dialog .api-key-hint { display: flex; gap: 6px; align-items: flex-start; margin-top: -9px; font-size: 13px; }
+.api-grants .api-key-hint { margin-top: 12px; }
 .api-key-hint svg { flex: none; margin-top: 3px; color: var(--color-accent-light); }
 .api-key-dialog .error-msg { margin: 0 var(--pad) 12px; max-height: 20dvh; overflow: auto; }
 .api-key-dialog footer {
@@ -369,7 +370,7 @@ dialog.api-key-dialog:has(.api-grants) { width: 842px; }
   .api-key-value { gap: 0; }
   .api-key-value code { font-size: 11px; }
 }
-@media (max-width: 805px) {
+@media (max-width: 885px) {
   .api-grant-grid th:first-child { padding-left: 10px; }
   .api-grant-agent svg { display: none; }
   .api-grant-title > span:first-child { display: none; }
@@ -384,7 +385,7 @@ dialog.api-key-dialog:has(.api-grants) { width: 842px; }
   .api-key-dialog:has(.api-grants) header, .api-key-dialog:has(.api-grants) footer { padding-block: 10px; }
   .api-key-dialog:has(.api-grants) .api-key-body { padding-block: 12px; gap: 12px; }
   .api-grant-toolbar { margin-bottom: 10px; }
-  .api-grants:has(.api-grant-pages) .api-grant-grid { max-height: clamp(156px, 92dvh - 300px, 438px); }
+  .api-grants:has(.api-grant-pages) .api-grant-grid { max-height: clamp(156px, 92dvh - 334px, 438px); }
 }
 @media (max-width: 600px) {
   .api-management .resource-header h1 { font-size: 22px; }

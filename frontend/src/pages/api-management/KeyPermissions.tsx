@@ -1,9 +1,9 @@
 import { useRef, useState } from 'react'
-import { Bot, Layers, Search, Workflow } from 'lucide-react'
+import { Bot, Info, Layers, Search, Workflow } from 'lucide-react'
 import { apiScopes, type ReleasedAgent } from '@/api/apiManagement'
 import Checkbox from '@/components/Checkbox'
 import Pagination from '@/components/Pagination'
-import { toggleRows, type GrantDraft } from './keyGrants'
+import { applicable, fullySelected, toggleRows, type GrantDraft } from './keyGrants'
 import { agentsPerPage, paginate } from './pagination'
 
 const allScopes = apiScopes.map(scope => scope.value)
@@ -11,8 +11,9 @@ const titles = {
   'agents:read': ['列出智能体', '列出'],
   'agents:run': ['调用智能体', '调用'],
   'runs:read': ['查询运行记录', '记录'],
+  'runs:approve': ['确认 MCP 调用', '确认'],
 }
-const workspace = { id: '*', name: '全部智能体' }
+const workspace = { id: '*', name: '全部智能体', mode: undefined }
 
 function scopeHeading(value: keyof typeof titles, label: string) {
   const [title, compact] = titles[value]
@@ -30,12 +31,12 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
   const [requestedPage, setRequestedPage] = useState(1)
   const grid = useRef<HTMLDivElement>(null)
   const filter = query.trim().toLowerCase()
-  const matches = allApps ? [workspace] : apps.filter(app => app.name.toLowerCase().includes(filter) || app.id.includes(filter))
+  const matches: (ReleasedAgent | typeof workspace)[] = allApps ? [workspace]
+    : apps.filter(app => app.name.toLowerCase().includes(filter) || app.id.includes(filter))
   const { items, page, pages } = paginate(matches, requestedPage, agentsPerPage)
   // Only the displayed rows are paged. Bulk actions span the entire filtered result.
-  const ids = matches.map(app => app.id)
   const grants = allApps ? { [workspace.id]: scopes } : rows
-  const full = ids.length > 0 && ids.every(id => grants[id]?.length === allScopes.length)
+  const full = fullySelected(grants, matches, allScopes)
 
   function changePage(next: number) {
     if (busy) return
@@ -43,7 +44,7 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
     grid.current?.scrollTo(0, 0)
   }
 
-  function toggle(targets: string[], permissions: string[]) {
+  function toggle(targets: typeof matches, permissions: string[]) {
     const next = toggleRows(grants, targets, permissions)
     onChange(allApps ? { ...draft, scopes: next[workspace.id] ?? [] } : { ...draft, rows: next })
   }
@@ -66,7 +67,7 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
             onKeyDown={e => { if (e.key === 'Enter') e.preventDefault() }}
             value={query} onChange={e => { setQuery(e.target.value); changePage(1) }} disabled={busy} />
         </label>
-        <button type="button" disabled={busy || !ids.length} onClick={() => toggle(ids, allScopes)}>
+        <button type="button" disabled={busy || !matches.length} onClick={() => toggle(matches, allScopes)}>
           {filter ? (full ? '取消全选结果' : '全选结果') : (full ? '取消全选' : '全选权限')}
         </button>
       </div>}
@@ -76,11 +77,12 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
         <thead><tr>
           <th scope="col">授权智能体{!allApps && <small>已选 {Object.keys(rows).length} / {apps.length}</small>}</th>
           {apiScopes.map(({ value, label }) => {
-            const count = ids.filter(id => grants[id]?.includes(value)).length
+            const targets = matches.filter(app => applicable(app, value))
+            const count = targets.filter(app => grants[app.id]?.includes(value)).length
             const title = scopeHeading(value, label)
             return <th scope="col" key={value}>
-              {allApps ? title : <Checkbox checked={!!count && count === ids.length} indeterminate={count > 0 && count < ids.length}
-                disabled={busy || !ids.length} onChange={() => toggle(ids, [value])}
+              {allApps ? title : <Checkbox checked={!!count && count === targets.length} indeterminate={count > 0 && count < targets.length}
+                disabled={busy || !targets.length} onChange={() => toggle(targets, [value])}
                 label={<><span className="api-grant-hidden">{filter ? '全选搜索结果的' : '全选'}</span>{title}</>} />}
               <code>{value}</code>
             </th>
@@ -90,8 +92,8 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
         <tbody>
           {items.map(app => {
             const selected = grants[app.id] ?? []
-            const Icon = !('mode' in app) ? Layers : app.mode === 'harness' ? Bot : Workflow
-            const clear = selected.length === allScopes.length
+            const Icon = !app.mode ? Layers : app.mode === 'harness' ? Bot : Workflow
+            const clear = fullySelected(grants, [app], allScopes)
             return <tr key={app.id}>
               <th scope="row">
                 <div className="api-grant-agent">
@@ -102,15 +104,17 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
                 </div>
               </th>
               {apiScopes.map(({ value, label }) => <td key={value}>
-                <Checkbox label={<span className="api-grant-hidden">{app.name} · {label}</span>}
-                  checked={selected.includes(value)} disabled={busy} onChange={() => toggle([app.id], [value])} />
+                {applicable(app, value)
+                  ? <Checkbox label={<span className="api-grant-hidden">{app.name} · {label}</span>}
+                    checked={selected.includes(value)} disabled={busy} onChange={() => toggle([app], [value])} />
+                  : <span title="工作流不支持 MCP 调用确认" aria-label="不适用">—</span>}
               </td>)}
-              <td><button type="button" disabled={busy} onClick={() => toggle([app.id], allScopes)}>
+              <td><button type="button" disabled={busy} onClick={() => toggle([app], allScopes)}>
                 {clear ? '取消全选' : '全选'}
               </button></td>
             </tr>
           })}
-          {!ids.length && <tr><td colSpan={allScopes.length + 2}>
+          {!matches.length && <tr><td colSpan={allScopes.length + 2}>
             {apps.length ? '没有匹配的智能体' : '暂无已发布的智能体，发布后即可指定。'}
           </td></tr>}
         </tbody>
@@ -122,5 +126,7 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
         <Pagination variant="inline" currentPage={page} totalPages={pages} totalCount={matches.length} onPageChange={changePage} />
       </fieldset>
     </nav>}
+    <p className="api-key-hint" role="note"><Info size={15} aria-hidden="true" />
+      <span>「确认 MCP 调用」需同时勾选「调用智能体」，仅适用于本 Key 发起的 Harness 任务。管理员审批仍需在工作空间处理。</span></p>
   </div>
 }

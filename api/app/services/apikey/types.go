@@ -7,9 +7,10 @@ import (
 )
 
 const (
-	ScopeRead     = "agents:read"
-	ScopeRun      = "agents:run"
-	ScopeRunsRead = "runs:read"
+	ScopeRead        = "agents:read"
+	ScopeRun         = "agents:run"
+	ScopeRunsRead    = "runs:read"
+	ScopeRunsApprove = "runs:approve"
 )
 
 var (

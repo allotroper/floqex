@@ -28,26 +28,38 @@ test('新建默认全部智能体但不预授接口权限，旧名单包含所�
 
 test('单元格切换不联动其他行，清空最后一个权限后移除授权，空表不能保存', () => {
   const initial = initialGrants(apps, key).rows
-  const changed = toggleRows(initial, ['11'], ['agents:read'])
+  const changed = toggleRows(initial, [apps[1]], ['agents:read'])
   assert.deepEqual(changed, { '10': ['agents:run'], '11': ['agents:run', 'agents:read'] })
   assert.deepEqual(key.scopes, ['agents:run'])
   assert.ok(!sameAppScopes(initial, changed))
-  assert.ok(sameAppScopes(initial, toggleRows(changed, ['11'], ['agents:read'])))
-  const cleared = toggleRows(initial, ['10', '11'], ['agents:run'])
+  assert.ok(sameAppScopes(initial, toggleRows(changed, [apps[1]], ['agents:read'])))
+  const cleared = toggleRows(initial, apps, ['agents:run'])
   assert.deepEqual(cleared, {})
   assert.ok(keyGrantError({ ...key, ...grantFields(false, all, cleared) }))
 })
 
 test('行、列及筛选批量授权支持部分选中、全选与取消，只修改目标区域', () => {
-  const ids = key.app_ids
-  const column = toggleRows(mixed, ids, ['agents:read'])
+  const column = toggleRows(mixed, apps, ['agents:read'])
   assert.deepEqual(column, { '10': mixed[10], '11': ['runs:read', 'agents:read'] })
-  assert.deepEqual(toggleRows(column, ids, ['agents:read']), { '10': ['agents:run'], '11': ['runs:read'] })
-  const result = toggleRows({ ...mixed, '12': ['agents:run'] }, ids, all)
-  assert.ok(sameAppScopes(result, { '10': all, '11': all, '12': ['agents:run'] }))
-  assert.deepEqual(toggleRows(result, ids, all), { '12': ['agents:run'] })
-  assert.deepEqual(toggleRows(result, ['10'], all)['10'], undefined)
+  assert.deepEqual(toggleRows(column, apps, ['agents:read']), { '10': ['agents:run'], '11': ['runs:read'] })
+  const result = toggleRows({ ...mixed, '12': ['agents:run'] }, apps, all)
+  assert.ok(sameAppScopes(result, { '10': all, '11': all.filter(value => value !== 'runs:approve'), '12': ['agents:run'] }))
+  assert.deepEqual(toggleRows(result, apps, all), { '12': ['agents:run'] })
+  assert.deepEqual(toggleRows(result, [apps[0]], all)['10'], undefined)
   assert.deepEqual(toggleRows(mixed, [], all), mixed)
+})
+
+test('已有共享权限不自动增加 MCP 确认，按列只授予 Harness，保存后回显有效权限', () => {
+  const previous = ['agents:read', 'agents:run', 'runs:read']
+  const draft = initialGrants(apps, { ...key, scopes: previous })
+  assert.deepEqual(draft.rows, { '10': previous, '11': previous })
+  const updated = toggleRows(draft.rows, apps, ['runs:approve'])
+  assert.deepEqual(updated, { '10': all, '11': previous })
+  const saved = { ...key, ...grantFields(false, [], updated) }
+  assert.equal(keyGrantError(saved), '')
+  assert.deepEqual(initialGrants(apps, saved).rows, updated)
+  assert.deepEqual(initialGrants(apps, { ...key, scopes: all }).rows, updated)
+  assert.deepEqual(toggleRows(updated, apps, ['runs:approve']), draft.rows)
 })
 
 test('逐行权限保存和重开保持对应关系，下架后不会把缺失的权限并入其他行', () => {

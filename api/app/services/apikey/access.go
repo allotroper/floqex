@@ -14,6 +14,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	membership "github.com/allotroper/floqex/api/app/models/workspace_has_user"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
 )
 
@@ -37,7 +38,7 @@ func validID(id string) bool {
 func validScopes(scopes []string) bool {
 	for i, scope := range scopes {
 		switch scope {
-		case ScopeRead, ScopeRun, ScopeRunsRead:
+		case ScopeRead, ScopeRun, ScopeRunsRead, ScopeRunsApprove:
 		default:
 			return false
 		}
@@ -206,19 +207,23 @@ func authorize(db *gorm.DB, q *gorm.DB, scope, appID string) (Principal, int64, 
 		if !p.AllApps && len(p.AppIDs) == 0 {
 			return Principal{}, 0, ErrDenied
 		}
-	case ScopeRun, ScopeRunsRead:
+	case ScopeRun, ScopeRunsRead, ScopeRunsApprove:
 		allowed := key.AllApps || slices.Contains(key.AppIDs, appID)
+		grants := key.Scopes
 		if key.AppScopes != nil {
-			allowed = slices.Contains(key.AppScopes[appID], scope)
+			grants = key.AppScopes[appID]
+			allowed = slices.Contains(grants, scope)
 		}
-		if !validID(appID) || !allowed {
+		// A suspended run must still be authorized. Check both operations
+		// against the same row and revision, including during dispatch.
+		if !validID(appID) || !allowed || scope == ScopeRunsApprove && !slices.Contains(grants, ScopeRun) {
 			return Principal{}, 0, ErrDenied
 		}
 		apps, err := PublishedApps(db, key.WorkspaceID, []string{appID})
 		if err != nil {
 			return Principal{}, 0, err
 		}
-		if len(apps) != 1 {
+		if len(apps) != 1 || (scope == ScopeRunsApprove && apps[0].Mode != core_app.AppModeHarness) {
 			return Principal{}, 0, ErrDenied
 		}
 		p.AppMode, p.AppIDs = apps[0].Mode, []string{appID}
@@ -251,10 +256,30 @@ func Authenticate(db *gorm.DB, token, scope, appID string) (Principal, error) {
 // AuthorizeRun rechecks the worker's stored key binding without accepting
 // client credentials or counting background work as external usage.
 func AuthorizeRun(db *gorm.DB, keyID, workspaceID, appID string) (Principal, error) {
+	return authorizeStored(db, keyID, workspaceID, appID, ScopeRun)
+}
+
+// AuthorizeRunRead rechecks an open result stream independently of run permission.
+func AuthorizeRunRead(db *gorm.DB, keyID, workspaceID, appID string) (Principal, error) {
+	return authorizeStored(db, keyID, workspaceID, appID, ScopeRunsRead)
+}
+
+// AuthorizeApproval rechecks the run and confirmation grants together.
+// The caller still verifies run ownership and tool policy.
+func AuthorizeApproval(db *gorm.DB, keyID, workspaceID, appID string) (Principal, error) {
+	return authorizeStored(db, keyID, workspaceID, appID, ScopeRunsApprove)
+}
+
+func authorizeStored(db *gorm.DB, keyID, workspaceID, appID, scope string) (Principal, error) {
 	if !validID(keyID) || !validID(workspaceID) {
 		return Principal{}, ErrDenied
 	}
-	p, _, err := authorize(db, keys(db).Where("k.id=? AND k.workspace_id=?", keyID, workspaceID), ScopeRun, appID)
+	q := keys(db).Where("k.id=? AND k.workspace_id=?", keyID, workspaceID)
+	if scope == ScopeRunsApprove {
+		// Keep grants stable until the transaction stores the decision.
+		q = q.Clauses(clause.Locking{Strength: "SHARE", Table: clause.Table{Name: "k"}})
+	}
+	p, _, err := authorize(db, q, scope, appID)
 	if errors.Is(err, ErrUnauthorized) {
 		return Principal{}, ErrDenied
 	}

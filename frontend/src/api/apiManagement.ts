@@ -4,6 +4,7 @@ export const apiScopes = [
   { value: 'agents:read', label: '列出授权智能体' },
   { value: 'agents:run', label: '调用智能体' },
   { value: 'runs:read', label: '查询本 Key 的运行记录' },
+  { value: 'runs:approve', label: '确认 MCP 调用' },
 ] as const
 
 export interface ApiResponseSettings {

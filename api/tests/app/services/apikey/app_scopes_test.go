@@ -107,6 +107,82 @@ func TestAPIKeyAppScopes(t *testing.T) {
 	}
 }
 
+func TestAPIKeyApprovalScope(t *testing.T) {
+	db := setup(t)
+	input := apikey.Input{Name: "existing", AllApps: true, Scopes: []string{apikey.ScopeRead, apikey.ScopeRun, apikey.ScopeRunsRead}}
+	v, token, err := apikey.Create(db, "10", "20", input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := apikey.Authenticate(db, token, "runs:approve", "31"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("existing permissions granted approval", err)
+	}
+	input.Enabled, input.Revision = new(true), v.Revision
+	input.Scopes = append(input.Scopes, apikey.ScopeRunsApprove)
+	shared, err := apikey.Update(db, "10", "20", v.ID, input)
+	if err != nil {
+		t.Fatal("failed to explicitly grant approval", err)
+	}
+	if _, err := apikey.Authenticate(db, token, "runs:approve", "30"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("workflow accepted an approval scope", err)
+	}
+	if p, err := apikey.Authenticate(db, token, "runs:approve", "31"); err != nil || p.KeyID != v.ID || p.UserID != "20" || p.AppMode != "harness" {
+		t.Fatal("missing Harness approval grant", err)
+	}
+	exec(t, db, "INSERT INTO core_apps(id,workspace_id,name,mode) VALUES (37,10,'Other agent','harness')")
+	exec(t, db, "INSERT INTO core_app_versions(id,workspace_id,app_id,mode,snapshot,draft_revision) VALUES (51,10,37,'harness','{}',1)")
+	exec(t, db, "INSERT INTO core_app_releases(id,workspace_id,app_id,mode,enabled,version_id) VALUES (47,10,37,'harness',true,51)")
+	input.Revision, input.AllApps, input.Scopes = shared.Revision, false, nil
+	input.AppScopes = map[string][]string{"37": {apikey.ScopeRun}, "31": {apikey.ScopeRunsApprove}}
+	scoped, err := apikey.Update(db, "10", "20", v.ID, input)
+	if err != nil {
+		t.Fatal("failed to set per-agent approval", err)
+	}
+	if _, err := apikey.AuthorizeRun(db, v.ID, "10", "31"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("approval granted run permission", err)
+	}
+	if _, err := apikey.AuthorizeApproval(db, v.ID, "10", "37"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("approval crossed agent", err)
+	}
+	if _, err := apikey.AuthorizeApproval(db, v.ID, "10", "31"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("approval borrowed another agent's run grant", err)
+	}
+	input.Revision = scoped.Revision
+	input.AppScopes["31"] = []string{apikey.ScopeRun, apikey.ScopeRunsApprove}
+	scoped, err = apikey.Update(db, "10", "20", v.ID, input)
+	if err != nil {
+		t.Fatal("failed to grant both scopes on the same agent", err)
+	}
+	if p, err := apikey.AuthorizeApproval(db, v.ID, "10", "31"); err != nil || p.UserID != "20" || p.WorkspaceID != "10" || !slices.Equal(p.AppIDs, []string{"31"}) {
+		t.Fatal("approval recheck lost key binding", err)
+	}
+	if _, err := apikey.AuthorizeApproval(db, v.ID, "11", "31"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("approval crossed workspace", err)
+	}
+	if db.Dialector.Name() == "postgres" {
+		tx := db.Begin()
+		_, checkErr := apikey.AuthorizeApproval(tx, v.ID, "10", "31")
+		// Concurrent edits and revocations must wait for the approval decision.
+		locked := db.Exec("SELECT id FROM api_keys WHERE id=? FOR UPDATE NOWAIT", v.ID).Error
+		tx.Rollback()
+		var state interface{ SQLState() string }
+		if checkErr != nil || !errors.As(locked, &state) || state.SQLState() != "55P03" {
+			t.Fatal("approval failed to hold the key row", checkErr, locked)
+		}
+	}
+	input.Revision = scoped.Revision
+	input.AppScopes["31"] = []string{apikey.ScopeRun}
+	if _, err = apikey.Update(db, "10", "20", v.ID, input); err != nil {
+		t.Fatal("failed to revoke approval", err)
+	}
+	if _, err := apikey.Authenticate(db, token, "runs:approve", "31"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("retained approval after removal", err)
+	}
+	if _, err := apikey.AuthorizeApproval(db, v.ID, "10", "31"); !errors.Is(err, apikey.ErrDenied) {
+		t.Fatal("approval recheck retained a removed grant", err)
+	}
+}
+
 func TestAPIKeyAppScopesUpgrade(t *testing.T) {
 	const name = "2026_12_21_000003_add_api_key_app_scopes"
 	db := setup(t)

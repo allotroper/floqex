@@ -6,6 +6,7 @@
 .catalog-filter { padding-right: 22px; }
 .catalog-filter .search { flex: 1; }
 .catalog-filter small { margin-top: 0; }
+.catalog-spaces .actions a[href^="/mcp?"] + a[href^="/skills?"] { display: none; }
 .catalog article { padding: 20px 22px; border-top: 1px solid var(--border); }
 .catalog article > small { margin-top: 12px; }
 .catalog-item .actions { flex-shrink: 0; gap: 1px; }

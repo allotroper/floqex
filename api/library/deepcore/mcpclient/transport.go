@@ -28,6 +28,7 @@ var errLegacy = errors.New("MCP handshake required")
 type session struct {
 	client                       *http.Client
 	endpoint, token, version, id string
+	arguments                    json.RawMessage
 	seq                          int
 }
 
@@ -154,9 +155,6 @@ func (s *session) post(ctx context.Context, method string, params map[string]any
 		return nil, ErrUnavailable
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return nil, ErrCredential
-	}
 	if method == "server/discover" && resp.StatusCode == http.StatusBadRequest {
 		// Only this side-effect-free discovery probe can trigger fallback.
 		b, err := bounded(resp.Body)
@@ -173,6 +171,9 @@ func (s *session) post(ctx context.Context, method string, params map[string]any
 	}
 	if id == 0 && resp.StatusCode == http.StatusAccepted {
 		return nil, nil
+	}
+	if resp.StatusCode >= 400 && resp.StatusCode < 600 {
+		return nil, s.httpFailure(resp, id)
 	}
 	if resp.StatusCode != http.StatusOK || id == 0 {
 		return nil, ErrUnavailable
@@ -197,9 +198,9 @@ func (s *session) post(ctx context.Context, method string, params map[string]any
 		if err != nil {
 			return nil, err
 		}
-		return parseReply(b, method, id)
+		return s.parseReply(b, method, id)
 	case "text/event-stream":
-		return readEvents(resp.Body, method, id)
+		return s.readEvents(resp.Body, method, id)
 	default:
 		return nil, ErrProtocol
 	}
@@ -213,13 +214,13 @@ func bounded(r io.Reader) ([]byte, error) {
 	return b, nil
 }
 
-func parseReply(b []byte, method string, id int) (json.RawMessage, error) {
+func (s *session) parseReply(b []byte, method string, id int) (json.RawMessage, error) {
 	var m struct {
 		JSONRPC string
 		ID      json.RawMessage
 		Method  string
 		Result  json.RawMessage
-		Error   *struct{ Code int }
+		Error   *rpcError
 	}
 	if !safeObject(b, "", false) || json.Unmarshal(b, &m) != nil || m.JSONRPC != "2.0" {
 		return nil, ErrProtocol
@@ -231,10 +232,13 @@ func parseReply(b []byte, method string, id int) (json.RawMessage, error) {
 		return nil, ErrProtocol
 	}
 	if m.Error != nil {
-		if method == "server/discover" && m.Error.Code == -32601 && m.Result == nil {
+		if m.Result != nil || m.Error.Code == nil {
+			return nil, ErrProtocol
+		}
+		if method == "server/discover" && *m.Error.Code == -32601 {
 			return nil, errLegacy
 		}
-		return nil, ErrProtocol
+		return nil, s.failure(ErrProtocol, http.StatusOK, m.Error.Code, m.Error.Message)
 	}
 	var result struct{ ResultType string }
 	if len(m.Result) == 0 || m.Result[0] != '{' || json.Unmarshal(m.Result, &result) != nil ||
@@ -244,7 +248,7 @@ func parseReply(b []byte, method string, id int) (json.RawMessage, error) {
 	return m.Result, nil
 }
 
-func readEvents(body io.Reader, method string, id int) (json.RawMessage, error) {
+func (s *session) readEvents(body io.Reader, method string, id int) (json.RawMessage, error) {
 	r := &io.LimitedReader{R: body, N: maxResponse + 1}
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(nil, maxResponse)
@@ -255,7 +259,7 @@ func readEvents(body io.Reader, method string, id int) (json.RawMessage, error) 
 			if len(event) == 0 {
 				continue
 			}
-			result, err := parseReply(event, method, id)
+			result, err := s.parseReply(event, method, id)
 			if err != nil || result != nil {
 				return result, err
 			}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -99,6 +100,7 @@ func (c *Client) call(ctx context.Context, endpoint, token, name string, argumen
 	if err != nil {
 		return "", err
 	}
+	s.arguments = arguments
 	defer s.close()
 	if err := s.start(ctx); err != nil {
 		return "", err
@@ -126,9 +128,6 @@ func (c *Client) call(ctx context.Context, endpoint, token, name string, argumen
 	if json.Unmarshal(raw, &result) != nil {
 		return "", ErrProtocol
 	}
-	if result.IsError {
-		return "", ErrTool
-	}
 	// Do not fetch resource links or pass embedded binary data or metadata
 	// to the model. A text representation takes precedence over its duplicate.
 	var out strings.Builder
@@ -136,13 +135,29 @@ func (c *Client) call(ctx context.Context, endpoint, token, name string, argumen
 		if part.Type != "text" || part.Text == "" {
 			continue
 		}
+		if result.IsError && strings.HasPrefix(strings.TrimSpace(part.Text), "{") {
+			part.Text = objectMessage([]byte(part.Text))
+			if part.Text == "" {
+				continue
+			}
+		}
 		if out.Len() > 0 {
 			out.WriteByte('\n')
 		}
 		if out.Len()+len(part.Text) > 64<<10 {
+			if result.IsError {
+				return "", ErrTool
+			}
 			return "", ErrProtocol
 		}
 		out.WriteString(part.Text)
+	}
+	if result.IsError {
+		message := out.String()
+		if strings.TrimSpace(message) == "" {
+			message = objectMessage(result.StructuredContent)
+		}
+		return "", s.failure(ErrTool, http.StatusOK, nil, message)
 	}
 	if out.Len() == 0 && len(result.StructuredContent) <= 64<<10 && safeObject(result.StructuredContent, token, false) {
 		out.Write(result.StructuredContent)

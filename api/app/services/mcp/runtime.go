@@ -312,10 +312,19 @@ func CallGuarded(ctx context.Context, db *gorm.DB, workspaceID, userID string, b
 		if errors.Is(err, ErrDenied) || errors.Is(err, ErrCredentialRequired) || errors.Is(err, ErrDisabled) {
 			return "", err
 		}
-		return "", ErrUnavailable
+		return "", callFailure(ErrUnavailable, err)
 	}
 	if err != nil || (cred.token != "" && strings.Contains(result, cred.token)) {
-		return "", ErrUpstream
+		return "", callFailure(ErrUpstream, err)
 	}
 	return result, nil
+}
+
+// Preserve the existing classification (especially for uncertain writes).
+// Never propagate arbitrary network, credential or client errors.
+func callFailure(kind, err error) error {
+	if _, ok := mcpclient.ServerResponse(err); ok {
+		return errors.Join(kind, err)
+	}
+	return kind
 }

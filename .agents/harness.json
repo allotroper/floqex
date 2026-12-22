@@ -72,6 +72,7 @@
       "tests/library/deepcore/mcpclient/TestMCPDiscovery",
       "tests/library/deepcore/mcpclient/TestMCPCall",
       "tests/library/deepcore/mcpclient/TestMCPFailures",
+      "tests/library/deepcore/mcpclient/TestMCPServerResponse",
       "tests/app/services/mcp/TestMCPCatalogLifecycle",
       "tests/app/services/mcp/TestMCPKeylessConnection",
       "tests/app/services/mcp/TestMCPDomainPolicyHTTP",

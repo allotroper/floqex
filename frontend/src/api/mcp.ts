@@ -54,6 +54,7 @@ export interface ToolBinding {
 }
 
 export interface Approval {
+  origin?: 'api'
   skill_path?: string
   skill_scope?: string
   skill_version_id?: string

@@ -389,6 +389,98 @@ function sse(text: string, chunkSize = 256) {
   return new Response(body, { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } })
 }
 
+test('同步 502、流式失败和运行记录分别展示 MCP 服务端错误，错误详情和响应正文均隐藏密钥', async t => {
+  const draft: DebugParams = { ...params, mode: 'harness' }
+  const ids = { run_id: params.runId, conversation_id: params.conversationId }
+  const failed = {
+    ...ids, status: 'failed', error_code: 'mcp_error', tool_name: 'lookup',
+    error_message: '请求被拒绝\n' + key, mcp_http_status: 429, mcp_rpc_code: -32000,
+  }
+  const json = (data: object, status = 200) => Response.json({ status: status === 200 ? 0 : 1, data }, { status })
+  const stream = (data: object) => sse(frame('run.started', ids) + frame('run.failed', data), 1)
+  let response: Response
+  t.mock.method(globalThis, 'fetch', async () => response)
+  for (const [id, reply] of [['run', json(failed, 502)], ['run', stream(failed)], ['result', json(failed)]] as const) {
+    response = reply
+    const result = await sendDebug(base, id, draft, key, signal)
+    assert.equal(result.outcome, 'failed')
+    assert.equal(result.runId, ids.run_id)
+    assert.equal(result.conversationId, ids.conversation_id)
+    assert.deepEqual(result.mcpError, {
+      message: '请求被拒绝\n[已隐藏 API Key]', toolName: 'lookup', httpStatus: 429, rpcCode: -32000,
+    })
+    assert.ok(!JSON.stringify(result).includes(key))
+    assert.match(result.text, /请求被拒绝/)
+  }
+  response = json({ ...ids, status: 'failed', error_code: 'mcp_error' })
+  assert.equal((await sendDebug(base, 'result', draft, key, signal)).mcpError, undefined)
+  response = json({ ...failed, error_message: { private: 'unexpected' } })
+  assert.equal((await sendDebug(base, 'result', draft, key, signal)).mcpError, undefined)
+  response = json({ ...failed, error_code: 'mcp_unavailable' })
+  assert.equal((await sendDebug(base, 'result', draft, key, signal)).mcpError?.httpStatus, 429)
+  response = json({ ...failed, status: 'needs_reconciliation', error_code: 'write_unconfirmed',
+    mcp_http_status: null, mcp_rpc_code: 0, tool_name: key })
+  const write = await sendDebug(base, 'result', draft, key, signal)
+  assert.equal(write.status, 'needs_reconciliation')
+  assert.equal(write.mcpError?.rpcCode, 0)
+  assert.equal(write.mcpError?.httpStatus, undefined)
+  assert.ok(!JSON.stringify(write).includes(key))
+
+  for (response of [
+    json({ ...failed, conversation_id: '5' }, 502), stream({ ...failed, run_id: '42' }),
+    stream({ ...failed, conversation_id: '5' }), json({ ...failed, status: 'succeeded', answer: 'unexpected' }, 502),
+  ]) {
+    const result = await sendDebug(base, 'run', draft, key, signal)
+    assert.equal(result.outcome, 'failed')
+    assert.equal(result.mcpError, undefined)
+  }
+  response = json({ ...failed, run_id: '42' })
+  assert.equal((await sendDebug(base, 'result', draft, key, signal)).mcpError, undefined)
+})
+
+test('Harness 待审批时保留运行和会话 ID，支持 202、SSE 及查询，不提交第二次请求', async t => {
+  const input: DebugParams = { ...params, mode: 'harness' }
+  const ids = { run_id: params.runId, conversation_id: params.conversationId }
+  const item = { approval_id: '9223372036854775807', revision: 2, policy: 'confirm', can_approve: true, effect: 'write',
+    tool_name: 'save', argument_keys: ['name'], expires_at: 2000000000 }
+  const approvals = [item, { ...item, approval_id: '42', policy: 'admin', can_approve: false }]
+  const waiting = { ...ids, status: 'waiting_approval', approvals }
+  const json = (status: number, data: object) => Response.json({ status: 0, data }, { status })
+  const streamed = (data: object) => sse(frame('run.started', ids) + frame('run.waiting_approval', data), 1)
+  let response: Response
+  const fetch = t.mock.method(globalThis, 'fetch', async () => response)
+  for (const method of ['json', 'stream', 'result'] as const) {
+    const read = (data: object) => {
+      response = method === 'stream' ? streamed(data) : json(method === 'result' ? 200 : 202, data)
+      return sendDebug(base, method === 'result' ? 'result' : 'run', input, key, signal)
+    }
+    const calls = fetch.mock.callCount()
+    const result = await read(waiting)
+    assert.equal(fetch.mock.callCount(), calls + 1)
+    assert.equal(result.outcome, 'pending')
+    assert.equal(result.status, 'waiting_approval')
+    assert.equal(result.runId, ids.run_id)
+    assert.equal(result.conversationId, ids.conversation_id)
+    assert.equal(result.stream, method === 'stream')
+    assert.deepEqual(result.approvals, approvals)
+    const hidden = await read({ ...ids, status: 'waiting_approval' })
+    assert.equal(hidden.outcome, 'pending')
+    assert.equal(hidden.approvals, undefined)
+    for (const items of [[item, item], [{ ...item, policy: 'admin' }], [{ ...item, tool_name: key }], [null]]) {
+      const failed = await read({ ...waiting, approvals: items })
+      assert.equal(failed.outcome, 'failed')
+      assert.equal(failed.approvals, undefined)
+      assert.ok(!failed.text.includes(key))
+    }
+    for (const invalid of [{ conversation_id: '123' }, { run_id: 'abc' }, { answer: '意外的正文' }, { error_code: 'run_failed' }]) {
+      assert.equal((await read({ ...waiting, ...invalid })).outcome, 'failed')
+    }
+  }
+  for (response of [json(200, waiting), streamed({ ...waiting, run_id: '456' }), streamed({ ...ids, status: 'running' })]) {
+    assert.equal((await sendDebug(base, 'run', input, key, signal)).outcome, 'failed')
+  }
+})
+
 test('工作流按实际响应读取 SSE，跨 UTF-8 和增量分片隐藏密钥，只用终态确认成功', async t => {
   const ids = { run_id: 'workflow-run', conversation_id: params.conversationId }
   const final = { ...ids, status: 'succeeded', answer: '已完成 ' + key }
@@ -404,10 +496,59 @@ test('工作流按实际响应读取 SSE，跨 UTF-8 和增量分片隐藏密钥
     update.conversationId === ids.conversation_id))
   assert.equal(reply.stream, true)
   assert.equal(reply.outcome, 'success')
+  assert.equal(reply.answer, '已完成 [已隐藏 API Key]')
+  assert.doesNotMatch(reply.events!, new RegExp(key.slice(2, 40)))
+  const frames = reply.events!.trim().split('\n\n').map(line => JSON.parse(line.slice('data: '.length)))
+  assert.equal(frames[0].type, 'run.started')
+  assert.equal(frames.slice(1, -1).map(frame => frame.data.text).join(''), '中文' + '*'.repeat(key.length) + '。')
+  assert.deepEqual(frames[frames.length - 1], JSON.parse(reply.text))
   assert.deepEqual(JSON.parse(reply.text), {
     type: 'run.completed', data: { ...final, answer: '已完成 [已隐藏 API Key]' },
   })
   assert.ok(!JSON.stringify(reply).includes(key))
+})
+
+test('Harness 调试按运行 ID 显示已完成步骤，进度不替代预览或最终回答', async t => {
+  const harness: DebugParams = { ...params, mode: 'harness', stream: false, runId: '' }
+  const ids = { run_id: '901', conversation_id: params.conversationId }
+  const started = frame('run.started', ids)
+  const completed = frame('run.completed', { ...ids, status: 'succeeded', answer: '完整正文' })
+  const progress = (completed_steps: unknown, run_id = ids.run_id) => frame('run.progress', { run_id, completed_steps })
+  let stream = started + progress(2) + frame('message.delta', { text: '预览' }) + progress(9) + completed
+  const headers: (string | null)[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    headers.push(new Headers(init.headers).get('accept'))
+    return sse(stream, 4096)
+  })
+  const updates: DebugResponse[] = []
+  const reply = await sendDebug(base, 'run', harness, key, signal, e => updates.push(e))
+  assert.equal(headers[0], 'text/event-stream; progress=steps, application/json')
+  assert.deepEqual(updates.map(e => [e.completedSteps, e.text]), [[undefined, ''], [2, ''], [2, '预览'], [9, '预览']])
+  assert.ok(updates.every(e => e.outcome === 'pending' && e.answer === undefined))
+  assert.equal(reply.answer, '完整正文')
+  assert.match(reply.events!, /run\.progress/)
+  const chunks = ['部分 f', 'lq', ' 正文以 f 结尾 f']
+  stream = started + chunks.map(text => frame('message.delta', { text })).join('') + completed
+  const trace = (await sendDebug(base, 'run', harness, key, signal)).events!
+  assert.deepEqual(trace.trim().split('\n\n').slice(1, -1).map(line => JSON.parse(line.slice(6)).data.text), chunks)
+  for (const invalid of [
+    progress(0), progress(-1), progress(1.5), progress('2'), progress(Number.MAX_SAFE_INTEGER + 1),
+    progress(2, '456'), frame('run.progress', { completed_steps: 2 }), progress(3) + progress(2),
+    frame('unrecognized', ids),
+  ]) {
+    stream = started + invalid + completed
+    const failed = await sendDebug(base, 'run', harness, key, signal)
+    assert.equal(failed.interrupted, true)
+    assert.equal(failed.answer, undefined)
+  }
+  stream = started + progress(1) + completed
+  assert.equal((await sendDebug(base, 'run', { ...params, mode: 'workflow' }, key, signal)).outcome, 'failed')
+  assert.equal(headers[headers.length - 1], null)
+  stream = started + frame('message.delta', { text: 'a'.repeat(140000) }) + progress(5) + completed
+  const clipped = await sendDebug(base, 'run', harness, key, signal)
+  assert.match(clipped.events!, /中间事件已省略.*run\.completed/s)
+  assert.doesNotMatch(clipped.events!, /a{100}|run\.progress/)
+  assert.equal(clipped.answer, '完整正文')
 })
 
 test('Harness 流式和 JSON 共用请求参数，错误事件或非流式 403 不算成功', async t => {
@@ -423,6 +564,7 @@ test('Harness 流式和 JSON 共用请求参数，错误事件或非流式 403 �
   const run = () => sendDebug(base, 'run', harness, key, signal)
   const done = await run()
   assert.equal(done.outcome, 'success')
+  assert.equal(done.answer, '完成')
   assert.equal(done.runId, params.runId)
   assert.equal(done.conversationId, params.conversationId)
   assert.deepEqual(request, { query: params.query, request_id: params.requestId, conversation_id: params.conversationId })
@@ -430,6 +572,7 @@ test('Harness 流式和 JSON 共用请求参数，错误事件或非流式 403 �
     response = sse(start + frame(type, { ...ids, status: 'failed', error_code: 'invalid_model', message: key }))
     const failed = await run()
     assert.equal(failed.outcome, 'failed')
+    assert.equal(failed.answer, undefined)
     assert.equal(failed.runId, ids.run_id)
     assert.match(failed.text, /invalid_model/)
     assert.ok(!failed.text.includes(key))
@@ -512,6 +655,7 @@ test('缺失、损坏或身份不匹配的 SSE 不能把已输出内容标记为
     const result = await sendDebug(base, 'run', params, key, signal)
     assert.equal(result.stream, true)
     assert.equal(result.outcome, 'failed')
+    assert.equal(result.answer, undefined)
   }
   source = start + done
   const controller = new AbortController()
@@ -521,4 +665,151 @@ test('缺失、损坏或身份不匹配的 SSE 不能把已输出内容标记为
     controller.abort(key)
   }), (error: Error) => error.name === 'AbortError' && !error.message.includes(key))
   assert.equal(updates, 1)
+})
+
+test('提交 MCP 审批只发送一次 POST，校验原运行和指定审批的回执', async t => {
+  const draft: DebugParams = { ...params, mode: 'harness', approvalId: '9223372036854775807', revision: '2',
+    commandId: 'review-21', decision: 'approve' }
+  const path = runPath + '/' + draft.runId + '/approvals'
+  const body = { command_id: draft.commandId, expected_revision: 2, decision: 'approve' }
+  assert.deepEqual(debugRequest('decide', draft), { method: 'POST', path: path + '/' + draft.approvalId, body })
+  const receipt = { run_id: draft.runId, approval_id: draft.approvalId, status: 'approved' }
+  let data: unknown
+  const fetch = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, base + path + '/' + draft.approvalId)
+    assert.equal(init.method, 'POST')
+    assert.equal(init.credentials, 'omit')
+    assert.deepEqual(JSON.parse(String(init.body)), body)
+    return Response.json({ status: 0, data })
+  })
+  for (const invalid of [{ mode: 'workflow' }, { runId: '' }, { revision: '0' }, { revision: '1e2' },
+    { commandId: '' }, { commandId: ' command' }, { approvalId: '9223372036854775808' }, { decision: undefined }]) {
+    await assert.rejects(sendDebug(base, 'decide', { ...draft, ...invalid } as DebugParams, key, signal))
+  }
+  assert.equal(fetch.mock.callCount(), 0)
+  for (const change of [{ approval_id: '1' }, { run_id: '1' }, { status: 'rejected' }, { status: 'succeeded' }, {}]) {
+    data = { ...receipt, ...change }
+    const result = await sendDebug(base, 'decide', draft, key, signal)
+    assert.equal(result.outcome, Object.keys(change).length ? 'failed' : 'success')
+    assert.equal(result.conversationId, undefined)
+  }
+  assert.equal(fetch.mock.callCount(), 5)
+})
+
+test('批准后同一次 POST 接收原任务 SSE，再次审批、增量和最终回答均使用原运行与会话', async t => {
+  const input: DebugParams = { ...params, mode: 'harness', stream: false, requestId: '',
+    approvalId: '12', revision: '1', commandId: 'first', decision: 'approve' }
+  const ids = { run_id: input.runId, conversation_id: input.conversationId }
+  const item = { approval_id: '13', revision: 3, policy: 'confirm', can_approve: true, effect: 'read',
+    tool_name: 'lookup', argument_keys: ['name'], expires_at: 2000000000 }
+  const start = frame('run.started', ids)
+  const waiting = { ...ids, status: 'waiting_approval', approvals: [item] }
+  const requests: { url: string; init: RequestInit }[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    requests.push({ url, init })
+    return requests.length === 1 ? sse(start + frame('run.waiting_approval', waiting), 1)
+      : sse(start + frame('message.delta', { text: '后续' + key.slice(0, 18) }) +
+        frame('message.delta', { text: key.slice(18) + '回答' }) +
+        frame('run.completed', { ...ids, status: 'succeeded', answer: '最终回答 ' + key }), 1)
+  })
+  const first = await sendDebug(base, 'decide', input, key, signal)
+  assert.equal(requests.length, 1)
+  assert.equal(first.outcome, 'pending')
+  assert.equal(first.status, 'waiting_approval')
+  assert.deepEqual(first.approvals, [item])
+  assert.equal(first.conversationId, ids.conversation_id)
+  const updates: DebugResponse[] = []
+  const second = await sendDebug(base, 'decide', {
+    ...input, approvalId: item.approval_id, revision: String(item.revision), commandId: 'second',
+  }, key, signal, x => updates.push(x))
+  assert.equal(requests.length, 2)
+  for (const [index, { url, init }] of requests.entries()) {
+    assert.equal(url, base + runPath + '/' + input.runId + '/approvals/' + (index ? '13' : '12'))
+    assert.equal(init.method, 'POST')
+    assert.equal(new Headers(init.headers).get('accept'), 'text/event-stream; progress=steps, application/json')
+    assert.deepEqual(JSON.parse(String(init.body)), {
+      decision: 'approve', command_id: index ? 'second' : 'first', expected_revision: index ? 3 : 1,
+    })
+  }
+  assert.deepEqual(updates.map(x => x.text), ['', '后续', '后续[已隐藏 API Key]回答'])
+  assert.equal(second.outcome, 'success')
+  assert.equal(second.status, 'succeeded')
+  assert.equal(second.runId, ids.run_id)
+  assert.equal(second.conversationId, ids.conversation_id)
+  assert.equal(second.stream, true)
+  assert.equal(second.answer, '最终回答 [已隐藏 API Key]')
+  assert.match(second.text, /最终回答/)
+  assert.ok(!JSON.stringify(second).includes(key))
+})
+
+test('GET 恢复 SSE 仅按显式选择发送 Accept，非流式任务和拒绝审批保持 JSON 回执', async t => {
+  const input: DebugParams = { ...params, mode: 'harness', approvalId: '13', revision: '2', commandId: 'review-1' }
+  const ids = { run_id: input.runId, conversation_id: input.conversationId }
+  const answer = { ...ids, status: 'succeeded', answer: '回答' }
+  const headers: (string | null)[] = []
+  let response: Response
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    headers.push(new Headers(init.headers).get('accept'))
+    if (init.method === 'GET') {
+      assert.equal(init.body, undefined)
+      assert.equal(url, base + runPath + '/' + input.runId)
+    }
+    return response
+  })
+  const stream = () => sse(frame('run.started', ids) + frame('run.completed', answer))
+  response = Response.json({ status: 0, data: answer })
+  assert.equal((await sendDebug(base, 'result', input, key, signal)).outcome, 'success')
+  response = stream()
+  const resumed = await sendDebug(base, 'result', { ...input, resumeStream: true }, key, signal)
+  assert.equal(resumed.outcome, 'success')
+  assert.equal(resumed.stream, true)
+  assert.equal(resumed.answer, answer.answer)
+  response = Response.json({ status: 0, data: answer })
+  assert.equal((await sendDebug(base, 'result', { ...input, resumeStream: true }, key, signal)).stream, false)
+  for (const decision of ['reject', 'approve'] as const) {
+    const status = decision === 'reject' ? 'rejected' : 'approved'
+    response = Response.json({ status: 0, data: { run_id: input.runId, approval_id: input.approvalId, status } })
+    const receipt = await sendDebug(base, 'decide', { ...input, decision }, key, signal)
+    assert.equal(receipt.status, status)
+    assert.equal(receipt.stream, false)
+  }
+  response = stream()
+  assert.equal((await sendDebug(base, 'decide', { ...input, decision: 'reject' }, key, signal)).outcome, 'failed')
+  const accept = 'text/event-stream; progress=steps, application/json'
+  assert.deepEqual(headers, [null, accept, accept, null, accept, null])
+})
+
+test('审批续流与恢复 SSE 校验原运行、会话及结束事件，失败和断开都不自动重试', async t => {
+  const ids = { run_id: params.runId, conversation_id: params.conversationId }
+  const start = frame('run.started', ids)
+  const complete = { ...ids, status: 'succeeded', answer: '已完成' }
+  let source: string
+  const calls = t.mock.method(globalThis, 'fetch', async () => sse(source, 2))
+  for (const endpoint of ['decide', 'result'] as const) {
+    const input: DebugParams = { ...params, mode: 'harness', resumeStream: endpoint === 'result',
+      approvalId: '23', revision: '1', commandId: 'review', decision: 'approve' }
+    for (source of [
+      frame('run.started', { ...ids, run_id: '456' }) + frame('run.completed', { ...complete, run_id: '456' }),
+      frame('run.started', { ...ids, conversation_id: '123' }) + frame('run.completed', { ...complete, conversation_id: '123' }),
+      start + frame('run.completed', { ...complete, run_id: '42' }),
+      start + frame('run.completed', { ...complete, conversation_id: '42' }),
+      start + frame('message.delta', { text: '尚未结束' }),
+    ]) {
+      const before = calls.mock.callCount()
+      const result = await sendDebug(base, endpoint, input, key, signal)
+      assert.equal(result.outcome, 'failed')
+      assert.equal(result.interrupted, true)
+      assert.equal(calls.mock.callCount(), before + 1)
+      assert.doesNotMatch(result.text, /已完成/)
+    }
+    source = start + frame('run.failed', { ...ids, status: 'failed', error_code: 'mcp_error', error_message: '连接失败' })
+    const failure = await sendDebug(base, endpoint, input, key, signal)
+    assert.equal(failure.outcome, 'failed')
+    assert.equal(failure.interrupted, undefined)
+    assert.equal(failure.mcpError?.message, '连接失败')
+    const controller = new AbortController()
+    const before = calls.mock.callCount()
+    await assert.rejects(sendDebug(base, endpoint, input, key, controller.signal, () => controller.abort(key)), { name: 'AbortError' })
+    assert.equal(calls.mock.callCount(), before + 1)
+  }
 })

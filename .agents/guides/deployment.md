@@ -70,13 +70,46 @@ MAIL 选填。启用注册邮箱验证后仍可跳过 MAIL 完成初始化。此
 
 使用独立 API 域名时，浏览器会先确认目标。请在 API 的 `ALLOWED_ORIGIN` 中允许前台来源，并确保网关能处理 OPTIONS 预检以及 Authorization、Content-Type 请求头。也可以切换到「前台当前 API」验证本实例的授权和运行结果。此时请求示例跟随调试目标，接口文档仍展示对外地址。
 
-从前台侧栏进入「API 管理 → 文档与调试」，在页面上选择 Key，按该 Key 的授权筛选接口和智能体。每次进入调试页都要自行填写完整密钥。调试会真实执行请求。
+从前台侧栏进入「API 管理 → 文档与调试」。左侧可搜索接口，展开或折叠「智能体」「运行与审批」分组。所有接口文档均可查看。
+
+在「身份验证」中选择自己创建且有权读取的 API Key，或手动输入完整密钥。选择后，调试页会按当前接口的授权范围列出智能体。发起调用时才会读取所选密钥，跨域调用需先确认目标地址。调试会真实执行请求。
 
 所有智能体统一使用 `agents:run` 权限调用 `POST /agents/{app_id}/runs`。工作流在「开始」节点配置「API 响应方式」，Harness 在「运行策略」中配置。发布后生效，旧版本未配置时默认同步。可通过 `GET /agents` 预览配置，`async` 和 `stream` 互斥，缺省视为 false。请求正文不能指定这两个字段，解析时以实际 HTTP 状态码和 Content-Type 为准。
 
 - 非流式同步在成功后返回 HTTP 200 和 JSON，读取 `data.answer`。
 - 非流式异步（`async: true`）返回 HTTP 202 和 JSON，仅表示已受理。保存 `data.run_id`，使用同一 Key 和 `runs:read` 权限调用 `GET /agents/{app_id}/runs/{run_id}`。当 `data.status` 为 queued 或 running 时稍后再查，为 succeeded 时读取 `data.answer`，失败时查看 `data.error_code`。在调试页可直接点击「带入运行 ID 查询结果」。
 - 流式返回 HTTP 200 和 `text/event-stream`。每条 SSE 的 `data` 为 JSON。`run.started` 表示已开始，`message.delta` 的 `data.text` 为回答片段。以 `run.completed` 的 `data.answer` 为最终答案。`run.failed` 或缺少结束事件都不能视为成功。多个输出、工具调用或委派等场景下，回答片段可能等到执行结束后才发送。流开始前的错误仍返回 JSON。
+
+调试页会实时显示回答，成功后保留最终正文，可展开查看脱敏的 SSE 事件。使用 cURL 调试时加 `-N -i`，从响应头确认实际类型。多步骤 Harness 可在调用、批准或恢复连接时使用 `Accept: text/event-stream; progress=steps, application/json`。此请求头不会改变发布时选择的响应方式。
+
+流式 Harness 在运行过程中可额外返回 `run.progress`。核对 `data.run_id` 后直接显示 `data.completed_steps`，它是当前已成功完成的步骤总数。该计数可能跳跃，较快完成的任务可能没有进度事件。请把进度与回答分开处理。未请求 `progress=steps` 的客户端沿用原事件序列。外部调用不显示智能体广场中的内部协作文本、工具参数和推理内容。
+
+**Harness 内部调用与审批**
+
+只需给 Key 授权入口智能体。已发布的 Harness 可在内部执行绑定的工作流、委派给同空间已发布的引用角色、调用角色绑定的服务账号 MCP 工具。提交运行时不能直接指定内部工作流、角色、工具或审批决定。若任一角色使用个人 MCP 凭据、技能脚本或创建技能草稿，提交会返回 HTTP 422。
+
+工具需要确认时，非流式同步请求返回 HTTP 202 和 `data.status=waiting_approval`，流式请求以 `run.waiting_approval` 结束本次连接。异步调用可在回执或查询结果中看到同一状态。保存 `data.run_id` 和 `data.conversation_id`。工具等待审批期间无需重新提交任务。
+
+在「API 管理 → API Keys」编辑发起任务的原 Key，为该 Harness 勾选「调用智能体」和「确认 MCP 调用」。查看审批明细和提交决定都要求 `agents:run` 和 `runs:approve`。旧 Key 不会自动获得新权限，给原 Key 补授权后可通过「查询运行记录」获取仍在有效期内的审批明细。
+
+1. 收到 `waiting_approval` 时直接读取响应中的 `data.approvals`。同步响应、异步回执、SSE 事件和运行记录都使用同一数组结构。逐项核对工具名、读写类型、参数名和到期时间。接口不返回参数值或凭据。
+2. 仅当 `policy=confirm` 且 `can_approve=true` 时，使用 `POST /agents/{app_id}/runs/{run_id}/approvals/{approval_id}` 提交决定。正文示例为 `{"decision":"approve","expected_revision":1,"command_id":"review-01"}`。拒绝时用 `reject`。版本号取该项的 `revision`，每个决定使用唯一命令标识，原样重试复用同一标识。收到 409 后重新查询运行记录。
+3. `policy=admin` 时由工作空间管理员或所有者在「MCP 工具 → 待我审批」按运行 ID 核对并处理。签发人也可以在此处理发起人确认。批准后 Worker 继续原任务，拒绝或过期会终止任务。审批有效期为 24 小时。
+
+**批准后继续接收 SSE**
+
+- 在上述批准请求中加上 `Accept: text/event-stream`。如果原运行使用流式响应，审批提交成功后会直接在此请求上返回 SSE。沿用 `agents:run` 和 `runs:approve` 权限，无需额外授予 `runs:read`。调试页在批准时自动添加此请求头。拒绝、原运行是非流式或未明确请求 SSE 时，仍返回 JSON 审批回执。客户端按实际 Content-Type 解析。
+- 断线后可以用同一 `command_id` 原样重试批准请求。也可以用原 Key 和 `runs:read` 调用 `GET /agents/{app_id}/runs/{run_id}` 并携带 `Accept: text/event-stream`。管理员在工作空间批准后也可用这种方式接回原任务。调试页在「查询运行记录」中勾选「恢复 SSE」。普通 GET 仍返回 JSON。
+- 每次接回都会发送 `run.started`，沿用原 `run_id` 和 `conversation_id`。清空本地临时回答后再拼接本次连接的 `message.delta`，最终以 `run.completed` 为准。若再次收到 `run.waiting_approval`，按新审批项重新核对并提交决定。断线只关闭当前连接，Worker 继续执行。接回时按运行创建时的响应方式处理，重新发布不会改变已有任务。
+- 两种接回方式都无需 `request_id` 或再次提交问题。非流式任务批准后可使用原 Key 和 `runs:read` 查询结果。同步调用若首次提交了 `request_id`，也可在批准后原样重试。未提交标识时，再发一次调用智能体请求会启动新任务。
+
+如果 MCP 服务返回可显示的错误信息，调试页在「调用结果」中提供工具名、服务端错误内容和复制按钮。同步调用检查 HTTP 502 的 `data`，流式调用和恢复后的连接检查 `run.failed` 事件的 `data`，普通查询检查 JSON 响应的 `data`。查询本身可以返回 HTTP 200，运行是否成功以 `data.status` 为准。
+
+保留原有 `error_code`。可选的 `error_message` 是脱敏后最多 2 KiB 的服务端文本，`tool_name` 是出错的工具，`mcp_http_status` 和 `mcp_rpc_code` 分别记录上游 HTTP 状态和 JSON-RPC 错误码。无可用文本时只按原有字段处理。若为 `needs_reconciliation`，请先核对外部写入，不能仅凭错误提示认定写入未生效。
+
+这项变更无需迁移数据库。先更新 API，再重建并替换 `harness-worker`，最后更新前台。旧 Worker 未保存的错误内容无法补回。旧版 API 会忽略新增的失败回执，回退时保留已有运行记录。
+
+此次调整沿用原有任务和调用记录表。升级前更新客户端以识别待审批回执，暂停外部提交，更新所有 Worker、API 和前台，再配置 `runs:approve` 并恢复提交。开发环境同样需要重建 `harness-worker`。回退前停止新提交，用当前版本处理完在途及待审批任务，再移除密钥中的 `runs:approve`。旧版服务会拒绝含未知权限的密钥。
 
 工作流和 Harness 均可省略 `conversation_id` 创建会话。保存同步响应、异步回执或流式 `run.started` 事件中的 `data.conversation_id`。上一轮结束后，用同一 Key 调用同一智能体，将该值作为顶层字符串传回。调试页可点击「沿用会话追问」。
 

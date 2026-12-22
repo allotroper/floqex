@@ -14,10 +14,11 @@ const grant: ApiKey = {
   revision: 2, created_at: '', app_ids: [apps[0].id], scopes: ['agents:run', 'runs:read'],
 }
 const base = 'https://gateway.example.com:8443/gateway/api/v1/external'
+const progressAccept = 'text/event-stream; progress=steps, application/json'
 
 test('按 Key 的权限筛选，工作流重新发布后仍可回查旧异步记录，失效或下架时不扩大授权', () => {
   const available = (key?: ApiKey) => operationsFor(apps, key).map(op => op.id)
-  assert.deepEqual(available(), ['run', 'list', 'result'])
+  assert.deepEqual(available(), ['run', 'list', 'result', 'decide'])
   assert.deepEqual(available(grant), ['run', 'result'])
   assert.deepEqual(agentsFor('run', apps), apps)
   assert.deepEqual(agentsFor('run', apps, grant), [apps[0]])
@@ -127,17 +128,20 @@ function eventStream(events: unknown[]) {
   }), { headers: { 'Content-Type': 'text/event-stream; charset=utf-8' } })
 }
 
-async function runStreamExample(node: string, response: Response) {
+async function runStreamExample(node: string, response: Response, progress: string[] = []) {
   let preview = ''
   let answer = ''
   let conversationId = ''
   let request = ''
   await runInNewContext('(async () => {\n' + node + '\n})()', {
     TextDecoderStream,
-    console: { log: (label: string, value: string) => {
-      if (label.includes('会话 ID')) conversationId = value
-      else answer = value
-    } },
+    console: {
+      error: (message: string) => progress.push(message),
+      log: (label: string, value: string) => {
+        if (label.includes('会话 ID')) conversationId = value
+        else answer = value
+      },
+    },
     process: { env: {}, stdout: { write: (text: string) => { preview += text } } },
     fetch: (_url: string, init: { body: string }) => {
       request = init.body
@@ -154,7 +158,8 @@ test('统一调用按发布配置生成流式示例，跨字节显示增量并�
     assert.match(curl, /^curl -N /)
     assert.doesNotMatch(curl, /"stream"|"mode"/)
     const nonStreaming = exampleCode(base, 'run', { ...params, stream: false })
-    assert.doesNotMatch(nonStreaming.curl, / -N /)
+    if (agent.mode === 'workflow') assert.doesNotMatch(nonStreaming.curl, / -N |progress=steps/)
+    else assert.equal(nonStreaming.curl, curl)
     assert.equal(nonStreaming.node, node, '目录配置变化后仍应按实际响应头读取')
     assert.doesNotMatch(exampleCode(base, 'result', params).node, /TextDecoderStream/)
     const workflow = agent.mode === 'workflow'
@@ -179,6 +184,33 @@ test('统一调用按发布配置生成流式示例，跨字节显示增量并�
   }
 })
 
+test('Harness 示例请求可选进度，单独输出已完成步骤，不把进度当作回答或成功', async () => {
+  const params = { ...paramsForAgent(apps[1]), query: '总结' }
+  const { curl, node } = exampleCode(base, 'run', params)
+  assert.ok(curl.includes("-H 'Accept: " + progressAccept + "'"))
+  assert.ok(node.includes('Accept: "' + progressAccept + '"'))
+  assert.equal(exampleCode(base, 'run', { ...params, stream: undefined }).node, node)
+  const ids = { run_id: '123', conversation_id: '789' }
+  const start = { type: 'run.started', data: ids }
+  const step = { type: 'run.progress', data: { run_id: ids.run_id, completed_steps: 2 } }
+  const delta = { type: 'message.delta', data: { text: '预览' } }
+  const end = { type: 'run.completed', data: { ...ids, status: 'succeeded', answer: '最终内容' } }
+  const progress: string[] = []
+  const result = await runStreamExample(node, eventStream([start, step, delta, end]), progress)
+  assert.deepEqual(progress, ['已完成 2 步'])
+  assert.deepEqual(result, { preview: '预览', answer: '最终内容', conversationId: ids.conversation_id, body: { query: params.query } })
+  await assert.rejects(runStreamExample(node, eventStream([start, step])), /响应流中断/)
+  await assert.rejects(runStreamExample(node, eventStream([step, start, end])), /运行 ID 不匹配/)
+  await assert.rejects(runStreamExample(node, eventStream([
+    start, { ...step, data: { ...step.data, run_id: '456' } }, end,
+  ])), /运行 ID 不匹配/)
+  for (const completed_steps of [0, 1, 2.5, '3']) {
+    await assert.rejects(runStreamExample(node, eventStream([
+      start, step, { ...step, data: { ...step.data, completed_steps } }, end,
+    ])), /无效的步骤数/)
+  }
+})
+
 test('Node.js 流式示例拒绝失败事件、运行 ID 不匹配、提前断流和 HTTP 错误', async () => {
   const { node } = exampleCode(base, 'run', paramsForAgent({ ...apps[1], stream: true }))
   const start = { type: 'run.started', data: { run_id: '123' } }
@@ -186,6 +218,11 @@ test('Node.js 流式示例拒绝失败事件、运行 ID 不匹配、提前断�
   const failure = { type: 'run.failed', data: { run_id: '123', status: 'failed', error_code: 'run_error' } }
   const mismatch = { type: 'run.completed', data: { run_id: '456', status: 'succeeded', answer: '其他运行' } }
   await assert.rejects(runStreamExample(node, eventStream([start, preview, failure])), /run_error/)
+  const data = { ...failure.data, error_code: 'mcp_error', tool_name: 'read_report', error_message: '请求过于频繁' }
+  const json = Response.json({ status: 1, message: '运行失败', data }, { status: 502 })
+  for (const response of [json, eventStream([start, { type: 'run.failed', data }])]) {
+    await assert.rejects(runStreamExample(node, response), /mcp_error.*read_report.*请求过于频繁/)
+  }
   await assert.rejects(runStreamExample(node, eventStream([start, preview, mismatch])), /运行 ID 不匹配/)
   await assert.rejects(runStreamExample(node, eventStream([
     { type: 'run.started', data: { run_id: '123', conversation_id: '456' } },
@@ -194,6 +231,43 @@ test('Node.js 流式示例拒绝失败事件、运行 ID 不匹配、提前断�
   await assert.rejects(runStreamExample(node, eventStream([start, preview])), /响应流中断/)
   const error = Response.json({ status: 1, message: '无权限' }, { status: 403 })
   await assert.rejects(runStreamExample(node, error), /无权限/)
+})
+
+test('Node.js 示例收到待审批的 202、SSE 或 GET 响应后提示人工处理，停止轮询且不重新提交', async () => {
+  const { node } = exampleCode(base, 'run', paramsForAgent(apps[1]))
+  const ids = { run_id: '123', conversation_id: '789' }
+  const data = { ...ids, status: 'waiting_approval' }
+  const started = { type: 'run.started', data: ids }
+  const waiting = { type: 'run.waiting_approval', data }
+  const run = async (replies: Response[], expected = /待我审批/) => {
+    const calls: string[] = []
+    const output: string[] = []
+    await runInNewContext('(async () => {\n' + node + '\n})()', {
+      TextDecoderStream,
+      console: { log: (...values: string[]) => output.push(values.join(' ')) },
+      process: { env: {} },
+      fetch: (_url: string, init: RequestInit) => {
+        calls.push(init.method ?? 'GET')
+        return replies.shift()
+      },
+    })
+    assert.equal(replies.length, 0)
+    assert.match(output.join(' '), /运行 ID 123/)
+    assert.match(output.join(' '), expected)
+    assert.doesNotMatch(output.join(' '), /最终回答|未获取到回答|运行失败/)
+    return calls
+  }
+  assert.deepEqual(await run([Response.json({ status: 0, data }, { status: 202 })]), ['POST'])
+  assert.deepEqual(await run([eventStream([started, waiting])]), ['POST'])
+  const approvals = [{ tool_name: 'save_draft', effect: 'write', approval_id: '111', revision: 1, can_approve: true }]
+  assert.deepEqual(await run([Response.json({ status: 0, data: { ...data, approvals } }, { status: 202 })],
+    /save_draft write 审批 ID 111 版本 1.*提交审批决定/), ['POST'])
+  assert.deepEqual(await run([
+    Response.json({ status: 0, data: { ...ids, status: 'queued' } }, { status: 202 }),
+    Response.json({ status: 0, data }),
+  ]), ['POST', 'GET'])
+  await assert.rejects(run([eventStream([started, { ...waiting, data: { ...data, run_id: '456' } }])]), /运行 ID 不匹配/)
+  await assert.rejects(run([eventStream([started, { ...waiting, data: { ...data, status: 'succeeded' } }])]), /审批/)
 })
 
 test('Node.js 示例只在实际 HTTP 202 后使用原 Key 查询，重放也以 GET 的最终回答为准', async () => {
@@ -217,10 +291,12 @@ test('Node.js 示例只在实际 HTTP 202 后使用原 Key 查询，重放也以
         if (calls.length === 1) {
           assert.equal(target, url)
           assert.equal(init.method, 'POST')
+          assert.equal(new Headers(init.headers).get('accept'), progressAccept)
           return Response.json({ status: 0, data: { run_id: runId, conversation_id: conversationId, status } }, { status: 202 })
         }
         assert.equal(target, url + '/' + runId)
         assert.equal(init.method ?? 'GET', 'GET')
+        assert.equal(new Headers(init.headers).get('accept'), null)
         assert.equal(init.body, undefined)
         return results.shift()
       },
@@ -234,6 +310,9 @@ test('Node.js 示例只在实际 HTTP 202 后使用原 Key 查询，重放也以
   assert.deepEqual(await invoke('succeeded', [success()]), [runId, conversationId, '最终回答'])
   await assert.rejects(invoke('queued', [response('succeeded', { conversation_id: '456', answer: '错误' })]), /会话 ID 不匹配/)
   await assert.rejects(invoke('queued', [response('failed', { error_code: 'run_failed' })]), /run_failed/)
+  await assert.rejects(invoke('queued', [response('failed', {
+    error_code: 'mcp_error', tool_name: 'read_report', error_message: '请求过于频繁',
+  })]), /mcp_error.*read_report.*请求过于频繁/)
   await assert.rejects(invoke('queued', [response('succeeded', { run_id: '999', answer: '错误' })]), /运行 ID 不匹配/)
   await assert.rejects(invoke('queued', [Response.json({ status: 1, message: '无权限' }, { status: 403 })]), /无权限/)
 })
@@ -363,5 +442,106 @@ test('工作流示例保留显式空串、零值与特殊字段，拒绝非法�
     assert.match(invalid.error, /topic|items/)
     assert.equal(invalid.node, '')
     assert.equal(invalid.curl, '')
+  }
+})
+
+test('MCP 审批调试只展示在同一 Harness 上同时拥有运行和确认权限的 Key', () => {
+  const key = { ...grant, app_ids: [], all_apps: false, scopes: [], app_scopes: {
+    [apps[0].id]: ['agents:run', 'runs:approve'], [apps[1].id]: ['runs:approve'],
+  } }
+  assert.deepEqual(agentsFor('decide', apps), [apps[1]])
+  assert.deepEqual(agentsFor('decide', apps, key), [])
+  assert.deepEqual(operationsFor(apps, key).map(op => op.id), ['run'])
+  key.app_scopes[apps[1].id].push('agents:run')
+  assert.deepEqual(operationsFor(apps, key).map(op => op.id), ['run', 'decide'])
+  assert.deepEqual(agentsFor('decide', apps, key), [apps[1]])
+  const { curl, node } = exampleCode(base, 'decide', emptyParams)
+  assert.ok(curl.includes('/agents/$AGENT_ID/runs/$RUN_ID/approvals/$APPROVAL_ID'))
+  assert.match(node, /process.env.RUN_ID.*process.env.APPROVAL_ID/)
+  assert.ok(curl.includes('"decision":"reject"'))
+  const filled = exampleCode(base, 'decide', { ...paramsForAgent(apps[1]), runId: '123', approvalId: '456',
+    commandId: 'example', revision: '2', decision: 'approve' })
+  assert.ok(filled.curl.includes('/runs/123/approvals/456'))
+  assert.ok(filled.curl.includes('"expected_revision":2'))
+  assert.ok(filled.curl.includes('"decision":"approve"'))
+  assert.ok(!filled.curl.includes('query'))
+})
+
+test('批准和恢复 GET 的可执行示例只读本次响应，支持 SSE、再次待审批和 JSON 回退', async () => {
+  const params = {
+    ...paramsForAgent(apps[1]), runId: '123', approvalId: '456', decision: 'approve' as const,
+    revision: '2', commandId: 'approve-once', conversationId: '789', requestId: 'old-request',
+  }
+  const accept = progressAccept
+  const ids = { run_id: '123', conversation_id: '789' }
+  const started = { type: 'run.started', data: ids }
+  const preview = { type: 'message.delta', data: { text: '预览' } }
+  const answer = { ...ids, status: 'succeeded', answer: '完整回答' }
+  const completed = { type: 'run.completed', data: answer }
+  const waiting = { type: 'run.waiting_approval', data: { ...ids, status: 'waiting_approval',
+    approvals: [{ tool_name: 'review', effect: 'write', approval_id: '457', revision: 1, can_approve: true }] } }
+  const failed = { type: 'run.failed', data: { ...ids, status: 'failed', error_code: 'mcp_error', error_message: '上游失败' } }
+  const reply = (data: unknown) => Response.json({ status: 0, data })
+
+  for (const id of ['result', 'decide'] as const) {
+    const decide = id === 'decide'
+    // The current release can be non-streaming even if the original used SSE.
+    const { curl, node } = exampleCode(base, id, { ...params, resumeStream: !decide })
+    const url = base + '/agents/' + apps[1].id + '/runs/123' + (decide ? '/approvals/456' : '')
+    assert.match(curl, /^curl -N -i /)
+    assert.ok(curl.includes(url) && curl.includes(" -H 'Accept: " + accept + "'"))
+    assert.doesNotMatch(curl + node, /old-request|request_id|readAsyncResult|setTimeout/)
+    if (!decide) assert.doesNotMatch(curl + node, /command_id|expected_revision|approve-once/)
+    async function run(response: Response) {
+      const output: string[] = []
+      let requests = 0
+      await runInNewContext('(async () => {\n' + node + '\n})()', {
+        TextDecoderStream,
+        process: { env: { FLOQEX_API_KEY: 'example' }, stdout: { write: (s: string) => output.push(s) } },
+        console: { log: (...values: string[]) => output.push(values.join(' ')), error: (message: string) => output.push(message) },
+        fetch: (target: string, init: RequestInit) => {
+          assert.equal(++requests, 1)
+          assert.equal(target, url)
+          assert.equal(init.method, decide ? 'POST' : 'GET')
+          const headers = new Headers(init.headers)
+          assert.equal(headers.get('authorization'), 'Bearer example')
+          assert.equal(headers.get('accept'), accept)
+          if (decide) assert.deepEqual(JSON.parse(String(init.body)), {
+            decision: 'approve', command_id: 'approve-once', expected_revision: 2,
+          })
+          else assert.equal(init.body, undefined)
+          return response
+        },
+      })
+      assert.equal(requests, 1)
+      return output.join(' ')
+    }
+    const step = { type: 'run.progress', data: { run_id: ids.run_id, completed_steps: 3 } }
+    assert.match(await run(eventStream([started, step, preview, completed])), /已完成 3 步.*预览.*会话 ID 789.*最终回答 完整回答/s)
+    await assert.rejects(run(eventStream([started, { ...step, data: { ...step.data, run_id: '555' } }, completed])), /运行 ID 不匹配/)
+    assert.match(await run(eventStream([started, completed])), /最终回答 完整回答/)
+    assert.match(await run(eventStream([started, waiting])), /等待审批.*审批 ID 457.*核对后提交审批决定/)
+    await assert.rejects(run(eventStream([started, failed])), /mcp_error.*上游失败/)
+    await assert.rejects(run(eventStream([started, preview])), /响应流中断/)
+    await assert.rejects(run(eventStream([{ ...started, data: { ...ids, run_id: '555' } }])), /运行 ID 不匹配/)
+    await assert.rejects(run(Response.json({ status: 1, message: '无权限' }, { status: 403 })), /无权限/)
+    await assert.rejects(run(reply({ ...answer, run_id: '555' })), /运行 ID 不匹配/)
+    if (decide) {
+      const receipt = { run_id: '123', approval_id: '456', status: 'approved' }
+      assert.match(await run(reply(receipt)), /已批准.*查询结果 123/)
+      await assert.rejects(run(reply({ ...receipt, approval_id: '457' })), /审批回执不匹配/)
+    } else {
+      assert.match(await run(reply(answer)), /最终回答 完整回答/)
+      assert.match(await run(reply({ ...ids, status: 'running' })), /运行尚未完成/)
+      assert.match(await run(reply(waiting.data)), /等待审批.*审批 ID 457/)
+      await assert.rejects(run(reply(failed.data)), /mcp_error.*上游失败/)
+    }
+  }
+  for (const { curl, node } of [
+    exampleCode(base, 'decide', { ...params, decision: 'reject' }),
+    exampleCode(base, 'result', params),
+    exampleCode(base, 'result', { ...params, mode: 'workflow', resumeStream: true }),
+  ]) {
+    assert.doesNotMatch(curl + node, /text\/event-stream|TextDecoderStream| -N /)
   }
 })

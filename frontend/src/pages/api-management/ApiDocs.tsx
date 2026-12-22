@@ -1,41 +1,46 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Braces, KeyRound, ListFilter, LoaderCircle, Play, RefreshCw, Search, Square } from 'lucide-react'
-import { apiResponseMode, displayKey, documentationBaseURL, matchesKey, scopesForApp, type ApiKey, type KeyCatalog } from '@/api/apiManagement'
-import { debugInputError, debugKeyError, debugRequest, sendDebug, type DebugEndpoint, type DebugParams, type DebugResponse } from '@/api/apiDebug'
+import ReactMarkdown from 'react-markdown'
+import remarkGfm from 'remark-gfm'
+import { Braces, CircleAlert, LoaderCircle, Play, Square } from 'lucide-react'
+import { apiKeys, apiResponseMode, documentationBaseURL, scopesForApp, type KeyCatalog } from '@/api/apiManagement'
+import { debugInputError, debugKeyError, debugRequest, sendDebug, type DebugEndpoint, type DebugParams, type DebugResponse, type PendingApproval } from '@/api/apiDebug'
+import Checkbox from '@/components/Checkbox'
 import Select from '@/components/Select'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { Address, CodeBlock, CopyButton, Documentation, ErrorCodes, Examples } from './ApiReference'
-import { agentsFor, emptyParams, followUpParams, operationsFor, paramsForAgent, sampleParams } from './operations'
+import { agentsFor, emptyParams, followUpParams, operations, paramsForAgent, sampleParams } from './operations'
+import ApiDirectory from './ApiDirectory'
+import DebugIdentity, { debugKeyOptions } from './DebugIdentity'
 import WorkflowInputs from './WorkflowInputs'
+import { ApprovalItems, DecisionFields, decisionParams } from './ApprovalDebug'
+import '../plaza-chat.css'
 import './api-docs.css'
 
 const tabs = ['接口文档', '调用结果', '代码示例', '错误码'] as const
 type Tab = typeof tabs[number]
 
-export default function ApiDocs({ catalog, reload }: { catalog: KeyCatalog; reload: () => void }) {
-  const [keyId, setKeyId] = useState('')
-  const key = catalog.keys.find(row => row.id === keyId && row.enabled && row.issuer_valid)
-  const local = documentationBaseURL(undefined, window.location.origin)
-  const configured = documentationBaseURL(catalog.external_api_base_url, window.location.origin)
-  if (!configured) return <p className="error-msg" role="alert">无法生成请求地址，请联系管理员检查服务器地址和 API 前缀。</p>
-  return <Explorer key={key?.id ?? ''} grant={key} catalog={catalog} chooseKey={setKeyId}
-    configured={configured} local={local} reload={reload} />
+interface DocsProps {
+  workspace: string
+  catalog: KeyCatalog
+  reload: () => void
 }
 
-function Explorer({ catalog, grant, chooseKey, configured, local, reload }: {
-  catalog: KeyCatalog
-  grant?: ApiKey
-  chooseKey: (id: string) => void
-  configured: string
-  local: string
-  reload: () => void
-}) {
-  const available = operationsFor(catalog.apps, grant)
-  const [selected, setSelected] = useState<DebugEndpoint>('run')
-  const operation = available.find(op => op.id === selected) ?? available[0]
-  const id = operation?.id ?? 'run'
-  const [search, setSearch] = useState('')
+export default function ApiDocs(props: DocsProps) {
+  const local = documentationBaseURL(undefined, window.location.origin)
+  const configured = documentationBaseURL(props.catalog.external_api_base_url, window.location.origin)
+  if (!configured) return <p className="error-msg" role="alert">无法生成请求地址，请联系管理员检查服务器地址和 API 前缀。</p>
+  return <Explorer {...props} configured={configured} local={local} />
+}
+
+function Explorer({ workspace, catalog, configured, local, reload }: DocsProps & { configured: string; local: string }) {
+  const [id, setSelected] = useState<DebugEndpoint>('run')
+  const operation = operations.find(op => op.id === id)!
+  const options = useMemo(() => debugKeyOptions(catalog, id), [catalog, id])
+  // A blank selection never silently chooses a credential. null means manual entry.
+  const [keyId, setKeyId] = useState<string | null>(options.length ? '' : null)
+  const grant = catalog.keys.find(key => key.id === keyId)
+  const unavailable = !!keyId && !options.some(option => option.value === keyId && !option.disabled)
   const [base, setBase] = useState(configured)
   const [secret, setSecret] = useState('')
   const [drafts, setDrafts] = useState<Partial<Record<DebugEndpoint, DebugParams>>>({})
@@ -50,14 +55,22 @@ function Explorer({ catalog, grant, chooseKey, configured, local, reload }: {
   const question = useRef<HTMLTextAreaElement>(null)
   useEffect(() => () => request.current?.abort(), [])
 
-  const agents = agentsFor(id, catalog.apps, grant)
+  const agents = useMemo(() => agentsFor(id, catalog.apps, grant), [id, catalog.apps, grant])
   const params = drafts[id] ?? paramsForAgent(agents[0])
-  const { method, path } = debugRequest(id, { ...emptyParams, appId: params.appId, runId: params.runId })
+  const { method, path } = debugRequest(id, { ...emptyParams, appId: params.appId, runId: params.runId, approvalId: params.approvalId })
   const crossOrigin = new URL(base).origin !== window.location.origin
   const missing = id !== 'list' && !agents.length
   const scopes = grant && scopesForApp(grant, params.appId)
   const canRead = !scopes || scopes.includes('runs:read')
   const canRun = !scopes || scopes.includes('agents:run')
+  const canApprove = params.mode === 'harness' && canRun && (!scopes || scopes.includes('runs:approve'))
+  const deciding = confirm?.target === 'decide' ? confirm.input : undefined
+  const approve = deciding?.decision === 'approve'
+  const warning = crossOrigin ? '本次将把 API Key 和请求参数发送至 ' + new URL(base).origin + '。请确认此地址由你信任的服务提供。' : ''
+  const waiting = id === 'run' && response?.outcome === 'pending' && response.status === 'waiting_approval'
+  const canReplay = waiting && !!params.requestId && (!params.async || !!response.stream)
+  const decided = id === 'decide' && !busy && !failure &&
+    (response?.outcome === 'success' || (response?.stream && !!response.runId && !response.interrupted))
 
   function resetResult() {
     setError('')
@@ -74,12 +87,32 @@ function Explorer({ catalog, grant, chooseKey, configured, local, reload }: {
 
   function change(update: Partial<DebugParams>) {
     resetResult()
-    setDrafts({ ...drafts, [id]: { ...params, ...update } })
+    const reset = update.appId !== undefined || (id === 'decide' && update.runId !== undefined)
+    const current = reset ? paramsForAgent(agents.find(app => app.id === (update.appId ?? params.appId))) : params
+    setDrafts({ ...drafts, [id]: { ...current, ...update } })
+  }
+
+  function chooseKey(next: string | null) {
+    const key = catalog.keys.find(row => row.id === next)
+    const allowed = agentsFor(id, catalog.apps, key)
+    const sameAgent = allowed.find(agent => agent.id === params.appId)
+    const fresh = paramsForAgent(sameAgent ?? allowed[0])
+    // Keep a compatible question, but never carry a private run or approval
+    // from a previous credential into another key's request.
+    if (sameAgent && id === 'run') {
+      fresh.query = params.query
+      fresh.inputs = params.inputs
+    }
+    setDrafts({ [id]: sameAgent && !keyId && !secret ? params : fresh })
+    setKeyId(next)
+    setSecret('')
+    resetResult()
   }
 
   function clear() {
+    setKeyId(options.length ? '' : null)
     setSecret('')
-    setDrafts({ [id]: paramsForAgent(agents.find(agent => agent.id === params.appId)) })
+    setDrafts({})
     resetResult()
   }
 
@@ -91,9 +124,8 @@ function Explorer({ catalog, grant, chooseKey, configured, local, reload }: {
   async function execute(target: DebugEndpoint, input: DebugParams) {
     if (request.current) return
     setConfirm(undefined)
-    if (target !== id) {
+    if (target !== id || input !== params) {
       setSelected(target)
-      setSearch('')
       setDrafts({ ...drafts, [target]: input })
     }
     const controller = new AbortController()
@@ -103,15 +135,24 @@ function Explorer({ catalog, grant, chooseKey, configured, local, reload }: {
     setFailure('')
     setResponse(undefined)
     showResult()
+    let sent = false
     try {
-      const result = await sendDebug(base, target, input, secret, controller.signal, progress => {
+      // Resolve saved keys only after confirmation. The plaintext stays
+      // local to this attempt, outside React state and code examples.
+      const credential = grant ? await apiKeys(workspace).reveal(grant, controller.signal) : secret
+      controller.signal.throwIfAborted()
+      sent = true
+      const result = await sendDebug(base, target, input, credential, controller.signal, progress => {
         if (!controller.signal.aborted && request.current === controller) setResponse(progress)
       })
       if (!controller.signal.aborted) setResponse(result)
     } catch {
-      if (controller.signal.aborted) {
+      if (!sent) {
+        setFailure(controller.signal.aborted ? '已停止等待。调试请求未发送。'
+          : '无法读取所选 API Key，请刷新接口列表核对权限，或改用手动输入。')
+      } else if (controller.signal.aborted) {
         setFailure((controller.signal.reason === 'timeout' ? '等待响应超时。' : '已停止等待。') +
-          (target === 'run' ? '服务端可能仍在执行，请避免重复调用。' : ''))
+          (target === 'run' ? '服务端可能仍在执行，请避免重复调用。' : target === 'decide' ? '审批决定可能已生效。' : ''))
       } else {
         setFailure('无法读取响应，请检查服务地址、网络和跨域配置。' +
           (base !== local && local ? '也可以切换到前台当前 API 调试。' : ''))
@@ -124,217 +165,269 @@ function Explorer({ catalog, grant, chooseKey, configured, local, reload }: {
   }
 
   function submit(target = id, input = params) {
-    const value = secret.trim()
-    const problem = debugKeyError(value) || debugInputError(target, input)
+    const keyError = keyId === null ? debugKeyError(secret) : !grant || unavailable ? '请选择可用的 API Key。' : ''
+    const problem = keyError || debugInputError(target, input)
     if (problem) return setError(problem)
-    if (grant && !matchesKey(value, grant.masked_key)) {
-      return setError('输入的密钥与所选 Key 不匹配，请检查密钥或切换筛选条件。')
-    }
     setError('')
-    if (crossOrigin) setConfirm({ target, input })
+    if (crossOrigin || target === 'decide') setConfirm({ target, input })
     else void execute(target, input)
+  }
+
+  function chooseApproval(item: PendingApproval) {
+    if (!canApprove || !item.can_approve || !response?.runId) return
+    resetResult()
+    setDrafts({ ...drafts, decide: {
+      ...emptyParams, appId: params.appId, mode: params.mode, runId: response.runId,
+      conversationId: response.conversationId ?? '', ...decisionParams(item),
+    } })
+    setSelected('decide')
+    window.requestAnimationFrame(() => document.getElementById('debug-decision')?.focus())
   }
 
   function continueChat(conversationId: string) {
     const previous = drafts.run?.appId === params.appId ? drafts.run : paramsForAgent(agents.find(app => app.id === params.appId))
     resetResult()
-    setSearch('')
     setSelected('run')
     setDrafts({ ...drafts, run: followUpParams(previous, conversationId) })
     window.requestAnimationFrame(() => question.current?.focus())
   }
 
-  const filtered = available.filter(item => {
-    const info = debugRequest(item.id, emptyParams)
-    return [item.title, item.summary, item.id, item.scope, info.method, info.path]
-      .join(' ').toLowerCase().includes(search.trim().toLowerCase())
-  })
-
   return <div className="api-explorer">
-    <aside className="api-directory">
-      <header>
-        <h2><ListFilter size={18} />接口列表</h2>
-        <button type="button" className="api-icon" aria-label="刷新 API 管理" title="刷新接口和授权，清空调试内容"
-          disabled={busy} onClick={reload}><RefreshCw size={16} /></button>
-      </header>
-      <label className="api-search"><Search size={15} />
-        <input type="search" aria-label="搜索接口" placeholder="搜索接口或路径" value={search} onChange={event => setSearch(event.target.value)} />
-      </label>
-      {!!catalog.keys.length && <Select aria-label="按 Key 查看授权接口" value={grant?.id ?? ''} onChange={chooseKey}
-        disabled={busy} options={[{ value: '', label: '全部接口（不限 Key）' }, ...catalog.keys.map(row => ({
-          value: row.id, label: row.name + ' · ' + displayKey(row.masked_key) +
-            (!row.issuer_valid ? '（已失效）' : !row.enabled ? '（已停用）' : ''),
-          disabled: !row.enabled || !row.issuer_valid,
-        }))]} />}
-      <nav aria-label="接口列表">
-        {filtered.map(item => {
-          const verb = debugRequest(item.id, emptyParams).method
-          return <button type="button" key={item.id} disabled={busy} aria-pressed={id === item.id} onClick={() => select(item.id)}>
-            <span className="api-method" data-method={verb}>{verb}</span>{item.title}
-          </button>
-        })}
-        {!filtered.length && !!available.length && <p role="status">没有匹配的接口</p>}
-      </nav>
-      <Link to="/api-management"><KeyRound size={15} />API Keys</Link>
-    </aside>
-    {!operation ? <p className="api-unavailable" role="status">此 Key 暂无可用的授权接口，请切换 Key 或更新授权。</p> : <>
-      <section className="api-composer" aria-label="请求配置">
-        <div className="api-config" key={id}>
-          <h1>{operation.title}</h1>
-          <p>{operation.summary}</p>
-          {local && local !== configured && <Select aria-label="调试服务" value={base} disabled={busy} options={[
-            { value: configured, label: '对外服务 · ' + new URL(configured).host },
-            { value: local, label: '前台当前 API · ' + new URL(local).host },
-          ]} onChange={next => { setBase(next); clear() }} />}
-          <div className="api-url">
-            <span className="api-method" data-method={method}>{method}</span>
-            <Address url={base + path} /><CopyButton text={base + path} label="请求地址" />
-          </div>
-          <h3>身份验证</h3>
-          <div className="api-input">
-            <label htmlFor="debug-secret">API Key <em>*</em></label>
-            <input type="password" id="debug-secret" autoComplete="new-password" spellCheck={false} disabled={busy}
-              value={secret} onChange={e => { setSecret(e.target.value); resetResult() }}
-              placeholder={grant ? displayKey(grant.masked_key) : '输入完整的 API Key'} />
-            <small>密钥仅在本页使用，离开页面后清除。{crossOrigin && '当前目标为跨域地址。'}</small>
-          </div>
-          <h3>请求参数</h3>
-          {id === 'list' ? <p>此接口无需其他参数。</p> : <>
-            <div className="api-input">
-              <label htmlFor="debug-agent">智能体 <em>*</em> <code>app_id</code></label>
-              <Select id="debug-agent" aria-label="智能体" value={params.appId} disabled={busy || missing}
-                placeholder="暂无可用智能体" options={agents.map(app => ({ value: app.id, label: app.name + ' · ' + app.id }))}
-                onChange={appId => change(paramsForAgent(agents.find(app => app.id === appId)))} />
-              {missing && <small>当前空间暂无已发布的智能体，<Link to="/apps">去发布</Link>。</small>}
-              {id === 'run' && !missing && <small className="api-published-mode">
-                <span>当前发布 · {params.mode === 'harness' ? 'Harness' : '工作流'}<strong>{apiResponseMode(params).label}</strong></span>
-                <span>在{params.mode === 'harness' ? ' Harness 编排的「运行策略」' : '工作流编排的「开始」节点'}中设置，发布后生效。</span>
-                {params.async && (canRead
-                  ? <span>受理后，用同一 Key 和运行 ID 查询结果，需 runs:read 权限。</span>
-                  : <span role="status">此 Key 对该智能体缺少 runs:read 权限，可以发起调用，但无法查询异步结果。</span>)}
-              </small>}
-            </div>
-            {id === 'result' ? <div className="api-input">
-              <label htmlFor="debug-run">运行 ID <em>*</em> <code>run_id</code></label>
-              <input id="debug-run" inputMode="numeric" value={params.runId} placeholder="调用时返回的数字运行 ID" disabled={busy}
-                onChange={e => change({ runId: e.target.value, conversationId: '' })} />
-              {params.mode === 'workflow' && <small>工作流仅支持查询异步运行记录。</small>}
-            </div> : <>
-              <div className="api-input">
-                <div className="api-query-label">
-                  <label htmlFor="debug-query">问题 <em>*</em> <code>query</code></label>
-                  <button type="button" className="api-text-button" disabled={busy}
-                    title={params.inputFields?.length ? '用示例填入问题和开始节点参数' : '填入示例问题'}
-                    onClick={() => change(sampleParams(params.mode, params.inputFields))}>填入示例</button>
-                </div>
-                <textarea ref={question} id="debug-query" disabled={busy} rows={3} value={params.query}
-                  placeholder="输入要发送给智能体的问题" onChange={e => change({ query: e.target.value })} />
-              </div>
-              <div className="api-input">
-                <label htmlFor="debug-conversation">会话 ID <code>conversation_id</code></label>
-                <input id="debug-conversation" inputMode="numeric" placeholder="选填，留空创建新会话" disabled={busy}
-                  value={params.conversationId} onChange={e => change({ conversationId: e.target.value })} />
-              </div>
-              <div className="api-input">
-                <label htmlFor="debug-request">请求标识 <code>request_id</code></label>
-                <input id="debug-request" placeholder="选填，1–128 字节" disabled={busy} autoComplete="off" spellCheck={false}
-                  value={params.requestId} onChange={e => change({ requestId: e.target.value })} />
-                <small>仅原样重试时复用。每轮追问请留空或使用新标识。</small>
-              </div>
-              {params.mode !== 'harness' && !!params.inputFields?.length && <WorkflowInputs key={params.appId}
-                fields={params.inputFields} inputs={params.inputs} disabled={busy} onChange={inputs => change({ inputs })} />}
-            </>}
-          </>}
+    <ApiDirectory id={id} busy={busy} select={select} reload={reload} />
+    <section className="api-composer" aria-label="请求配置">
+      <div className="api-config" key={id}>
+        <h1>{operation.title}</h1>
+        <p>{operation.summary}</p>
+        {local && local !== configured && <Select aria-label="调试服务" value={base} disabled={busy} options={[
+          { value: configured, label: '对外服务 · ' + new URL(configured).host },
+          { value: local, label: '前台当前 API · ' + new URL(local).host },
+        ]} onChange={next => { setBase(next); clear() }} />}
+        <div className="api-url">
+          <span className="api-method" data-method={method}>{method}</span>
+          <Address url={base + path} /><CopyButton text={base + path} label="请求地址" />
         </div>
-        <footer>
-          {error ? <p role="alert">{error}</p> : method === 'POST' && <small>调用会实际运行智能体，可能消耗模型额度。</small>}
-          <div>
-            <button type="button" className="btn btn-secondary" disabled={busy} onClick={clear}>清空</button>
-            {busy ? <button type="button" className="btn btn-secondary" onClick={() => request.current?.abort()}>
-              <Square size={14} />停止等待</button>
-              : <button type="button" className="btn btn-primary" disabled={missing} onClick={() => submit()}>
-                <Play size={14} />{id === 'result' ? '查询结果' : '发起调用'}
-              </button>}
+        <h3>身份验证</h3>
+        <DebugIdentity options={options} keyId={keyId} secret={secret} busy={busy} crossOrigin={crossOrigin}
+          onSelect={chooseKey} onInput={value => { setSecret(value); resetResult() }} />
+        {unavailable && <p role="alert">所选密钥无法调用此接口，请切换密钥或手动输入。</p>}
+        <h3>请求参数</h3>
+        {id === 'list' ? <p>此接口无需其他参数。</p> : <>
+          <div className="api-input">
+            <label htmlFor="debug-agent">智能体 <em>*</em> <code>app_id</code></label>
+            <Select id="debug-agent" aria-label="智能体" value={params.appId} disabled={busy || missing}
+              placeholder="暂无可用智能体" options={agents.map(app => ({ value: app.id, label: app.name + ' · ' + app.id }))}
+              onChange={appId => change({ appId })} />
+            {missing && !unavailable && <small>当前空间暂无可用的{operation.scope === 'runs:approve' ? ' Harness ' : ''}智能体，<Link to="/apps">去发布</Link>。</small>}
+            {id === 'run' && !missing && <small className="api-published-mode">
+              <span>当前发布 · {params.mode === 'harness' ? 'Harness' : '工作流'}<strong>{apiResponseMode(params).label}</strong></span>
+              <span>在{params.mode === 'harness' ? ' Harness 编排的「运行策略」' : '工作流编排的「开始」节点'}中设置，发布后生效。</span>
+              {params.async && (canRead
+                ? <span>受理后，用同一 Key 和运行 ID 查询结果，需 runs:read 权限。</span>
+                : <span role="status">此 Key 对该智能体缺少 runs:read 权限，可以发起调用，但无法查询异步结果。</span>)}
+            </small>}
           </div>
-        </footer>
-      </section>
-      <section ref={output} className="api-inspector" aria-label="文档和结果">
-        <nav aria-label="接口详情">
-          {tabs.map(name => <button key={name} type="button" aria-pressed={name === tab} onClick={() => setTab(name)}>
-            {name}{name === '调用结果' && (response || failure || busy) &&
-              <i data-state={busy ? 'pending' : failure ? 'failed' : response?.outcome} />}
-          </button>)}
-        </nav>
-        <article className="api-reading" key={tab + id}>
-          {tab === '接口文档' && <Documentation operation={operation} base={configured} />}
-          {tab === '代码示例' && <Examples id={id} base={base} params={params} />}
-          {tab === '错误码' && <ErrorCodes />}
-          {tab === '调用结果' && <CallResult id={id} response={response} failure={failure} busy={busy}
-            continueChat={canRun ? continueChat : undefined}
-            queryRun={canRead ? (runId, conversationId = '') => submit('result', {
-              ...emptyParams, appId: params.appId, mode: params.mode, runId, conversationId,
-            }) : undefined} />}
-        </article>
-      </section>
-    </>}
-    <ConfirmDialog open={!!confirm} title="确认跨域调用？" confirmText="确认调用" onCancel={() => setConfirm(undefined)}
+          {id !== 'run' ? <><div className="api-input">
+            <label htmlFor="debug-run">运行 ID <em>*</em> <code>run_id</code></label>
+            <input id="debug-run" inputMode="numeric" value={params.runId} placeholder="调用时返回的数字运行 ID" disabled={busy}
+              onChange={e => change({ runId: e.target.value, conversationId: '' })} />
+            {params.mode === 'workflow' && <small>工作流仅支持查询异步运行记录。</small>}
+          </div>
+            {id === 'result' && params.mode === 'harness' && <div className="api-resume">
+              <Checkbox label="恢复 SSE" checked={!!params.resumeStream} disabled={busy}
+                onChange={resumeStream => change({ resumeStream })} />
+              <small>继续接收原运行的流式响应。非流式任务仍返回 JSON。</small>
+            </div>}
+            {id === 'decide' && <DecisionFields params={params} change={change} disabled={busy} />}
+          </> : <>
+            <div className="api-input">
+              <div className="api-query-label">
+                <label htmlFor="debug-query">问题 <em>*</em> <code>query</code></label>
+                <button type="button" className="api-text-button" disabled={busy}
+                  title={params.inputFields?.length ? '用示例填入问题和开始节点参数' : '填入示例问题'}
+                  onClick={() => change(sampleParams(params.mode, params.inputFields))}>填入示例</button>
+              </div>
+              <textarea ref={question} id="debug-query" disabled={busy} rows={3} value={params.query}
+                placeholder="输入要发送给智能体的问题" onChange={e => change({ query: e.target.value })} />
+            </div>
+            <div className="api-input">
+              <label htmlFor="debug-conversation">会话 ID <code>conversation_id</code></label>
+              <input id="debug-conversation" inputMode="numeric" placeholder="选填，留空创建新会话" disabled={busy}
+                value={params.conversationId} onChange={e => change({ conversationId: e.target.value })} />
+            </div>
+            <div className="api-input">
+              <label htmlFor="debug-request">请求标识 <code>request_id</code></label>
+              <input id="debug-request" placeholder="选填，1–128 字节" disabled={busy} autoComplete="off" spellCheck={false}
+                value={params.requestId} onChange={e => change({ requestId: e.target.value })} />
+              <small>仅原样重试时复用。每轮追问请留空或使用新标识。</small>
+            </div>
+            {params.mode !== 'harness' && !!params.inputFields?.length && <WorkflowInputs key={params.appId}
+              fields={params.inputFields} inputs={params.inputs} disabled={busy} onChange={inputs => change({ inputs })} />}
+          </>}
+        </>}
+      </div>
+      <footer>
+        {error ? <p role="alert">{error}</p> : waiting ? <small>等待工具审批，请勿重复发起任务。</small>
+          : decided ? <small>本次审批决定已提交。</small>
+          : id === 'decide' ? <small>请核对工具和审批 ID，提交后无法撤回。</small>
+          : id === 'run' && <small>调用会实际运行智能体，可能消耗模型额度。</small>}
+        <div>
+          <button type="button" className="btn btn-secondary" disabled={busy} onClick={clear}>清空</button>
+          {busy ? <button type="button" className="btn btn-secondary" onClick={() => request.current?.abort()}>
+            <Square size={14} />停止等待</button>
+            : <button type="button" className="btn btn-primary" disabled={unavailable || missing || decided || (waiting && !canReplay)} onClick={() => submit()}>
+              <Play size={14} />{id === 'result' ? params.resumeStream ? '恢复 SSE' : '查询结果' : id === 'decide' ? decided ? '已提交' : '提交决定'
+                : canReplay ? '原样重试' : waiting ? '等待审批' : '发起调用'}
+            </button>}
+        </div>
+      </footer>
+    </section>
+    <section ref={output} className="api-inspector" aria-label="文档和结果">
+      <nav aria-label="接口详情">
+        {tabs.map(name => <button key={name} type="button" aria-pressed={name === tab} onClick={() => setTab(name)}>
+          {name}{name === '调用结果' && (response || failure || busy) &&
+            <i data-state={busy ? 'pending' : failure ? 'failed' : response?.outcome} />}
+        </button>)}
+      </nav>
+      <article className="api-reading" key={tab + id}>
+        {tab === '接口文档' && <Documentation operation={operation} base={configured} />}
+        {tab === '代码示例' && <Examples id={id} base={base} params={params} />}
+        {tab === '错误码' && <ErrorCodes />}
+        {tab === '调用结果' && <CallResult id={id} response={response} failure={failure} busy={busy} canReplay={canReplay}
+          continueChat={canRun ? continueChat : undefined}
+          chooseApproval={canApprove ? chooseApproval : undefined}
+          queryRun={canRead && (!response?.stream || params.mode === 'harness') ? (runId, conversationId = '', resumeStream = false) => submit('result', {
+            ...emptyParams, appId: params.appId, mode: params.mode, runId, conversationId, resumeStream,
+          }) : undefined} />}
+      </article>
+    </section>
+    <ConfirmDialog open={!!confirm}
+      title={deciding ? approve ? '批准本次 MCP 工具调用？' : '拒绝调用并终止运行？' : '确认跨域调用？'}
+      confirmText={deciding ? approve ? '确认批准' : '确认拒绝' : '确认调用'}
+      variant={deciding && !approve ? 'danger' : 'primary'} onCancel={() => setConfirm(undefined)}
       onConfirm={() => { if (confirm) void execute(confirm.target, confirm.input) }}
-      description={'本次将把 API Key 和请求参数发送至 ' + new URL(base).origin + '。请确认此地址由你信任的服务提供。'} />
+      description={deciding ? '运行 ' + deciding.runId + '，审批 ' + deciding.approvalId +
+        (deciding.toolName ? '，工具 ' + deciding.toolName : '') + '。' +
+        (approve ? '工具可能写入外部系统。流式任务将直接继续返回响应。' : '本次调用不会执行，原任务将终止。') + warning : warning} />
   </div>
 }
 
-function StreamingAnswer({ text }: { text: string }) {
+function StreamingAnswer({ text, busy }: { text: string; busy: boolean }) {
   const preview = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
-  useLayoutEffect(() => {
+  useEffect(() => {
     const el = preview.current
     if (el && follow.current) el.scrollTop = el.scrollHeight
   }, [text])
-  return <div className="api-stream-preview" ref={preview} tabIndex={0} onScroll={event => {
-    const el = event.currentTarget
-    follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12
-  }}>{text || '已连接，正在等待回答…'}</div>
+  return <section className="api-stream-answer" aria-label="智能体回答" aria-busy={busy}>
+    <header>智能体回答{!busy && <CopyButton text={text} label="回答" />}</header>
+    <div className="api-stream-preview plaza-chat-md" ref={preview} tabIndex={0} onScroll={event => {
+      const el = event.currentTarget
+      follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 12
+    }}>
+      {text ? <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
+        // Treat debug output as untrusted. Do not fetch media from the response.
+        img: ({ alt }) => <span>{alt || '图片'}</span>,
+        a: ({ href, children }) => href && /^https?:\/\//i.test(href)
+          ? <a href={href} target="_blank" rel="noopener noreferrer">{children}</a> : <>{children}</>,
+        input: ({ checked }) => <span>{checked ? '☑' : '☐'}</span>,
+      }}>{text}</ReactMarkdown> : <span>已连接，正在等待回答…</span>}
+    </div>
+  </section>
 }
 
-export function CallResult({ id, response, failure, busy, continueChat, queryRun }: {
+export function CallResult({ id, response, failure, busy, canReplay, continueChat, queryRun, chooseApproval }: {
   id: DebugEndpoint
   response?: DebugResponse
   failure: string
   busy: boolean
+  canReplay?: boolean
   continueChat?: (id: string) => void
-  queryRun?: (runId: string, conversationId?: string) => void
+  queryRun?: (runId: string, conversationId?: string, resumeStream?: boolean) => void
+  chooseApproval?: (item: PendingApproval) => void
 }) {
+  const resumeID = response?.stream && response.runId
+  const resume = !busy && resumeID && queryRun
+    ? <button className="btn btn-secondary" type="button" onClick={() => queryRun(resumeID, response.conversationId, true)}>恢复 SSE</button>
+    : null
+  const recovery = !busy && resumeID && (failure || response.interrupted) && <div className="api-async-result">
+    <p>运行 ID <code>{resumeID}</code></p>
+    {id === 'decide' && !queryRun && <p>请保留相同的 <code>command_id</code> 和审批参数，原样重试即可继续接收流式响应。</p>}
+    {resume}
+  </div>
   if (failure) return <>
     <p role="alert">{failure}</p>
-    {response?.runId && <p>运行 ID <code>{response.runId}</code></p>}
+    {recovery}
   </>
   if (busy && !response) return <div className="api-result-placeholder" role="status"><LoaderCircle size={24} />正在等待响应…</div>
   if (!response) return <div className="api-result-placeholder"><Braces size={26} />发起调用后，在这里查看响应内容。</div>
-  const { httpStatus, elapsedMs, text, outcome, runId, conversationId, stream } = response
+  const { httpStatus, elapsedMs, text, outcome, runId, conversationId, stream, mcpError, answer, events, completedSteps } = response
+  const display = stream ? busy ? text : outcome === 'success' ? answer : undefined : undefined
   const accepted = id === 'run' && httpStatus === 202 && outcome === 'pending' && !!runId
-  const pending = id === 'result' && outcome === 'pending'
-  const label = busy ? '正在接收' : accepted ? '已受理' : pending ? (response.status === 'queued' ? '排队中' : '运行中')
-    : outcome === 'success' ? '调用成功' : '调用失败'
-  const format = stream ? '流式 SSE' : accepted ? '异步 JSON' : id === 'run' && outcome === 'success' ? '同步 JSON' : ''
+  const pending = !busy && id === 'result' && outcome === 'pending'
+  const approval = outcome === 'pending' && response.status === 'waiting_approval'
+  const directApproval = approval && stream && chooseApproval && response.approvals?.some(item => item.can_approve)
+  const decided = id === 'decide' && !stream && outcome === 'success'
+  const uncertain = outcome === 'failed' && response.status === 'needs_reconciliation'
+  const label = busy ? '正在接收' : approval ? '等待审批' : accepted ? '已受理' : pending ? (response.status === 'queued' ? '排队中' : '运行中')
+    : uncertain ? '写入结果待核对' : response.interrupted ? '接收中断' : outcome !== 'success' ? '调用失败'
+    : decided ? (response.status === 'approved' ? '已批准' : '已拒绝') : '调用成功'
+  const format = stream ? '流式 SSE' : approval ? 'JSON' : accepted ? '异步 JSON' : id === 'run' && outcome === 'success' ? '同步 JSON' : ''
   return <>
     <div className="api-result-info" role="status">
       <strong data-state={outcome}>{label}</strong>
       <code>HTTP {httpStatus}{format && ' · ' + format}</code>
+      {busy && completedSteps && <span>已完成 {completedSteps} 步</span>}
       {busy ? <LoaderCircle size={15} /> : <span>{elapsedMs} ms</span>}
     </div>
-    {(accepted || pending) && runId && <div className="api-async-result">
-      <p>运行 ID <code>{runId}</code></p>
-      {queryRun ? <>
-        <p>{accepted ? '本次响应只确认受理，请查询最终结果。' : '运行尚未结束，请稍后再次查询。'}</p>
-        <button className="btn btn-secondary" type="button" onClick={() => queryRun(runId, conversationId)}>
-          {accepted ? '带入运行 ID 查询结果' : '再次查询'}
-        </button>
-      </> : <p role="alert">请为此 Key 添加 runs:read 权限，再用同一 Key 和运行 ID 查询结果。</p>}
+    {!busy && outcome === 'failed' && mcpError && <div className="api-mcp-error" role="alert">
+      <header>
+        <CircleAlert size={16} aria-hidden /><strong>MCP 服务端错误</strong>
+        <CopyButton text={mcpError.message} label="MCP 错误信息" />
+      </header>
+      <div>
+        {mcpError.toolName && <code>{mcpError.toolName}</code>}
+        {mcpError.httpStatus !== undefined && <code>上游 HTTP {mcpError.httpStatus}</code>}
+        {mcpError.rpcCode !== undefined && <code>JSON-RPC {mcpError.rpcCode}</code>}
+      </div>
+      <pre tabIndex={0}>{mcpError.message}</pre>
     </div>}
-    {busy && runId && <p>运行 ID <code>{runId}</code></p>}
+    {uncertain && <p role="alert">请先在外部系统核对写入结果，避免重复执行。</p>}
+    {recovery}
+    {(approval || accepted || pending || decided) && runId && <div className="api-async-result">
+      <p>运行 ID <code>{runId}</code></p>
+      {decided && <p>{response.status === 'approved'
+        ? '已批准本次工具调用。原任务将继续处理，可能还有其他调用需要审批。'
+        : '已拒绝本次工具调用，原任务已终止。'}</p>}
+      {approval && <>
+        {response.approvals?.length
+          ? <ApprovalItems items={response.approvals} choose={chooseApproval} />
+          : <>
+            <p>未返回审批明细。请核对原 Key 的 <code>runs:approve</code> 和 <code>agents:run</code> 权限。</p>
+            <p>也可由 API Key 签发人或工作空间管理员在
+              <a className="api-text-button" href="/mcp/approvals" target="_blank" rel="noreferrer">「MCP 工具 → 待我审批」</a>
+              核对运行 ID。批准后原任务会自动继续。</p>
+          </>}
+        {canReplay && <p>本次已填写 <code>request_id</code>，审批后也可原样重试。</p>}
+      </>}
+      {directApproval && <p>批准后会直接继续接收流式响应。</p>}
+      {approval && resume ? <>
+        <p>若管理员或签发人在其他页面处理了审批，可恢复 SSE 继续接收原任务的响应。</p>
+        {resume}
+      </> : queryRun ? <>
+        {!approval && !decided && <p>{accepted ? '本次响应只确认受理，请查询最终结果。' : '运行尚未结束，请稍后再次查询。'}</p>}
+        <button className="btn btn-secondary" type="button" onClick={() => queryRun(runId, conversationId)}>
+          {decided ? '查询运行记录' : id === 'run' ? '带入运行 ID 查询结果' : '再次查询'}
+        </button>
+      </> : !directApproval && <p role="alert">请为此 Key 添加 runs:read 权限，再用同一 Key 和运行 ID 查询结果。</p>}
+    </div>}
+    {display !== undefined && runId && <p>运行 ID <code>{runId}</code></p>}
+    {display !== undefined && <StreamingAnswer text={display} busy={busy} />}
     {!busy && continueChat && conversationId && outcome === 'success' &&
       <button className="btn btn-secondary" type="button" onClick={() => continueChat(conversationId)}>沿用会话追问</button>}
-    {busy ? <StreamingAnswer text={text} />
-      : <CodeBlock title={stream ? 'SSE 最终响应' : '响应正文'} text={text || '（空响应）'} label="调用结果" />}
+    {!busy && (display !== undefined ? <details className="api-stream-events">
+      <summary>查看 SSE 事件</summary>
+      <CodeBlock title="SSE 事件（已脱敏）" text={events ?? text} label="SSE 事件" />
+    </details> : <CodeBlock title={stream ? approval ? 'SSE 待审批事件' : 'SSE 最终响应' : '响应正文'}
+      text={text || '（空响应）'} label="调用结果" />)}
   </>
 }

@@ -22,6 +22,16 @@ Status: implemented
 
 [Harness 会话](../../../../api/app/services/harness/session.go)复用 `harness_sessions.conversation_id`。首轮在幂等判断后分配 ID，追问时校验来源、空间、Key 和智能体，锁定首轮记录后检查是否仍有未结束的轮次。仅将最近成功问答带入主角色上下文，不读写广场聊天表，也不加载个人技能授权。旧记录的会话 ID 为空时仅支持回查和原样重试，无需补造历史会话。
 
+入口智能体的[发布快照](../../../../api/app/services/harness/references.go)决定可调用的工作流、同空间引用角色和 MCP 工具。引用在受理时展开并固定版本，不改变 Key 的直接调用范围。API 仅允许服务账号 MCP 连接。调用记录保存签发成员 ID，供[确认与审批](../../../../api/app/services/harness/approvals.go)使用，运行和会话仍归 Key。签发人可处理发起人确认，管理员策略要求当前工作空间管理员或所有者。决定和派发前复核原 Key、签发人、发布状态与工具策略。过期清理在 Key 删除后仍然有效。
+
+[外部审批](../../../../api/app/services/harness/api_approvals.go)要求原 Key 对同一入口智能体同时拥有 `agents:run` 和 `runs:approve`。仅在 `waiting_approval` 响应中附带当前运行的 `data.approvals`，同步、异步、流式和运行记录复用同一投影。未授予确认权限时仍可按原权限读取运行状态。明细仅包含工具名称、参数名、读写类型和审批元数据。Key 只可处理 `confirm`，不能借用签发人的管理员身份处理 `admin`。
+
+[提交审批决定](../../../../api/app/http/controllers/api/v1/external/approvals.go)时先锁运行，复核来源、归属和授权后才判断重放。决定记录以签发人作为成员，命令标识以 `api-key:`、Key ID 和客户端标识摘要区分来源，工作空间端保留此前缀。派发前仅对 Key 提交的决定复核确认权限。人工决定不依赖此权限。
+
+原运行快照启用 SSE 时，批准请求和运行记录 GET 可通过 `Accept: text/event-stream` [接回已有运行](../../../../api/app/services/harness/api.go)。批准事务提交后才开始监听。两条路径分别持续复核批准权限和读取权限，复用首次调用的公开输出规则。断线后重新发送当前可见的回答，客户端按连接替换临时文本。[恢复测试](../../../../api/tests/app/services/harness/api_approval_stream_test.go)覆盖重复审批、断线、跨 Key 拒绝、连续等待和失败事件。
+
+工具调用可能出现在一段模型文本之后。外部接口只对能确认直接输出的根回合提前推送正文，避免把角色分工、推理或审核前的内容发送给 Key。多步骤流可通过 `Accept: text/event-stream; progress=steps` 订阅 `run.progress`，仅返回本次运行 ID 和已成功的步骤数。订阅选项只属于当前连接，不影响任务去重、审批或发布配置。[实时读取测试](../../../../api/tests/app/services/harness/api_progress_stream_test.go)在收到进度或首段正文后才放行模拟服务，并核对同一运行的新旧客户端各自的事件顺序。
+
 [工作流](../../../../api/app/services/external/workflow.go)从启用的发布快照运行。开始节点接收字面文本，短期记忆强制按 Key 和会话隔离，长期记忆在同一智能体下按 Key 归属。外部请求不写广场历史。
 
 [工作流请求去重](../../../../api/app/services/external/workflow_request.go)只对显式传入的 `request_id` 生效。`api_workflow_requests` 按空间、Key、智能体和请求标识建立唯一索引。服务端在生成会话 ID 和应用发布默认值之前，对原始问题、会话参数和按对象键排序的自定义输入计算摘要。先匹配旧请求，再校验当前发布版本，避免重新发布后原请求无法重试。新提交通过唯一索引决定由哪个实例执行，异步任务在同一事务中入队。
@@ -36,10 +46,12 @@ Status: implemented
 
 ## Consequences
 
-统计或联表时必须先区分运行来源。更换 Key 后无法接手旧任务或沿用旧记忆。旧版全局会话节点、依赖个人审批或凭据的能力需要独立的授权方案，当前的支持范围见[接口文档](../../../../frontend/src/pages/api-management/ApiReference.tsx)。升级时同步更新 API 和 Worker，参见[部署指南](../../../guides/deployment.md#外部智能体-api)。
+统计或联表时必须先区分运行来源。更换 Key 后无法接手旧任务或沿用旧记忆。待审批是可恢复状态，同步请求返回 HTTP 202，流式请求返回 `run.waiting_approval`。个人 MCP 凭据、技能脚本、创建技能草稿仍不对外部 Key 开放，当前的支持范围见[接口文档](../../../../frontend/src/pages/api-management/ApiReference.tsx)。升级时同步更新 API 和 Worker，参见[部署指南](../../../guides/deployment.md#外部智能体-api)。
 
-[浏览器调试](../../../../frontend/src/api/apiDebug.ts)直接调用外部接口，使用用户填写的 Key。与前台会话客户端分离可避免自动附加用户 JWT，也可防止外部接口的 401 触发前台退出。浏览器发往跨域目标前显示确认，切换调试服务时清除密钥和请求数据。
+[浏览器调试](../../../../frontend/src/api/apiDebug.ts)直接调用外部接口，支持选择已保存的 Key 或手动输入。选择时仅展示名称和掩码，发送前按当前版本读取所选密钥，跨域调用先确认目标再读取。读取失败时终止本次调用。外部请求与前台会话客户端分离可避免自动附加用户 JWT，也可防止外部接口的 401 触发前台退出。切换调试服务时清除密钥和请求数据。
 
 ## Verification
+
+[审批回归](../../../../api/tests/app/services/harness/api_approval_test.go)覆盖同步、异步及 SSE 等待审批、同会话冲突和批准后恢复原运行。[外部审批回归](../../../../api/tests/app/services/harness/api_key_approval_test.go)覆盖等待中补权、跨 Key 隔离、管理员策略、拒绝、过期、派发前撤权和并发重试，核对写入工具仅派发一次。
 
 `node scripts/harness/check.mjs api frontend` 和相关 Go 包的 `go test -race` 通过。[路由测试](../../../../api/tests/routes/external_test.go)覆盖真实鉴权、权限变更、记忆隔离、重新发布与撤销。[Harness 测试](../../../../api/tests/app/services/harness/api_test.go)覆盖跨 Key 拒绝、提交重放、Worker 撤权和结果投影。PostgreSQL 17 使用隔离实例，模型采用本地替身，未调用真实供应商。

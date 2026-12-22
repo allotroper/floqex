@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { DebugResponse } from '@/api/apiDebug'
 import { CallResult } from '@/pages/api-management/ApiDocs'
 import { Documentation, ErrorCodes, Examples } from '@/pages/api-management/ApiReference'
-import { operations, paramsForAgent } from '@/pages/api-management/operations'
+import { emptyParams, operations, paramsForAgent } from '@/pages/api-management/operations'
 
 const base = 'https://gateway.example.com/api/v1/external'
 
@@ -13,7 +13,9 @@ test('接口信息将请求方法和可复制的完整地址放在同一行', ()
     run: ['POST', '/agents/{app_id}/runs'],
     list: ['GET', '/agents'],
     result: ['GET', '/agents/{app_id}/runs/{run_id}'],
+    decide: ['POST', '/agents/{app_id}/runs/{run_id}/approvals/{approval_id}'],
   }
+  assert.deepEqual(operations.map(op => op.id).sort(), Object.keys(paths).sort())
   for (const operation of operations) {
     const [method, path] = paths[operation.id]
     const html = renderToStaticMarkup(<Documentation operation={operation} base={base} />)
@@ -43,7 +45,13 @@ test('调用智能体共用一篇接口文档，区分两类参数并给出三�
   assert.match(html, /重试时可能只回放最终答案/)
   assert.match(html, /已中止或失败的工作流不会自动重新执行/)
   assert.match(html, /input_fields/)
-  assert.match(html, /同步和流式调用无需轮询/)
+  assert.match(html, /run\.waiting_approval/)
+  assert.match(html, /data\.approvals.*提交审批决定/)
+  assert.match(html, /runs:approve/)
+  assert.match(html, /待我审批/)
+  assert.match(html, /服务账号/)
+  assert.match(html, /个人凭据/)
+  assert.doesNotMatch(html, /暂不支持引用其他智能体/)
   assert.match(html, /HTTP 202/)
   assert.match(html, /runs:read/)
   assert.match(html, /GET \/agents\/\{app_id\}\/runs\/\{run_id\}/)
@@ -57,7 +65,7 @@ test('调用智能体共用一篇接口文档，区分两类参数并给出三�
   assert.match(headings[2], /流式响应/)
 
   const examples = [...html.matchAll(/<pre[^>]*>(.*?)<\/pre>/gs)].map(m => m[1].replace(/&quot;/g, '"'))
-  assert.equal(examples.length, 3)
+  assert.equal(examples.length, 4)
   const { status, data } = JSON.parse(examples[0])
   assert.equal(status, 0)
   assert.equal(data.status, 'succeeded')
@@ -70,19 +78,44 @@ test('调用智能体共用一篇接口文档，区分两类参数并给出三�
   assert.equal('answer' in accepted.data, false)
   const events = examples[2].trim().split('\n\n').map(line => JSON.parse(line.slice('data: '.length)))
   assert.equal(events[0].type, 'run.started')
-  assert.equal(events[0].data.run_id, data.run_id)
+  const run_id = events[0].data.run_id
+  assert.match(run_id, /^[1-9]\d*$/)
   assert.equal(events[0].data.conversation_id, data.conversation_id)
+  assert.deepEqual(events.find(e => e.type === 'run.progress')?.data, { run_id, completed_steps: 2 })
+  assert.match(html, /progress=steps/)
+  assert.match(html, /查看 SSE 事件/)
   assert.equal(events.filter(e => e.type === 'message.delta').map(e => e.data.text).join(''), data.answer)
-  assert.deepEqual(events[events.length - 1], { type: 'run.completed', data })
+  assert.deepEqual(events[events.length - 1], { type: 'run.completed', data: { ...data, run_id } })
 })
 
-test('未选择智能体时可查阅三种响应，列表和历史查询仍仅展示 JSON', () => {
+test('文档独立于当前发布配置，运行记录与审批接口说明如何继续接收 SSE', () => {
   for (const operation of operations) {
     const html = renderToStaticMarkup(<Documentation operation={operation} base={base} />)
     assert.doesNotMatch(html, /当前发布/)
-    assert.equal(html.includes('text/event-stream'), operation.id === 'run')
-    assert.equal(html.includes('run.completed'), operation.id === 'run')
+    assert.equal(html.includes('text/event-stream'), operation.id !== 'list')
+    assert.equal(html.includes('run.completed'), operation.id !== 'list')
     assert.equal(html.includes('HTTP 202'), operation.id === 'run')
+    if (operation.id !== 'decide' && operation.id !== 'result') continue
+    assert.match(html, /Accept<\/code><small>请求头 · 选填.*text\/event-stream; progress=steps, application\/json/)
+    assert.match(html, /原运行的发布快照.*非流式.*JSON.*Content-Type/)
+    assert.match(html, /重连时清空旧预览.*message\.delta.*run\.completed.*data\.answer.*run\.waiting_approval.*run\.failed/)
+    if (operation.id === 'decide') {
+      assert.match(html, /拒绝时始终返回 JSON/)
+      assert.match(html, /本次 POST 响应.*agents:run.*runs:approve.*无需.*request_id.*轮询.*command_id.*不会重复执行/)
+    } else {
+      assert.match(html, /普通查询默认返回 JSON/)
+      assert.match(html, /发起 GET.*只需.*runs:read/)
+    }
+    const example = html.match(/恢复 SSE 示例 · HTTP 200.*?<pre[^>]*>(.*?)<\/pre>/s)![1].replace(/&quot;/g, '"')
+    const events = example.trim().split('\n\n').map(line => JSON.parse(line.slice('data: '.length)))
+    assert.equal(events[0].type, 'run.started')
+    assert.match(events[0].data.run_id, /^[1-9]\d*$/)
+    assert.deepEqual(events.find(e => e.type === 'run.progress')?.data, { run_id: events[0].data.run_id, completed_steps: 2 })
+    const last = events[events.length - 1]
+    assert.equal(last.type, 'run.completed')
+    assert.equal(last.data.run_id, events[0].data.run_id)
+    assert.equal(last.data.conversation_id, events[0].data.conversation_id)
+    assert.ok(last.data.answer)
   }
 })
 
@@ -98,9 +131,92 @@ test('两类智能体的异步示例都支持续聊与查询，历史记录可�
   const result = operations.find(op => op.id === 'result')!
   const html = renderToStaticMarkup(<Documentation operation={result} base={base} />)
   assert.match(html, /旧记录可能缺少会话 ID/)
+  assert.match(html, /waiting_approval/)
+  assert.match(html, /data\.approvals/)
   const response = JSON.parse(html.match(/<pre[^>]*>(.*?)<\/pre>/s)![1].replace(/&quot;/g, '"'))
   assert.match(response.data.run_id, /^[1-9]\d*$/)
   assert.ok(response.data.answer && response.data.conversation_id)
+})
+
+test('调用和运行记录的等待响应直接提供 MCP 审批项，决定回执对应同一次调用', () => {
+  function reference(id: 'run' | 'result' | 'decide') {
+    const operation = operations.find(op => op.id === id)!
+    const html = renderToStaticMarkup(<Documentation operation={operation} base={base} />)
+    const grants = html.match(/<dt>所需权限<\/dt><dd>(.*?)<\/dd>/s)![1]
+    if (id === 'decide') {
+      assert.match(grants, /runs:approve/)
+      assert.match(grants, /agents:run/)
+      assert.match(html, /run_id<\/code><small>路径 · 必填/)
+      assert.doesNotMatch(html, /query<\/code><small>|request_id<\/code><small>/)
+    } else {
+      assert.doesNotMatch(grants, /runs:approve/)
+      assert.match(html, /agents:run.*runs:approve.*data\.approvals/)
+      assert.match(html, /未授权.*不返回/)
+      assert.match(html, /Unix.*秒/)
+    }
+    assert.match(html, /待我审批/)
+    assert.match(html, /runs:read/)
+    assert.doesNotMatch(html, /查询待审批项/)
+    const examples = [...html.matchAll(/<pre[^>]*>(.*?)<\/pre>/gs)]
+    const response = JSON.parse(examples[id === 'decide' ? 0 : examples.length - 1][1].replace(/&quot;/g, '"'))
+    assert.equal(response.status, 0)
+    assert.match(response.data.run_id, /^[1-9]\d*$/)
+    return { html, data: response.data }
+  }
+  const pending = reference('run')
+  assert.match(pending.html, /run\.waiting_approval<\/code><\/td><td>.*data\.approvals/)
+  assert.equal(pending.data.status, 'waiting_approval')
+  assert.match(pending.data.conversation_id, /^[1-9]\d*$/)
+  assert.equal('answer' in pending.data, false)
+  assert.equal('error_code' in pending.data, false)
+  assert.deepEqual(reference('result').data, pending.data)
+  const [confirm, admin] = pending.data.approvals
+  assert.equal(confirm.policy, 'confirm')
+  assert.equal(confirm.can_approve, true)
+  assert.equal(admin.policy, 'admin')
+  assert.equal(admin.can_approve, false)
+  for (const item of [confirm, admin]) {
+    assert.match(item.approval_id, /^[1-9]\d*$/)
+    assert.equal(item.revision, 1)
+    assert.match(item.effect, /^(read|write)$/)
+    assert.ok(item.tool_name && Array.isArray(item.argument_keys))
+    assert.ok(Number.isInteger(item.expires_at) && item.expires_at > 0 && item.expires_at < 1e11)
+    assert.equal('arguments' in item, false)
+  }
+  const decision = reference('decide')
+  assert.match(decision.html, /data\.approvals/)
+  assert.match(decision.html, /approval_id<\/code><small>路径 · 必填/)
+  for (const field of ['command_id', 'expected_revision', 'decision']) {
+    assert.ok(decision.html.includes(field + '</code><small>正文 · 必填'))
+  }
+  assert.match(decision.html, /原样重试/)
+  assert.match(decision.html, /approved/)
+  assert.deepEqual(decision.data, { run_id: pending.data.run_id, approval_id: confirm.approval_id, status: 'rejected' })
+})
+
+test('MCP 审批示例提示替换运行和审批标识，未选择决定时展示拒绝示例', () => {
+  const list = renderToStaticMarkup(<Examples id="result" base={base} params={emptyParams} />)
+  assert.match(list, /<code>RUN_ID<\/code>/)
+  assert.doesNotMatch(list, /APPROVAL_ID|未填写问题/)
+  const decide = renderToStaticMarkup(<Examples id="decide" base={base} params={emptyParams} />)
+  assert.match(decide, /<code>RUN_ID<\/code>/)
+  assert.match(decide, /<code>APPROVAL_ID<\/code>/)
+  assert.match(decide, /拒绝/)
+  assert.match(decide, /&quot;decision&quot;:\s*&quot;reject&quot;/)
+  assert.doesNotMatch(decide, /未填写问题/)
+  const approved = renderToStaticMarkup(<Examples id="decide" base={base} params={{
+    ...emptyParams, appId: '12', runId: '34', approvalId: '56', decision: 'approve', revision: '1', commandId: 'review-123',
+  }} />)
+  assert.ok(approved.includes(base + '/agents/12/runs/34/approvals/56'))
+  assert.match(approved, /&quot;decision&quot;:\s*&quot;approve&quot;/)
+  assert.match(approved, /Accept: text\/event-stream, application\/json/)
+  assert.doesNotMatch(approved, /RUN_ID|APPROVAL_ID|示例使用/)
+  const params = { ...emptyParams, appId: '12', mode: 'harness' as const, stream: true }
+  const run = renderToStaticMarkup(<Examples id="run" base={base} params={params} />)
+  assert.match(run, /cURL · 恢复 SSE.*Accept: text\/event-stream; progress=steps, application\/json/s)
+  const resumed = renderToStaticMarkup(<Examples id="result" base={base} params={{ ...params, resumeStream: true }} />)
+  assert.match(resumed, /Content-Type.*Accept: text\/event-stream; progress=steps, application\/json/s)
+  for (const json of [list, decide]) assert.doesNotMatch(json, /Accept: text\/event-stream/)
 })
 
 test('错误码区分 Harness 会话不可访问、上轮未结束与重复请求标识', () => {
@@ -108,6 +224,130 @@ test('错误码区分 Harness 会话不可访问、上轮未结束与重复请�
   assert.match(html, /404<\/dt><dd>[^<]*会话 ID/)
   assert.match(html, /409<\/dt><dd>[^<]*原样重试[^<]*request_id[^<]*inputs[^<]*等待上一轮结束/)
   assert.match(html, /422<\/dt><dd>[^<]*request_id[^<]*首尾空白/)
+  assert.match(html, /403<\/dt><dd>[^<]*管理员/)
+  assert.match(html, /409<\/dt><dd>[^<]*运行记录/)
+  assert.match(html, /422<\/dt><dd>[^<]*expected_revision/)
+  assert.match(html, /approval_rejected/)
+  assert.match(html, /approval_expired/)
+})
+
+test('调用、查询和错误码说明 MCP 服务端错误字段，区分查询 HTTP 200 与工具失败', () => {
+  const doc = (id: 'run' | 'result') => renderToStaticMarkup(
+    <Documentation operation={operations.find(op => op.id === id)!} base={base} />,
+  )
+  const result = doc('result')
+  for (const html of [doc('run'), result, renderToStaticMarkup(<ErrorCodes />)]) {
+    for (const field of ['error_message', 'tool_name', 'mcp_http_status', 'mcp_rpc_code']) {
+      assert.ok(html.includes('data.' + field), field)
+    }
+    assert.match(html, /needs_reconciliation/)
+  }
+  const example = result.match(/MCP 调用失败示例 · HTTP 200.*?<pre[^>]*>(.*?)<\/pre>/s)![1]
+  const { status, data } = JSON.parse(example.replace(/&quot;/g, '"'))
+  assert.equal(status, 0)
+  assert.equal(data.status, 'failed')
+  assert.equal(data.error_code, 'mcp_error')
+  assert.equal(data.mcp_http_status, 429)
+  assert.ok(data.tool_name && data.error_message)
+})
+
+test('MCP 错误以可复制的纯文本独立展示，保留响应正文，兼容无详情记录', () => {
+  const failure: DebugResponse = {
+    httpStatus: 200, elapsedMs: 9, outcome: 'failed', status: 'failed', text: '{"error_code":"mcp_error"}',
+    mcpError: { message: '请求失败\n<script>内容</script>', toolName: 'read_report', httpStatus: 429, rpcCode: 0 },
+  }
+  const render = (response: DebugResponse) => renderToStaticMarkup(
+    <CallResult id="result" busy={false} failure="" response={response} />,
+  )
+  const html = render(failure)
+  assert.match(html, /调用失败.*HTTP 200.*MCP 服务端错误.*read_report.*上游 HTTP 429.*JSON-RPC 0/)
+  assert.match(html, /aria-label="复制MCP 错误信息"/)
+  assert.match(html, /请求失败\n&lt;script&gt;内容&lt;\/script&gt;.*响应正文.*mcp_error/)
+  assert.doesNotMatch(html, /<script>|调用成功|沿用会话追问/)
+  assert.match(render({ ...failure, status: 'needs_reconciliation' }), /写入结果待核对.*避免重复执行/s)
+  const old = render({ ...failure, mcpError: undefined })
+  assert.doesNotMatch(old, /MCP 服务端错误/)
+  assert.match(old, /调用失败.*响应正文.*mcp_error/)
+})
+
+test('API 调试展示待审批入口与查询操作，禁止将待审批提示为调用失败或允许继续追问', () => {
+  for (const [id, httpStatus, stream] of [['run', 202, false], ['run', 200, true], ['result', 200, false]] as const) {
+    const response: DebugResponse = {
+      httpStatus, stream, elapsedMs: 7, outcome: 'pending', status: 'waiting_approval', runId: '456', conversationId: '789', text: '{}',
+    }
+    const view = (canRead: boolean) => renderToStaticMarkup(
+      <CallResult id={id} response={response} busy={false} failure=""
+        continueChat={() => {}} queryRun={canRead ? () => {} : undefined} />,
+    )
+    const result = view(true)
+    assert.match(result, /等待审批/)
+    assert.match(result, /href="\/mcp\/approvals"/)
+    assert.match(result, /签发人.*管理员/)
+    assert.match(result, /runs:approve/)
+    assert.doesNotMatch(result, /查询待审批项|填写审批决定/)
+    assert.match(result, stream ? /456.*恢复 SSE/ : /456.*查询/)
+    assert.doesNotMatch(result, /调用成功|调用失败|沿用会话追问|异步 JSON/)
+    assert.match(view(false), /runs:read/)
+    assert.doesNotMatch(view(false), /带入运行 ID 查询结果|再次查询|恢复 SSE/)
+  }
+})
+
+test('调试器只允许带入可确认的审批项，批准回执不作为智能体最终回答', () => {
+  const item = { revision: 1, expires_at: 2100000000, argument_keys: ['sku'], effect: 'write' as const }
+  const result: DebugResponse = { runId: '42', text: '{}', elapsedMs: 9, httpStatus: 200, outcome: 'success' }
+  for (const [id, httpStatus, stream] of [['run', 202, false], ['run', 200, true], ['result', 200, false]] as const) {
+    const list = renderToStaticMarkup(<CallResult id={id} busy={false} failure="" chooseApproval={() => {}}
+      response={{ ...result, httpStatus, stream, status: 'waiting_approval', outcome: 'pending', conversationId: '88', approvals: [
+        { ...item, approval_id: '101', tool_name: 'save', policy: 'confirm', can_approve: true },
+        { ...item, approval_id: '102', tool_name: 'publish', policy: 'admin', can_approve: false },
+      ] }} />)
+    assert.equal(list.match(/填写审批决定/g)?.length, 1)
+    assert.match(list, /save.*101.*填写审批决定/)
+    assert.match(list, /publish.*管理员.*待我审批/)
+    assert.doesNotMatch(list, /查询待审批项|调用成功|沿用会话追问/)
+  }
+  const done = renderToStaticMarkup(<CallResult id="decide" busy={false} failure="" queryRun={() => {}}
+    continueChat={() => {}} response={{ ...result, status: 'approved' }} />)
+  assert.match(done, /已批准.*查询运行记录/)
+  assert.doesNotMatch(done, /调用成功|沿用会话追问/)
+})
+
+test('审批和查询续接 SSE 时显示最终回答、后续审批或中断恢复操作', () => {
+  const started = { stream: true, runId: '42', conversationId: '88', elapsedMs: 9, httpStatus: 200 }
+  const preview = renderToStaticMarkup(<CallResult id="run" busy failure=""
+    response={{ ...started, outcome: 'pending', status: 'running', completedSteps: 9, text: '**增量**' }} />)
+  assert.match(preview, /正在接收.*流式 SSE.*已完成 9 步.*<strong>增量<\/strong>/)
+  assert.doesNotMatch(preview, /调用成功|沿用会话追问|run.completed|复制回答|<details/)
+  const answer = '**最终回答**\n\n<script>abc</script> ![图片](https://example.com/track) [跳转](javascript:bad)'
+  const events = 'data: {"type":"message.delta"}\n\ndata: {"type":"run.completed"}\n\n'
+  for (const id of ['run', 'decide', 'result'] as const) {
+    const html = renderToStaticMarkup(<CallResult id={id} busy={false} failure="" continueChat={() => {}}
+      response={{ ...started, outcome: 'success', status: 'succeeded', text: '{}', answer, events }} />)
+    assert.match(html, /调用成功.*流式 SSE.*复制回答.*<strong>最终回答<\/strong>.*<details[^>]*>.*复制SSE 事件.*message\.delta.*run\.completed/s)
+    assert.match(html, /沿用会话追问/)
+    assert.doesNotMatch(html, /<details[^>]*open|<img|<script>|href="javascript:|已批准|已拒绝|查询运行记录|再次查询|恢复 SSE/)
+  }
+  for (const id of ['decide', 'result'] as const) {
+    const render = (extra: Partial<DebugResponse>, canRead = true) => renderToStaticMarkup(
+      <CallResult id={id} busy={false} failure="" continueChat={() => {}} chooseApproval={() => {}}
+        queryRun={canRead ? () => {} : undefined} response={{
+          ...started, text: '{}', outcome: 'success', status: 'succeeded', ...extra,
+        }} />,
+    )
+    const another: Partial<DebugResponse> = { status: 'waiting_approval', outcome: 'pending', text: '{}', approvals: [{
+      approval_id: '102', revision: 2, tool_name: 'second', effect: 'read', policy: 'confirm',
+      argument_keys: [], can_approve: true, expires_at: 2100000000,
+    }] }
+    assert.match(render(another), /填写审批决定.*恢复 SSE/)
+    const waiting = render(another, false)
+    assert.match(waiting, /等待审批.*second.*填写审批决定.*流式响应/)
+    assert.doesNotMatch(waiting, /runs:read|恢复 SSE|已拒绝|调用成功|沿用会话追问/)
+    const interrupted = { outcome: 'failed' as const, status: 'failed', interrupted: true, text: '响应流中断' }
+    assert.match(render(interrupted), /接收中断.*恢复 SSE/)
+    assert.doesNotMatch(render(interrupted, false), /恢复 SSE/)
+    if (id === 'decide') assert.match(render(interrupted, false), /command_id.*原样重试/)
+    assert.doesNotMatch(render({ ...interrupted, interrupted: false }), /恢复 SSE|已拒绝|沿用会话追问/)
+  }
 })
 
 test('仅有效异步受理允许带入查询，缺权限提醒，未完成可再次查询，成功才可追问', () => {

@@ -30,7 +30,7 @@ export function ScriptSummary({ request }: { request: Pick<Approval, 'skill_path
   </div>
 }
 
-type Request = Pick<Approval, 'skill_path' | 'skill_scope' | 'id' | 'revision' | 'role_name' | 'connection_name' | 'tool_name' | 'effect'>
+type Request = Pick<Approval, 'origin' | 'skill_path' | 'skill_scope' | 'id' | 'revision' | 'role_name' | 'connection_name' | 'tool_name' | 'effect'>
 export function ApprovalActions({ workspace, request, refresh, disabled }: {
   workspace: string
   request: Request
@@ -105,7 +105,8 @@ export function ApprovalActions({ workspace, request, refresh, disabled }: {
     {error && <div role="alert">{error}</div>}
     {decision && !disabled && createPortal(<ConfirmDialog open variant={approve ? 'primary' : 'danger'}
       title={script ? (approve ? '允许在隔离沙箱运行脚本？' : '拒绝运行脚本？') : approve ? '批准本次工具调用？' : '拒绝本次工具调用？'}
-      description={'「' + request.role_name + '」申请调用「' + (request.connection_name ? request.connection_name + ' / ' : '') + request.tool_name + '」。' +
+      description={(request.origin === 'api' ? '此任务来自外部 API。' : '') +
+        '「' + request.role_name + '」申请调用「' + (request.connection_name ? request.connection_name + ' / ' : '') + request.tool_name + '」。' +
         (script && approve ? request.skill_path + (remember ? '。在' + scopes[request.skill_scope!] + '内记住同一版本的授权，可在个人技能中撤销。' : '。仅允许执行本次。') :
           approve ? request.effect === 'read' ? '此操作为只读。' : '此操作可能修改外部数据。' : '拒绝后将不执行此请求。')}
       confirmText={approve ? '确认批准' : '确认拒绝'} cancelText="返回" loading={busy}
@@ -128,6 +129,7 @@ export function ApprovalList({ workspace }: { workspace: string }) {
       if (controller.signal.aborted) return
       if (!Array.isArray(rows) || rows.some(row =>
         !row || typeof row.id !== 'string' || !row.id || !Number.isSafeInteger(row.revision) || !Number.isSafeInteger(row.expires_at) ||
+        (row.origin != null && row.origin !== 'api') ||
         (row.connection_name != null && typeof row.connection_name !== 'string') ||
         (row.auth_mode != null && !['personal', 'service'].includes(row.auth_mode)) ||
         ![row.role_name, row.tool_name, row.run_id, row.app_id].every(v => typeof v === 'string') ||
@@ -150,11 +152,12 @@ export function ApprovalList({ workspace }: { workspace: string }) {
         <h2>暂无待审批请求</h2><p>需要你确认的工具调用会显示在这里。</p>
       </div> :
         items.map(row => <article className="mcp-card mcp-pending" key={row.id + ':' + row.revision}>
-          <h2>{row.tool_name}<span className="mcp-state">{policyLabels[row.policy]}</span></h2>
+          <h2>{row.tool_name}<span className="mcp-state">{row.origin === 'api' && row.policy === 'confirm'
+            ? '由 API Key 签发人确认' : policyLabels[row.policy]}</span></h2>
           {row.skill_path && <><strong>{row.connection_name}</strong><ScriptSummary request={row} /></>}
           {!row.skill_path && row.connection_name && <p>{row.connection_name} · {row.auth_mode === 'personal' ? '个人凭据' : '服务账号'}</p>}
           <p>{row.role_name} · {row.effect === 'write' ? '写入' : '只读'} · {new Date(row.expires_at * 1000).toLocaleString()} 到期</p>
-          <p>智能体 {row.app_id} · 运行 {row.run_id}</p>
+          <p>{row.origin === 'api' && <strong>外部 API · </strong>}智能体 {row.app_id} · 运行 {row.run_id}</p>
           <ArgumentSummary keys={row.argument_keys} digest={row.argument_digest} />
           <ApprovalActions workspace={workspace} request={row} refresh={reload} />
         </article>)}

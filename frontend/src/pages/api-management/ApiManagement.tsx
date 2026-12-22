@@ -183,7 +183,7 @@ function WorkspaceAPI({ workspace, docs }: { workspace: string; docs: boolean })
       <button className="btn btn-secondary btn-sm" type="button" onClick={reload}>重新加载</button>
     </div>}
     {!catalog && !error && <p role="status">正在加载…</p>}
-    {catalog && (docs ? <ApiDocs catalog={catalog} reload={reload} /> : !catalog.can_manage ? <div className="resource-empty">
+    {catalog && (docs ? <ApiDocs workspace={workspace} catalog={catalog} reload={reload} /> : !catalog.can_manage ? <div className="resource-empty">
       <span className="resource-icon"><LockKeyhole size={28} /></span><h2>联系工作空间管理员获取授权</h2>
       <p>仅工作空间所有者和管理员可以查看和管理 API Key。</p>
       <Link to="/api-management/docs"><BookOpen size={16} />查看文档与调试</Link>

@@ -57,10 +57,11 @@ export default function ConnectionDialog({ workspace, edit, busy, error, close, 
     service.auth_type !== auth || service.api_key_header !== headerName)
   const configured = !!service?.credential_configured && !reset
   const title = preview ? '同步工具预览' : tool ? '工具策略' : personal ? '我的凭据' : service ? '编辑 MCP 服务' : '添加 MCP 服务'
-  const warning = reset ? '修改服务地址、调用身份或认证设置会清除已有凭据和工具，需重新同步并审核工具，再更新智能体绑定。'
-    : edit.kind === 'connection' && service && token ? '更换服务凭据会使现有工具和绑定失效，需要重新同步并审核。'
+  const rebind = '旧绑定将失效，依赖这些工具的智能体将无法启动。请重新同步并启用工具，在编排中替换旧绑定并重新发布。'
+  const warning = reset ? '修改服务地址、调用身份或认证设置会清除原有凭据和工具。' + rebind
+    : edit.kind === 'connection' && service && token ? '提交新服务凭据会重置工具列表。' + rebind
     : clear ? '清除后，依赖此凭据的调用可能失败。'
-      : tool?.enabled && policy === 'auto' && effect === 'write' ? '此工具可在无需确认的情况下修改外部数据。' : ''
+    : tool?.enabled && policy === 'auto' && effect === 'write' ? '此工具可在无需确认的情况下修改外部数据。' : ''
 
   useLayoutEffect(() => {
     const dialog = ref.current!
@@ -123,6 +124,8 @@ export default function ConnectionDialog({ workspace, edit, busy, error, close, 
           </div>
           <div className="mcp-warning">
             <p>选择「确认同步」时，新增和变更的工具默认停用，其他工具保留原策略。移除的工具将不可用。</p>
+            {!!(preview.changed.length || preview.removed.length) &&
+              <p>绑定了变更或移除工具的智能体可能无法启动。请重新审核并启用变更的工具，或在编排中移除失效绑定并重新发布。</p>}
             {enableAdded && <p>「同步并启用新增工具」只启用本次新增的工具，调用时默认由发起人确认。变更的工具仍需重新审核。</p>}
           </div>
         </>}
@@ -185,19 +188,22 @@ export default function ConnectionDialog({ workspace, edit, busy, error, close, 
             <label htmlFor="mcp-effect">操作类型</label>
             <Select id="mcp-effect" aria-label="操作类型" value={effect} onChange={v => { setEffect(v as Effect); setChecked(false) }}
               options={[{ value: 'write', label: '写入' }, { value: 'read', label: '只读' }]} />
-            <small>可能修改外部数据时请选择写入。</small>
+            <small>只读和写入都可运行。搜索、查询可选只读。可能修改外部数据时请选择写入，结果不明时需人工核对，系统不会自动重发。</small>
           </div>
           <div className="form-group">
             <label htmlFor="mcp-policy">调用策略</label>
             <Select id="mcp-policy" aria-label="调用策略" value={policy} onChange={v => { setPolicy(v as Policy); setChecked(false) }}
               options={Object.entries(policyLabels).map(([value, label]) => ({ value, label }))} />
-            <small>{tool.enabled ? '保存后，已绑定该工具的智能体会自动使用最新策略，无需重新发布。' : '保存策略后工具仍为停用状态，可在工具列表中启用。'}</small>
+            <small>{!tool.enabled ? '保存策略后工具仍为停用状态，可在工具列表中启用。'
+              : policy === 'deny' ? '禁止调用后，绑定此工具的智能体将无法启动。恢复允许调用的策略后即可继续使用原绑定。'
+              : '仅修改操作类型或调用策略，无需重新绑定或发布。新调用使用最新设置。'}</small>
+            {(policy !== tool.policy || effect !== tool.effect) && <small>变更后，按原设置生成的待执行调用及审批将失效。</small>}
           </div>
         </>}
         {edit.kind === 'connection' && <Checkbox label="启用服务" checked={enabled}
           onChange={value => { setEnabled(value); setChecked(false) }} />}
         {edit.kind === 'connection' && service && !warning && service.enabled !== enabled && !!service.tools.length &&
-          <small>{enabled ? '启用后，各工具将按当前策略提供服务。' : '停用后，所有智能体都将无法调用该服务的工具。'}</small>}
+          <small>{enabled ? '启用后，各工具将按当前策略提供服务。' : '停用后，绑定该服务工具的智能体将无法启动。恢复服务后可继续使用原绑定。'}</small>}
       </fieldset></div>
       {warning && <div className="mcp-warning"><p>{warning}</p>
         <Checkbox label="我已确认上述影响" disabled={busy} checked={checked} onChange={setChecked} />

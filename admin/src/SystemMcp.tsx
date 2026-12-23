@@ -60,9 +60,10 @@ function ConnectionEditor({ row, credential, changed, close }: Handlers & { row?
   const missingToken = needsToken && !clear && !token && (credential || !configured)
   const dirty = reset || !!token || clear || name !== (row?.name ?? '') || enabled !== (row?.enabled ?? true) ||
     (!row && authType !== 'none')
-  const warning = reset ? '变更服务地址、调用身份、认证方式或请求头将清除已有凭据和工具。请重新同步、审核工具，并在智能体中重新绑定。'
+  const rebind = '旧绑定将失效，依赖这些工具的智能体将无法启动。请重新同步并启用工具，通知智能体所有者在编排中替换旧绑定并重新发布。'
+  const warning = reset ? '变更服务地址、调用身份、认证方式或请求头将清除已有凭据和工具。' + rebind
     : credential ? clear ? '清除后，后台测试连接或同步工具前需重新设置发现凭据。' : ''
-      : row && token ? '变更服务凭据会使现有工具和绑定失效。请重新同步、审核工具，并在智能体中重新绑定。'
+      : row && token ? '提交新服务凭据会重置工具列表。' + rebind
         : row && enabled !== row.enabled && row.tools.length
           ? serviceAvailability(enabled, audience) + serviceChangeHint(enabled) : ''
 
@@ -85,7 +86,8 @@ function ConnectionEditor({ row, credential, changed, close }: Handlers & { row?
       ...(customHeader ? { api_key_header: headerName } : {}),
       ...(needsToken && token ? { token } : {}),
     }, row)
-    changed(row ? scopeLabel + ' MCP 服务已保存' : '服务已添加，请同步并审核工具')
+    changed(row?.tools.length && (reset || token) ? '服务已保存，原工具绑定已失效。请同步并启用工具，通知智能体所有者重新绑定并发布。'
+      : row ? scopeLabel + ' MCP 服务已保存' : '服务已添加，请同步并审核工具')
   }
 
   return <CatalogDialog title={credential ? '设置发现凭据' : (row ? '编辑' : '添加') + scopeLabel + ' MCP 服务'}
@@ -166,13 +168,14 @@ function ToolEditor({ row, tool, close, save }: {
     </details>
     <div className="field">操作类型
       <Select label="操作类型" value={effect} options={options(effects)} onChange={value => setEffect(value as Tool['effect'])} />
+      <small>只读和写入都可运行。可能修改外部数据时请选择写入，结果不明时需人工核对，系统不会自动重发。</small>
     </div>
     <div className="field">调用策略
       <Select label="调用策略" value={policy} options={options(policies)} onChange={value => setPolicy(value as Tool['policy'])} />
     </div>
-    {policy === 'deny' ? <p className="hint">当前策略禁止调用，即使启用工具也无法执行。</p> :
+    {policy === 'deny' ? <p className="hint">当前策略禁止调用，即使启用工具，绑定它的智能体也无法启动。</p> :
       !tool.enabled && <p className="hint">保存策略后工具仍为停用状态，可在工具清单中启用。</p>}
-    <p className="hint">已绑定的智能体从下一轮模型调用起自动使用新策略，无需重新绑定或发布。按旧策略生成的待执行调用及其审批将失效。</p>
+    <p className="hint">仅修改操作类型或调用策略，无需重新绑定或发布。按旧策略生成的待执行调用及其审批将失效。</p>
   </CatalogDialog>
 }
 

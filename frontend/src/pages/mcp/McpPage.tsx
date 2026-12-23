@@ -5,7 +5,7 @@ import { useAuth } from '@/contexts/AuthContext'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
 import { harnessFailure } from '@/api/harness'
-import { authLabels, mcpApi, policyLabels, type Catalog, type Connection, type McpTool, type SyncPreview } from '@/api/mcp'
+import { authLabels, mcpApi, policyLabels, toolAvailable, type Catalog, type Connection, type McpTool, type SyncPreview } from '@/api/mcp'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { showToast } from '@/utils/toast'
 import ConnectionDialog, { type Edit } from './ConnectionDialog'
@@ -31,7 +31,7 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [edit, setEdit] = useState<Edit>()
-  const [confirmEnable, setConfirmEnable] = useState<{ row: Connection; tool: McpTool }>()
+  const [confirmToggle, setConfirmToggle] = useState<{ row: Connection; tool: McpTool }>()
   const [busy, setBusy] = useState(false)
   const [refresh, setRefresh] = useState(0)
   const locked = useRef(false)
@@ -94,7 +94,9 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
       setEdit(undefined)
       if (operation === 'toggle') return
       if (edit?.kind !== 'policy') setQuery('')
-      const message = operation === 'enableAdded' && edit?.kind === 'sync' ? '已同步并启用 ' + edit.preview.added.length + ' 个新增工具'
+      const message = edit?.kind === 'connection' && service?.tools.length && !result.tools.length
+        ? '服务已保存，原工具绑定已失效。请同步并启用工具，在编排中重新绑定并发布。'
+        : operation === 'enableAdded' && edit?.kind === 'sync' ? '已同步并启用 ' + edit.preview.added.length + ' 个新增工具'
         : edit?.kind === 'sync' ? '已同步 ' + result.tools.length + ' 个工具，请核对调用策略' : '已保存'
       showToast(message, 'success')
     } catch (e) {
@@ -109,15 +111,15 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
       locked.current = false
       if (mounted.current) {
         setBusy(false)
-        setConfirmEnable(undefined)
+        setConfirmToggle(undefined)
       }
     }
   }
 
   function toggleTool(row: Connection, tool: McpTool, confirmed = false) {
     if (!canManage || row.scope !== 'workspace' || locked.current) return
-    if (!confirmed && !tool.enabled && tool.policy === 'auto' && tool.effect === 'write') {
-      setConfirmEnable({ row, tool })
+    if (!confirmed && (toolAvailable(row, tool) || (!tool.enabled && tool.policy === 'auto' && tool.effect === 'write'))) {
+      setConfirmToggle({ row, tool })
       return
     }
     void perform(() => client.configure(row, tool.id, { enabled: !tool.enabled }), row, 'toggle')
@@ -217,10 +219,13 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
       })}
       {edit && <ConnectionDialog workspace={workspace} edit={edit} busy={busy} error={error}
         close={() => open()} submit={(action, enableAdded) => void perform(action, edit.service, enableAdded ? 'enableAdded' : undefined)} />}
-      {confirmEnable && <ConfirmDialog open title="启用自动写入工具？" confirmText="确认启用" loading={busy}
-        description={confirmEnable.row.name + ' 的「' + confirmEnable.tool.name + '」已设为自动执行。启用后，智能体无需确认即可修改外部数据。'}
-        onCancel={() => setConfirmEnable(undefined)}
-        onConfirm={() => toggleTool(confirmEnable.row, confirmEnable.tool, true)} />}
+      {confirmToggle && <ConfirmDialog open title={confirmToggle.tool.enabled ? '停用 MCP 工具？' : '启用自动写入工具？'}
+        confirmText={confirmToggle.tool.enabled ? '确认停用' : '确认启用'} loading={busy}
+        description={confirmToggle.row.name + ' 的「' + confirmToggle.tool.name + '」' + (confirmToggle.tool.enabled
+          ? '停用后，绑定它的智能体将无法启动，待执行的调用及审批将失效。重新启用后可继续使用原绑定。'
+          : '已设为自动执行。启用后，智能体无需确认即可修改外部数据。')}
+        onCancel={() => setConfirmToggle(undefined)}
+        onConfirm={() => toggleTool(confirmToggle.row, confirmToggle.tool, true)} />}
     </>}
   </div>
 }

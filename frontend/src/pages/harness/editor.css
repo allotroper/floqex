@@ -285,6 +285,8 @@
 .he-params small { white-space:normal; line-height:1.6; }
 .he-param small { color:var(--color-error); grid-column:1 / -1; }
 .he-link { color:var(--color-accent-light); margin-top:8px; }
+.he-notice .he-link { margin:0; flex:none; }
+.he-group h3 button small[data-warning=true] { color:var(--color-error); }
 .he-answer { font-size:14px; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.8; }
 .he-answer h3 { font-size:13px; color:var(--color-text-muted); margin-bottom:4px; }
 .he-mobile, .he-fields .he-mobile-path { display:none; }

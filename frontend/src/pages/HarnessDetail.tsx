@@ -14,6 +14,7 @@ import PublishMenu from '@/components/PublishMenu'
 import ApiResponseMode from '@/components/ApiResponseMode'
 import Select from '@/components/Select'
 import RoleSettings, { invalidField, sameSettings, type RolePanel } from './harness/RoleSettings'
+import { bindingIssue, useMcpCatalog } from './harness/McpBindings'
 import NodeFields, { nodeIDs } from './harness/NodeFields'
 import RoleGraph from './harness/RoleGraph'
 import NodeID from './harness/NodeID'
@@ -101,6 +102,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   const [reload, setReload] = useState(0)
   const [showPlazaLink, setShowPlazaLink] = useState(false)
   const [query, setQuery] = useState('')
+  const roles = draft ? [draft.root_role, ...draft.roles] : []
+  const hasTools = roles.some(r => r.mcp_bindings?.length)
+  const mcp = useMcpCatalog(workspace, hasTools || !!rolePanels.get(selected)?.expanded?.tools, reload)
   const catalog = useWorkflows(workspace, app, 'catalog', true, reload)
   const manual = useManualWorkflow(manualMenu(draft?.workflows, catalog.items))
   const resetManual = manual.reset
@@ -191,7 +195,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   </div>
   const data = draft
   const saveBeforePublish = dirty || data.include_steps === undefined
-  const roles = [data.root_role, ...data.roles]
+  const affected = roles.filter(r => r.mcp_bindings?.some(b => bindingIssue(mcp.tools, b)))
   const role = roles.find(r => r.id === selected) ?? data.root_role
   const root = role.id === 'root'
   const hasDelegations = data.delegations.some(edge => edge.from === role.id) ||
@@ -241,6 +245,13 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   function select(id: string) {
     setSelected(id)
     setPanel('role')
+  }
+
+  function inspectTools(id: string) {
+    const state = rolePanels.get(id)
+    select(id)
+    changePanel(id, { ...state, expanded: { ...state?.expanded, tools: true } })
+    requestAnimationFrame(() => inspector.current?.querySelector<HTMLElement>('.he-mcp [role=alert]')?.focus())
   }
 
   function add(preset?: Pick<Role, 'name' | 'prompt'>, point?: Point) {
@@ -453,6 +464,14 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
         </div>
       </header>
       {error && <div className="he-notice" role="alert">{error}</div>}
+      {affected.length > 0 && <div className="he-notice" role="alert">
+        <span>「{affected[0].name || '未命名角色'}」{affected.length > 1 && '等 ' + affected.length + ' 个角色'}的 MCP 工具不可用，当前编排无法运行。</span>
+        <button type="button" className="he-link" disabled={disabled}
+          onClick={() => switchView(() => inspectTools(affected[0].id))}>查看绑定</button>
+      </div>}
+      {hasTools && mcp.failed && <div className="he-notice" role="status">
+        无法检查 MCP 工具状态。<button type="button" className="he-link" onClick={mcp.refresh}>重试</button>
+      </div>}
       <nav className="he-mobile" aria-label="编辑视图">
         <button aria-pressed={panel === 'role'} onClick={() => switchView(() => setPanel('role'))}><Users size={15} />角色</button>
         <button aria-pressed={panel === 'graph' || panel === 'path' || panel === 'node'} onClick={() => switchView(() => setPanel('graph'))}><Network size={15} />编排画布</button>
@@ -593,6 +612,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
               {!role.follow_latest && <small>{role.version_id ? '已固定发布版本' : '保存时将固定当前发布版本'}</small>}
             </>}
             <RoleSettings key={role.id} role={role} workspace={workspace} providers={providers} setProviders={setProviders}
+              mcp={mcp} unavailable={affected.includes(role)}
               panel={rolePanel} changePanel={next => changePanel(role.id, next)} update={update} disabled={disabled}
               canAdd={data.roles.length < 16} onAdd={() => add()} />
           </fieldset>}

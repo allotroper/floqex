@@ -6,7 +6,7 @@ import type { Provider } from '@/api/workspace'
 import Checkbox from '@/components/Checkbox'
 import WorkspaceGroupedModelSelect from '@/components/WorkspaceGroupedModelSelect'
 import Section from './SettingsSection'
-import McpBindings from './McpBindings'
+import McpBindings, { type useMcpCatalog } from './McpBindings'
 import SkillBindings from '../skills/SkillBindings'
 
 const parameters = [
@@ -54,6 +54,8 @@ export function sameSettings(role: Role, saved?: Role) {
 
 interface SettingsProps {
   role: Role
+  mcp: ReturnType<typeof useMcpCatalog>
+  unavailable: boolean
   panel: RolePanel
   changePanel: (next: RolePanel) => void
   update: (patch: Partial<Role>) => void
@@ -65,7 +67,7 @@ interface SettingsProps {
   onAdd: () => void
 }
 
-export default function RoleSettings({ role, panel, changePanel, update, workspace, providers, setProviders, disabled, canAdd, onAdd }: SettingsProps) {
+export default function RoleSettings({ role, mcp, unavailable, panel, changePanel, update, workspace, providers, setProviders, disabled, canAdd, onAdd }: SettingsProps) {
   const root = role.id === 'root'
   const params = role.model_params
   const { expanded = {}, inputs = {} } = panel
@@ -136,8 +138,9 @@ export default function RoleSettings({ role, panel, changePanel, update, workspa
         <textarea rows={7} aria-label="角色指令" placeholder={root ? '描述目标、何时委派任务，以及如何汇总各角色的结果。' : '说明该角色负责什么，以及需要交付的结果。'}
           maxLength={16384} value={role.prompt} onChange={e => update({ prompt: e.target.value })} />
       </Section>
-      <Section title="MCP 工具" icon={Plug} {...group('tools')} summary={role.mcp_bindings?.length ? role.mcp_bindings.length + ' 个' : undefined}>
-        <McpBindings workspace={workspace} value={role.mcp_bindings ?? []}
+      <Section title="MCP 工具" icon={Plug} {...group('tools')} warning={unavailable}
+        summary={unavailable ? '工具不可用' : role.mcp_bindings?.length ? role.mcp_bindings.length + ' 个' : undefined}>
+        <McpBindings catalog={mcp} value={role.mcp_bindings ?? []}
           onChange={mcp_bindings => update({ mcp_bindings })} />
       </Section>
       <Section title="技能" icon={Sparkles} {...group('skills')} summary={role.skill_bindings?.length ? role.skill_bindings.length + ' 个' : undefined}>

@@ -210,16 +210,28 @@ func TestHarnessMCPBindings(t *testing.T) {
 	f := newTools(t, database(t))
 	b := f.bindings["lookup"]
 	c := f.config
-	for _, bad := range [][]mcp.Binding{{b, b}, {f.bindings["delete"]}, {{ConnectionID: "999", ToolID: b.ToolID, ToolVersionID: b.ToolVersionID}}, {{ConnectionID: b.ConnectionID, ToolID: b.ToolID, ToolVersionID: b.ToolVersionID, FollowLatest: true}}} {
+	for _, bad := range [][]mcp.Binding{
+		{b, b}, {f.bindings["delete"]},
+		{{ConnectionID: "999", ToolID: b.ToolID, ToolVersionID: b.ToolVersionID}},
+		{{ConnectionID: b.ConnectionID, ToolID: b.ToolID, ToolVersionID: "invalid"}},
+		{{ConnectionID: b.ConnectionID, ToolID: b.ToolID, ToolVersionID: b.ToolVersionID, FollowLatest: true}},
+	} {
 		c.RootRole.MCPBindings = bad
 		if _, err := cfg.Save(f.db, owner, c); !errors.Is(err, cfg.ErrInvalid) {
 			t.Fatal("invalid binding saved", err)
 		}
 	}
-	b.FollowLatest = true
-	b.ToolVersionID = ""
-	c.RootRole.MCPBindings = []mcp.Binding{b}
-	c = save(t, f.db, owner, c)
+	if _, err := f.reviewLookup("confirm", true); err != nil {
+		t.Fatal(err)
+	}
+	latest := mcp.Binding{ConnectionID: b.ConnectionID, ToolID: b.ToolID, FollowLatest: true}
+	for _, input := range []mcp.Binding{b, {ConnectionID: b.ConnectionID, ToolID: b.ToolID}, latest} {
+		c.RootRole.MCPBindings = []mcp.Binding{input}
+		c = save(t, f.db, owner, c)
+		if len(c.RootRole.MCPBindings) != 1 || c.RootRole.MCPBindings[0] != latest {
+			t.Fatal("saving a tool binding retained a fixed version")
+		}
+	}
 	c.RootRole.MCPBindings = nil
 	if _, err := cfg.Save(f.db, owner, c); !errors.Is(err, cfg.ErrInvalid) {
 		t.Fatal("legacy save erased binding")

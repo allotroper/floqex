@@ -30,7 +30,7 @@ func nowSeconds(tx *gorm.DB) (int64, error) {
 
 // All calls are prepared in memory. No step, invocation or outbox entry is
 // persisted until the complete round validates and fits in its checkpoint.
-func (a *agentState) planMCP(tx *gorm.DB, r model.Run, task, step string, slot int, c llm.Call) error {
+func (a *agentState) planMCP(tx *gorm.DB, r model.Run, task, step string, slot int, c llm.Call, offered []mcp.Binding) error {
 	parent := a.Tasks[task]
 	role, ok := a.role(parent.RoleID)
 	if !ok {
@@ -54,7 +54,7 @@ func (a *agentState) planMCP(tx *gorm.DB, r model.Run, task, step string, slot i
 		RunID: r.ID, TaskID: task, StepID: step, RoleID: role.ID, RoleName: role.Name,
 		Round: len(parent.History), Slot: slot, ServiceOnly: r.Origin == model.OriginAPI,
 	}
-	v, err := rt.Prepare(tx, origin, role.MCPBindings, c.Name, c.Arguments, now)
+	v, err := rt.Prepare(tx, origin, offered, c.Name, c.Arguments, now)
 	if err != nil {
 		return err
 	}
@@ -62,7 +62,16 @@ func (a *agentState) planMCP(tx *gorm.DB, r model.Run, task, step string, slot i
 	if v.Approval == rt.Pending {
 		status = WaitingApproval
 	}
-	data, _ := json.Marshal(stepInput{Task: task, Slot: slot})
+	in := stepInput{Task: task, Slot: slot}
+	// Existing checkpoints keep the admission-time version on the role.
+	// Record a subsequent change on this call, never on the shared role.
+	if !slices.Contains(role.MCPBindings, rt.Binding(v)) {
+		if !slices.ContainsFunc(role.MCPBindings, func(b mcp.Binding) bool { return b.Latest() == rt.Binding(v).Latest() }) {
+			return ErrDenied
+		}
+		in.MCPVersionID = v.ToolVersionID
+	}
+	data, _ := json.Marshal(in)
 	a.pending = append(a.pending, model.Step{ID: step, RunID: r.ID, Position: a.Steps, Kind: mcpStep, Effect: v.Effect, Input: string(data), Status: status})
 	a.invocations = append(a.invocations, v)
 	a.Steps++
@@ -110,7 +119,15 @@ func invocationArgs(tx *gorm.DB, r model.Run, step model.Step, v ledger.Invocati
 	}
 	t := a.Tasks[in.Task]
 	role, ok := a.role(v.RoleID)
-	if !ok || t == nil || t.Done || t.RoleID != role.ID || !slices.Contains(role.MCPBindings, rt.Binding(v)) || v.Round < 1 || len(t.History) != v.Round {
+	if !ok || t == nil || t.Done || t.RoleID != role.ID || v.Round < 1 || len(t.History) != v.Round {
+		return nil, ErrCheckpoint
+	}
+	if !slices.ContainsFunc(role.MCPBindings, func(b mcp.Binding) bool {
+		if in.MCPVersionID != "" {
+			b.ToolVersionID = in.MCPVersionID
+		}
+		return b == rt.Binding(v)
+	}) {
 		return nil, ErrCheckpoint
 	}
 	turn := t.History[v.Round-1]

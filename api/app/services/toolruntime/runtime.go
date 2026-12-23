@@ -35,6 +35,8 @@ var ErrUnconfirmed = errors.New("tool: unconfirmed external write")
 
 func Alias(b mcp.Binding) string { return "mcp_" + b.ToolID }
 
+// Catalog builds a fresh menu even for roles from a running checkpoint.
+// Prepare and Check use the exact version offered to the model instead.
 func Catalog(db *gorm.DB, workspace, user string, bindings []mcp.Binding) ([]mcp.Resolved, error) {
 	if len(bindings) > 16 {
 		return nil, mcp.ErrInvalid
@@ -42,11 +44,11 @@ func Catalog(db *gorm.DB, workspace, user string, bindings []mcp.Binding) ([]mcp
 	seen := map[string]bool{}
 	var tools []mcp.Resolved
 	for _, b := range bindings {
-		if seen[b.ToolID] || b.FollowLatest != (b.ToolVersionID == "") {
+		if seen[b.ToolID] || (b.FollowLatest && b.ToolVersionID != "") {
 			return nil, mcp.ErrInvalid
 		}
 		seen[b.ToolID] = true
-		item, err := mcp.Resolve(db, workspace, user, b)
+		item, err := mcp.Resolve(db, workspace, user, b.Latest())
 		if err != nil {
 			return nil, err
 		}

@@ -8,6 +8,7 @@ import (
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/services/harness/wakeup"
+	"github.com/allotroper/floqex/api/app/services/mcp"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -19,6 +20,7 @@ type lease struct {
 	step          model.Step
 	run           model.Run
 	operation     model.Operation
+	offeredMCP    []mcp.Binding
 	finalText     string
 	finalThinking string
 }

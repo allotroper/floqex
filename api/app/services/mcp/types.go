@@ -30,6 +30,12 @@ type Binding struct {
 	FollowLatest  bool   `json:"follow_latest,omitempty"`
 }
 
+// Latest keeps the reviewed tool identity. Only role configuration and new
+// model turns follow changes. An invocation must retain its exact binding.
+func (b Binding) Latest() Binding {
+	return Binding{ConnectionID: b.ConnectionID, ToolID: b.ToolID, FollowLatest: true}
+}
+
 type Resolved struct {
 	Binding                           Binding
 	Name, Description, Policy, Effect string

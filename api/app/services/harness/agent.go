@@ -84,6 +84,7 @@ type agentState struct {
 	Missing     []string
 }
 type stepInput struct {
+	MCPVersionID string       `json:"mcp_version_id,omitempty"`
 	Workflow     *workflowRef `json:"workflow,omitempty"`
 	LoadedSkills []string     `json:"loaded_skills,omitempty"`
 	SkillName    string       `json:"skill_name,omitempty"`
@@ -368,6 +369,14 @@ func (s *Service) executeAgent(ctx context.Context, l *lease, memberID string) (
 	catalog, err := toolruntime.Catalog(db, l.run.WorkspaceID, memberID, role.MCPBindings)
 	if err != nil {
 		return Failed, nil, err
+	}
+	// Each turn may see a newer policy. Keep the exact offers on this lease
+	// so concurrent tasks sharing a role cannot change each other's calls.
+	for _, tool := range catalog {
+		if l.run.Origin == model.OriginAPI && tool.AuthMode != "service" {
+			return Failed, nil, mcp.ErrDenied
+		}
+		l.offeredMCP = append(l.offeredMCP, tool.Binding)
 	}
 	req := llm.Request{
 		WorkspaceID: l.run.WorkspaceID, ProviderID: role.ProviderID, ModelID: role.ModelID, ModelParams: params,

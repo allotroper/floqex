@@ -113,6 +113,7 @@
       "tests/app/services/harness/TestHarnessMCPRoleIsolation",
       "tests/app/services/harness/TestHarnessMCPBatchValidation",
       "tests/app/services/harness/TestHarnessMCPBindings",
+      "tests/app/services/harness/TestHarnessMCPLatestPolicy",
       "tests/app/services/harness/TestHarnessMCPApproval",
       "tests/app/services/harness/TestHarnessMCPApprovalStops",
       "tests/app/services/harness/TestHarnessMCPWriteRecovery",

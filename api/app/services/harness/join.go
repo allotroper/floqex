@@ -83,7 +83,7 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 			if edges := a.outgoing(role.ID); len(edges) > 0 && (len(turn.Calls) == 0 || turn.Calls[0].Name == handoff) {
 				err = a.startHandoff(r.ID, in.Task, edges, turn)
 			} else if len(turn.Calls) > 0 {
-				err = a.dispatch(tx, *r, in.Task, turn)
+				err = a.dispatch(tx, *r, in.Task, turn, l.offeredMCP)
 				eventKind = "tools.requested"
 			} else {
 				err = a.finishTask(r.ID, &session, in.Task, turn.Text)
@@ -143,7 +143,7 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 	return advance(tx, r, l.step.ID, next, eventKind)
 }
 
-func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn) error {
+func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn, offeredMCP []mcp.Binding) error {
 	runID := r.ID
 	parent := a.Tasks[id]
 	turn.Results = make([]string, len(turn.Calls))
@@ -190,7 +190,7 @@ func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn
 				}
 				continue
 			}
-			if err := a.planMCP(tx, r, id, childID, i, c); err != nil {
+			if err := a.planMCP(tx, r, id, childID, i, c, offeredMCP); err != nil {
 				return err
 			}
 			continue

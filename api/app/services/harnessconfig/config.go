@@ -194,6 +194,29 @@ var roleID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,64}$")
 
 func invalid(reason string) error { return fmt.Errorf("%w，%s", ErrInvalid, reason) }
 
+// Accept old pinned drafts and releases, as well as identity-only bindings.
+// Keep the legacy follow_latest wire shape for older clients. Copy before
+// replacing entries so a rejected save never changes the caller's bindings.
+func (c *Config) normalizeMCP() error {
+	for i := -1; i < len(c.Roles); i++ {
+		r := &c.RootRole
+		if i >= 0 {
+			r = &c.Roles[i]
+		}
+		if len(r.MCPBindings) > 16 {
+			return invalid("每个角色最多绑定 16 个 MCP 工具")
+		}
+		r.MCPBindings = slices.Clone(r.MCPBindings)
+		for j, b := range r.MCPBindings {
+			if b.ToolVersionID != "" && (b.FollowLatest || !validID(b.ToolVersionID)) {
+				return invalid("MCP 工具绑定无效")
+			}
+			r.MCPBindings[j] = b.Latest()
+		}
+	}
+	return nil
+}
+
 // A blank model pair is valid in progress. Runtime copies materialize inherited
 // references without changing the stored draft or resolving credentials.
 func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkReferences bool) error {
@@ -211,6 +234,9 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 	}
 	if c.RootRole.ID != "root" || len(c.Roles) > 16 {
 		return invalid("需要一个主角色，子角色最多 16 个")
+	}
+	if err := c.normalizeMCP(); err != nil {
+		return err
 	}
 	if c.Roles == nil {
 		c.Roles = []Role{}
@@ -293,7 +319,7 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 		}
 		if _, err := toolruntime.Catalog(db, scope.WorkspaceID, scope.UserID, r.MCPBindings); err != nil {
 			if errors.Is(err, mcp.ErrDenied) || errors.Is(err, mcp.ErrInvalid) {
-				return invalid("MCP 工具不可用，请检查角色绑定和工具版本")
+				return invalid("MCP 工具不可用，请检查服务、角色绑定和调用策略")
 			}
 			return err
 		}

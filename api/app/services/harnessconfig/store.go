@@ -99,7 +99,16 @@ func storedConfig(raw string, revision int64) (Config, error) {
 	return c, nil
 }
 
-func Get(db *gorm.DB, s harness.Scope) (Config, error) { return read(db, s, false) }
+func Get(db *gorm.DB, s harness.Scope) (Config, error) {
+	c, err := read(db, s, false)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := c.normalizeMCP(); err != nil {
+		return Config{}, err
+	}
+	return c, nil
+}
 
 func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 	// Resolving a new fixed alias must not mutate the caller on a failed CAS.

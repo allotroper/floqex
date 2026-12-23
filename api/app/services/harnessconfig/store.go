@@ -52,7 +52,7 @@ func Initialize(tx *gorm.DB, s harness.Scope, c Config) error {
 		return ErrInvalid
 	}
 	c.cloneWorkflowBindings()
-	if err := c.validate(tx, s, false, true); err != nil {
+	if err := c.validate(tx, s, workflowDraft, true); err != nil {
 		return err
 	}
 	if err := c.validateWorkflows(tx, s.WorkspaceID, workflowDraft, nil); err != nil {
@@ -77,7 +77,13 @@ func read(tx *gorm.DB, s harness.Scope, lock bool) (Config, error) {
 	if err := q.Take(&d).Error; err != nil {
 		return Config{}, err
 	}
-	return storedConfig(d.Config, d.Revision)
+	c, err := storedConfig(d.Config, d.Revision)
+	// Old root aliases cannot be corrected in the editor because the root
+	// is locked. Only repair draft reads, never snapshots or active runs.
+	if id := c.RootRole.OutputID(); id == "start" || id == "end" {
+		c.RootRole.PublicID = nil
+	}
+	return c, err
 }
 
 // Normalize only persisted data. A submitted draft must pass validation as sent.
@@ -110,6 +116,18 @@ func Get(db *gorm.DB, s harness.Scope) (Config, error) {
 	return c, nil
 }
 
+// Omission preserves an alias across connection or stage changes. An explicit
+// empty string or the internal ID resets it to the default.
+func savedNodeID(id string, incoming, previous *string) *string {
+	if incoming == nil {
+		return previous
+	}
+	if *incoming == "" || *incoming == id {
+		return nil
+	}
+	return incoming
+}
+
 func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 	// Resolving a new fixed alias must not mutate the caller on a failed CAS.
 	c.cloneWorkflowBindings()
@@ -128,11 +146,23 @@ func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 		if c.Workflows.omitted(previous.Workflows) {
 			return invalid("请刷新页面后重新配置工作流")
 		}
+		bindings := map[string]*string{}
+		for _, b := range previous.WorkflowBindings() {
+			bindings[b.ID] = b.PublicID
+		}
+		for _, b := range c.WorkflowBindings() {
+			b.PublicID = savedNodeID(b.ID, b.PublicID, bindings[b.ID])
+		}
 		bound := map[string]Role{}
 		for _, r := range append(previous.Roles, previous.RootRole) {
 			bound[r.ID] = r
 		}
-		for _, r := range append(c.Roles, c.RootRole) {
+		for i := -1; i < len(c.Roles); i++ {
+			r := &c.RootRole
+			if i >= 0 {
+				r = &c.Roles[i]
+			}
+			r.PublicID = savedNodeID(r.ID, r.PublicID, bound[r.ID].PublicID)
 			if r.Workflows.omitted(bound[r.ID].Workflows) {
 				return invalid("请刷新页面后在画布上重新配置工作流连线")
 			}
@@ -143,7 +173,13 @@ func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 				return invalid("请刷新页面后重新配置角色工具")
 			}
 		}
-		if err := c.validate(tx, s, false, true); err != nil {
+		// Compare against the locked draft after resolving omitted IDs. Existing
+		// root names and IDs stay fixed even when they differ from the template.
+		if c.RootRole.ID != previous.RootRole.ID || c.RootRole.Name != previous.RootRole.Name ||
+			c.RootRole.OutputID() != previous.RootRole.OutputID() {
+			return invalid("主智能体的角色名称和节点 ID 不能修改")
+		}
+		if err := c.validate(tx, s, workflowDraft, true); err != nil {
 			return err
 		}
 		if err := c.validateWorkflows(tx, s.WorkspaceID, workflowDraft, bound); err != nil {
@@ -178,7 +214,7 @@ func Debug(tx *gorm.DB, s harness.Scope, revision int64) (Config, error) {
 	if c.Revision != revision {
 		return Config{}, ErrConflict
 	}
-	if err := c.validate(tx, s, true, true); err != nil {
+	if err := c.validate(tx, s, workflowRelease, true); err != nil {
 		return Config{}, err
 	}
 	return c, nil
@@ -194,7 +230,7 @@ func Publish(db *gorm.DB, s harness.Scope, revision int64) (Release, error) {
 		if c.Revision != revision {
 			return ErrConflict
 		}
-		if err := c.validate(tx, s, true, true); err != nil {
+		if err := c.validate(tx, s, workflowRelease, true); err != nil {
 			return err
 		}
 		if err := c.validateWorkflows(tx, s.WorkspaceID, workflowRelease, nil); err != nil {
@@ -297,7 +333,7 @@ func published(tx *gorm.DB, s harness.Scope, versionID string, checkReferences b
 	if err != nil {
 		return Config{}, "", err
 	}
-	if err := c.validate(tx, s, true, checkReferences); err != nil {
+	if err := c.validate(tx, s, workflowRun, checkReferences); err != nil {
 		if errors.Is(err, ErrUnconnected) && !errors.Is(err, errDetachedEnd) {
 			// An invalid historical snapshot must not expose private node
 			// names to a caller referencing this published team.

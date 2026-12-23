@@ -29,8 +29,10 @@ func TestHarnessWorkflowLayout(t *testing.T) {
 		Pre: []cfg.WorkflowBinding{binding("start", "context")}, Post: []cfg.WorkflowBinding{binding("finish", "keep")},
 		Tools: []cfg.WorkflowBinding{shared}, Manual: []cfg.WorkflowBinding{binding("menu", "agent")},
 	}
-	// A role and binding with the same ID must not share a position.
+	// Internal IDs can match a terminal or role without sharing a position.
+	saved.Workflows.Pre[0].PublicID = new("intake")
 	saved.RootRole.Workflows.Pre = []cfg.WorkflowBinding{binding("root", "reference")}
+	saved.RootRole.Workflows.Pre[0].PublicID = new("references")
 	saved.RootRole.Workflows.Tools = []cfg.WorkflowBinding{binding("local", "tool")}
 	saved.Roles[0].Workflows.Post = []cfg.WorkflowBinding{binding("verify", "keep")}
 	saved.Delegations[0].Workflows = handoffChain()

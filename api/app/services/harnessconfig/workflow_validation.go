@@ -35,7 +35,7 @@ func PinWorkflows(db *gorm.DB, workspaceID string, cfg *Config) error {
 	if cfg == nil || !validID(workspaceID) {
 		return ErrInvalid
 	}
-	if err := cfg.validateGraph(cfg.roleIndex(), true); err != nil {
+	if err := cfg.validateGraph(cfg.roleIndex(), workflowRun); err != nil {
 		return err
 	}
 	copy := *cfg
@@ -166,7 +166,8 @@ func (c *Config) validateManualSources() error {
 	for _, b := range c.workflowBindings(false) {
 		sources[b.ID] = b
 	}
-	for _, item := range c.Workflows.Manual {
+	for i := range c.Workflows.Manual {
+		item := &c.Workflows.Manual[i]
 		if item.SourceBindingID == "" {
 			continue
 		}
@@ -177,6 +178,7 @@ func (c *Config) validateManualSources() error {
 		if item.AppID != b.AppID || item.VersionID != b.VersionID || item.FollowLatest != b.FollowLatest {
 			return invalid("手动调用与关联节点的工作流、版本及跟随策略必须一致")
 		}
+		item.PublicID = new(b.OutputID())
 		delete(sources, b.ID)
 	}
 	return nil

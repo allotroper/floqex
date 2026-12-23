@@ -50,6 +50,74 @@ func binding(id, mode string) cfg.WorkflowBinding {
 	}}
 }
 
+func TestHarnessNodeIDs(t *testing.T) {
+	db, s, d := setupWorkflow(t)
+	path := "/apps/" + s.AppID + "/harness/draft"
+	call := harnessHTTP(t)
+	d.Roles[0].PublicID = new("writer")
+	d.Delegations[0].Workflows = handoffChain()
+	d.Delegations[0].Workflows[0].PublicID = new("check")
+	d.Workflows.Pre = []cfg.WorkflowBinding{binding("prepare", "reference")}
+	menu := binding("menu", "agent")
+	menu.SourceBindingID = "one"
+	d.Workflows.Manual = []cfg.WorkflowBinding{menu}
+	for _, id := range []string{"root", "start", "end", "writer", "check", "two", "a.b", "中", strings.Repeat("x", 65)} {
+		d.Workflows.Pre[0].PublicID = new(id)
+		call("PUT", path, d, http.StatusUnprocessableEntity, nil)
+	}
+	d.Workflows.Pre[0].PublicID = new(strings.Repeat("x", 64))
+	for _, id := range []string{"writer", "two", "start"} {
+		item := binding("pending", "context")
+		item.PublicID = new(id)
+		d.PendingWorkflows = []cfg.PendingWorkflow{{Workflows: []cfg.WorkflowBinding{item}}}
+		call("PUT", path, d, http.StatusUnprocessableEntity, nil)
+	}
+	d.PendingWorkflows = nil
+	d.Roles[0].PublicID = new("check")
+	call("PUT", path, d, http.StatusUnprocessableEntity, nil)
+	d.Roles[0].PublicID = new("Check") // Node IDs are case sensitive.
+	var saved cfg.Config
+	raw := call("PUT", path, d, http.StatusOK, &saved)
+	if !strings.Contains(raw, `"node_id":"check"`) || saved.Workflows.Manual[0].OutputID() != "check" ||
+		saved.Delegations[0].Workflows[1].Inputs["details"].StepID != "one" || saved.Delegations[0].To != "research" {
+		t.Fatal("renaming a workflow changed references or lost the linked manual identity")
+	}
+	if _, err := cfg.Publish(db, s, saved.Revision); err != nil {
+		t.Fatal(err)
+	}
+	// Moving a card with an omitted ID preserves its public name. The manual
+	// invocation follows the source, even if the client has a stale alias.
+	saved.Delegations[0].Workflows[0].PublicID = nil
+	saved.Workflows.Manual[0].PublicID = new("obsolete")
+	saved.PendingWorkflows = []cfg.PendingWorkflow{{From: "role:root", Workflows: saved.Delegations[0].Workflows}}
+	saved.Delegations[0].Workflows = []cfg.WorkflowBinding{}
+	var moved cfg.Config
+	call("PUT", path, saved, http.StatusOK, &moved)
+	if moved.PendingWorkflows[0].Workflows[0].OutputID() != "check" || moved.Workflows.Manual[0].OutputID() != "check" {
+		t.Fatal("moving a card lost its ID")
+	}
+	moved.PendingWorkflows[0].Workflows[0].PublicID = new("")
+	var reset cfg.Config
+	call("PUT", path, moved, http.StatusOK, &reset)
+	if reset.PendingWorkflows[0].Workflows[0].OutputID() != "one" || reset.Workflows.Manual[0].OutputID() != "one" {
+		t.Fatal("explicit reset did not update the node and its linked manual entry")
+	}
+	published, _, err := cfg.Published(db, s)
+	if err != nil || published.Delegations[0].Workflows[0].OutputID() != "check" {
+		t.Fatalf("workflow alias missing from the immutable snapshot: %v", err)
+	}
+	invalid := published
+	invalid.Workflows.Pre = slices.Clone(published.Workflows.Pre)
+	invalid.Workflows.Pre[0].PublicID = new("check")
+	if err := cfg.PinWorkflows(db, workspace, &invalid); !errors.Is(err, cfg.ErrInvalid) || !strings.Contains(err.Error(), "节点 ID") {
+		t.Fatalf("pinning accepted duplicate node IDs: %v", err)
+	}
+	published.Workflows.Manual[0].PublicID = nil
+	if err = cfg.PinWorkflows(db, workspace, &published); err != nil || published.Workflows.Manual[0].OutputID() != "check" {
+		t.Fatalf("pinning did not resolve the manual source identity: %v", err)
+	}
+}
+
 func TestHarnessWorkflowBindingLifecycle(t *testing.T) {
 	db, s, d := setupWorkflow(t)
 	pre := binding("extract", "reference")
@@ -450,6 +518,8 @@ func TestHarnessWorkflowVersions(t *testing.T) {
 
 func TestHarnessWorkflowCatalogHTTP(t *testing.T) {
 	db, s, d := setupWorkflow(t)
+	// This test verifies submission and deduplication without a worker.
+	d.Stream = true
 	pre := binding("private-pre", "reference")
 	menu := binding("user-analysis", "direct")
 	menu.SourceBindingID = pre.ID

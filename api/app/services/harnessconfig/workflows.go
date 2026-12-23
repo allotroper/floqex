@@ -198,6 +198,7 @@ func (c *Config) workflowBindings(includeManual bool) []*WorkflowBinding {
 
 type WorkflowBinding struct {
 	ID              string                   `json:"id"`
+	PublicID        *string                  `json:"node_id,omitempty"`
 	AppID           string                   `json:"app_id"`
 	VersionID       string                   `json:"version_id,omitempty"`
 	Name            string                   `json:"name,omitempty"`
@@ -212,6 +213,18 @@ type WorkflowBinding struct {
 	Optional        bool                     `json:"optional,omitempty"`
 	AllowSwitch     bool                     `json:"allow_switch,omitempty"`
 	Inputs          map[string]WorkflowInput `json:"inputs,omitempty"`
+}
+
+// A binding's node ID can change without touching its layout, input mappings
+// or grants. Linked manual entries use the ID of their source card.
+func (b WorkflowBinding) OutputID() string {
+	if b.PublicID != nil && *b.PublicID != "" {
+		return *b.PublicID
+	}
+	if b.SourceBindingID != "" {
+		return b.SourceBindingID
+	}
+	return b.ID
 }
 
 type WorkflowInput struct {

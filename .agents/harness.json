@@ -184,6 +184,8 @@
       "tests/app/services/harness/TestAgentLimitsAndRecovery",
       "tests/app/services/harnessconfig/TestHarnessDraftCAS",
       "tests/app/services/harnessconfig/TestHarnessConfigValidation",
+      "tests/app/services/harnessconfig/TestHarnessRoleIDs",
+      "tests/app/services/harnessconfig/TestHarnessNodeIDs",
       "tests/app/services/harnessconfig/TestHarnessRoleTimeoutConfig",
       "tests/app/services/harnessconfig/TestRoleModelParams",
       "tests/app/services/harnessconfig/TestHarnessRejectToolWrites",

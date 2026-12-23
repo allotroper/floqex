@@ -2,6 +2,8 @@
 package harnessconfig
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -48,6 +50,7 @@ type Config struct {
 type Role struct {
 	Workflows        WorkflowSet      `json:"workflows,omitzero"`
 	ID               string           `json:"id"`
+	PublicID         *string          `json:"node_id,omitempty"`
 	Name             string           `json:"name"`
 	Prompt           string           `json:"prompt"`
 	ProviderID       string           `json:"provider_id"`
@@ -63,6 +66,38 @@ type Role struct {
 	AppID            string           `json:"app_id,omitempty"`
 	VersionID        string           `json:"version_id,omitempty"`
 	FollowLatest     bool             `json:"follow_latest,omitempty"`
+}
+
+// Read older drafts, releases and checkpoints, but always emit node_id.
+// Custom decoding must preserve the draft endpoint's strict field checks.
+func (r *Role) UnmarshalJSON(raw []byte) error {
+	type role Role
+	var in struct {
+		role
+		LegacyID *string `json:"role_id"`
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&in); err != nil {
+		return err
+	}
+	if in.LegacyID != nil {
+		if in.PublicID != nil {
+			return invalid("请仅提交节点 ID")
+		}
+		in.PublicID = in.LegacyID
+	}
+	*r = Role(in.role)
+	return nil
+}
+
+// OutputID is the identifier in public step data. Delegation, workflow
+// bindings and authorization always use the immutable graph ID.
+func (r Role) OutputID() string {
+	if r.PublicID != nil && *r.PublicID != "" {
+		return *r.PublicID
+	}
+	return r.ID
 }
 
 // Keep omitted fields out of drafts and snapshots, including old roles whose
@@ -219,7 +254,8 @@ func (c *Config) normalizeMCP() error {
 
 // A blank model pair is valid in progress. Runtime copies materialize inherited
 // references without changing the stored draft or resolving credentials.
-func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkReferences bool) error {
+func (c *Config) validate(db *gorm.DB, scope harness.Scope, phase workflowPhase, checkReferences bool) error {
+	runnable := phase != workflowDraft
 	if c.Stream && c.Async {
 		return invalid("流式返回和异步提交不能同时开启")
 	}
@@ -251,7 +287,7 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 		c.Layout = map[string]Position{}
 	}
 	ids := c.roleIndex()
-	if err := c.validateGraph(ids, runnable); err != nil {
+	if err := c.validateGraph(ids, phase); err != nil {
 		return err
 	}
 	if err := c.validateLayout(ids); err != nil {
@@ -282,7 +318,7 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, runnable, checkRefer
 		r.Tools = []string{}
 		if r.AppID != "" {
 			if i < 0 || r.hasLocalSettings() {
-				return invalid("已发布智能体只能配置引用、名称、单轮超时和必需标记")
+				return invalid("已发布智能体只能配置引用、名称、节点 ID、单轮超时和必需标记")
 			}
 			// Only a newly saved fixed reference may omit its version.
 			lookup := *r
@@ -376,7 +412,49 @@ func (c Config) validateLayout(ids map[string]Role) error {
 	return nil
 }
 
-func (c Config) validateGraph(ids map[string]Role, runnable bool) error {
+func (c Config) validateNodeIDs(roles map[string]Role, phase workflowPhase) error {
+	bindings := c.WorkflowBindings()
+	// Older releases could reuse binding IDs across node types. They never
+	// specified public workflow IDs. Enforce the full namespace on every
+	// draft, debug run and publication, including those with default IDs.
+	legacy := phase == workflowRun && !slices.ContainsFunc(bindings, func(b *WorkflowBinding) bool {
+		return b.SourceBindingID == "" && b.PublicID != nil
+	})
+	seen := make(map[string]bool, len(roles))
+	add := func(id string, root bool) error {
+		if !roleID.MatchString(id) {
+			return invalid("节点 ID 需为 1–64 个字符，仅支持英文字母、数字、下划线和短横线")
+		}
+		if id == "root" && !root || !legacy && (id == "start" || id == "end") {
+			return invalid("root、start 和 end 分别保留给主智能体、开始和结束节点")
+		}
+		if seen[id] {
+			return invalid(fmt.Sprintf("节点 ID %q 已被使用，角色和工作流的节点 ID 不能重复", id))
+		}
+		seen[id] = true
+		return nil
+	}
+	for _, r := range roles {
+		if err := add(r.OutputID(), r.ID == "root"); err != nil {
+			return err
+		}
+	}
+	if legacy {
+		return nil
+	}
+	for _, b := range bindings {
+		if b.SourceBindingID != "" {
+			continue // A linked manual action shares its source node.
+		}
+		if err := add(b.OutputID(), false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c Config) validateGraph(ids map[string]Role, phase workflowPhase) error {
+	runnable := phase != workflowDraft
 	if len(ids) != len(c.Roles)+1 {
 		return invalid("角色标识需唯一")
 	}
@@ -384,6 +462,9 @@ func (c Config) validateGraph(ids map[string]Role, runnable bool) error {
 		if !roleID.MatchString(r.ID) || strings.TrimSpace(r.Name) == "" || utf8.RuneCountInString(r.Name) > 128 || utf8.RuneCountInString(r.Prompt) > 16384 {
 			return invalid("角色标识无效、名称为 1–128 字符，提示词最多 16384 字符")
 		}
+	}
+	if err := c.validateNodeIDs(ids, phase); err != nil {
+		return err
 	}
 	// Legacy drafts have an implicit connection to End. Only an explicit
 	// detach suppresses it, and a complete delivery chain already reaches End.

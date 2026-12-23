@@ -374,6 +374,110 @@ func harnessHTTP(t *testing.T) func(method, path string, body any, status int, d
 	}
 }
 
+func TestHarnessRoleIDs(t *testing.T) {
+	db, s, d := setup(t)
+	call := harnessHTTP(t)
+	path := "/apps/" + s.AppID + "/harness/draft"
+	for _, edit := range []func(*cfg.Role){
+		func(r *cfg.Role) { r.Name = "改名" },
+		func(r *cfg.Role) { r.PublicID = new("other") },
+		func(r *cfg.Role) { r.ID = "other" },
+	} {
+		attempt := d
+		edit(&attempt.RootRole)
+		call("PUT", path, attempt, 422, nil)
+	}
+	var unchanged cfg.Config
+	call("GET", path, nil, 200, &unchanged)
+	if unchanged.Revision != d.Revision || unchanged.RootRole.Name != "主智能体" || unchanged.RootRole.OutputID() != "root" {
+		t.Fatal("a rejected root edit changed the draft")
+	}
+	c := configured(d)
+	c.Roles[0].PublicID = new("fact-check")
+	call("PUT", path, c, 200, nil)
+	var saved cfg.Config
+	raw := call("GET", path, nil, 200, &saved)
+	if !strings.Contains(raw, `"node_id":"fact-check"`) || strings.Contains(raw, `"role_id"`) ||
+		saved.RootRole.ID != "root" || saved.Roles[0].ID != "research" || saved.Delegations[0].To != "research" {
+		t.Fatal("role IDs must be saved independently of the delegation graph")
+	}
+
+	// Invalid or duplicate IDs must not advance the draft revision. Check
+	// collisions with both an existing alias and an implicit default.
+	for _, id := range []string{"fact-check", "root", "start", "end", "a.b", "temp:3", "a b", strings.Repeat("x", 65)} {
+		candidate := saved
+		candidate.Roles = append(candidate.Roles, cfg.Role{ID: "second", Name: "Review", PublicID: new(id)})
+		call("PUT", path, candidate, 422, nil)
+	}
+	// Supporting the old spelling must not bypass strict draft decoding.
+	body, err := json.Marshal(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"role_id", "node_typo"} {
+		replaced := strings.Replace(string(body), `"node_id":`, `"`+field+`":"legacy","node_id":`, 1)
+		call("PUT", path, json.RawMessage(replaced), 400, nil)
+	}
+
+	saved.Roles[0].PublicID = nil
+	saved.Roles[0].Name = "新显示名"
+	var renamed cfg.Config
+	call("PUT", path, saved, 200, &renamed)
+	if renamed.Roles[0].Name != "新显示名" || renamed.Roles[0].OutputID() != "fact-check" {
+		t.Fatal("omitted fields or renamed roles changed existing IDs")
+	}
+	renamed.Roles[0].PublicID = new("")
+	call("PUT", path, renamed, 200, nil)
+	var reset cfg.Config
+	call("GET", path, nil, 200, &reset)
+	if reset.RootRole.OutputID() != "root" || reset.Roles[0].OutputID() != "research" {
+		t.Fatal("explicit empty IDs did not restore defaults")
+	}
+	// A previously saved root identity must survive ordinary edits. Omitting
+	// its ID keeps the value, while an explicit reset would change it.
+	reset.RootRole.Name, reset.RootRole.PublicID = "总编", new("editor")
+	payload, err := json.Marshal(reset)
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy := strings.ReplaceAll(string(payload), `"node_id":`, `"role_id":`)
+	exec(t, db, "UPDATE harness_drafts SET config=? WHERE app_id=?", legacy, s.AppID)
+	var checkpoint cfg.Config
+	if err := json.Unmarshal([]byte(legacy), &checkpoint); err != nil || checkpoint.RootRole.OutputID() != "editor" {
+		t.Fatalf("old run identity unreadable: %v", err)
+	}
+	reset.RootRole.PublicID = new("")
+	call("PUT", path, reset, 422, nil)
+	reset.RootRole.PublicID = nil
+	reset.RootRole.Prompt = "更新指令"
+	var updated cfg.Config
+	call("PUT", path, reset, 200, &updated)
+	if updated.RootRole.OutputID() != "editor" || updated.RootRole.Name != "总编" || updated.RootRole.Prompt != "更新指令" {
+		t.Fatal("saving root settings changed its existing identity")
+	}
+	pub, err := cfg.Publish(db, s, updated.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := json.Marshal(updated)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved := strings.Replace(string(old), `"node_id":"editor"`, `"role_id":"start"`, 1)
+	exec(t, db, "UPDATE harness_drafts SET config=? WHERE app_id=?", reserved, s.AppID)
+	exec(t, db, "UPDATE core_app_versions SET snapshot=? WHERE id=?", reserved, pub.VersionID)
+	var editable cfg.Config
+	call("GET", path, nil, 200, &editable)
+	if editable.RootRole.OutputID() != "root" || editable.RootRole.Name != "总编" {
+		t.Fatal("reserved legacy root alias could not be repaired in the draft")
+	}
+	call("PUT", path, editable, 200, nil)
+	release, _, err := cfg.Published(db, s)
+	if err != nil || release.RootRole.OutputID() != "start" {
+		t.Fatalf("repair changed an immutable release: %v", err)
+	}
+}
+
 func TestHarnessDraftHTTP(t *testing.T) {
 	_, s, d := setup(t)
 	call := harnessHTTP(t)

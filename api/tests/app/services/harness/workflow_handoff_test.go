@@ -159,6 +159,7 @@ func TestHarnessWorkflowHandoffBranches(t *testing.T) {
 			c.Roles = append(c.Roles, cfg.Role{ID: "second", Name: "复查员", Prompt: "second"}, cfg.Role{ID: "helper", Name: "查询员", Prompt: "helper"})
 			c.Delegations[0].Workflows = []cfg.WorkflowBinding{bindWorkflow("review", "replace", "60"), bindWorkflow("check", "validate", "60")}
 			other := bindWorkflow("second", "replace", "62")
+			other.PublicID = new("second_input")
 			other.Inputs = map[string]cfg.WorkflowInput{"flag": {Source: "argument", Required: true}}
 			c.Delegations = append(c.Delegations, cfg.Delegation{From: "root", To: "second", Workflows: []cfg.WorkflowBinding{other}}, cfg.Delegation{From: "root", To: "helper"})
 			c.Limits.MaxChildren = 3

@@ -30,7 +30,7 @@ Status: implemented
 
 原运行快照启用 SSE 时，批准请求和运行记录 GET 可通过 `Accept: text/event-stream` [接回已有运行](../../../../api/app/services/harness/api.go)。批准事务提交后才开始监听。两条路径分别持续复核批准权限和读取权限，复用首次调用的公开输出规则。断线后重新发送当前可见的回答，客户端按连接替换临时文本。[恢复测试](../../../../api/tests/app/services/harness/api_approval_stream_test.go)覆盖重复审批、断线、跨 Key 拒绝、连续等待和失败事件。
 
-工具调用可能出现在一段模型文本之后。外部接口只对能确认直接输出的根回合提前推送正文，避免把角色分工、推理或审核前的内容发送给 Key。多步骤流可通过 `Accept: text/event-stream; progress=steps` 订阅 `run.progress`，仅返回本次运行 ID 和已成功的步骤数。订阅选项只属于当前连接，不影响任务去重、审批或发布配置。[实时读取测试](../../../../api/tests/app/services/harness/api_progress_stream_test.go)在收到进度或首段正文后才放行模拟服务，并核对同一运行的新旧客户端各自的事件顺序。
+[响应策略](2026-12-23-harness-response-policy.md)决定新发布是否提供步骤快照及增量。关闭时只对能确认直接输出的根回合提前推送正文。仅未配置该字段的旧发布仍可通过 `Accept: text/event-stream; progress=steps` 订阅 `run.progress`，仅返回本次运行 ID 和已成功的步骤数。订阅选项只属于当前连接，不影响任务去重、审批或发布配置。[实时读取测试](../../../../api/tests/app/services/harness/api_progress_stream_test.go)在收到进度或首段正文后才放行模拟服务，并核对同一运行的新旧客户端各自的事件顺序。
 
 [工作流](../../../../api/app/services/external/workflow.go)从启用的发布快照运行。开始节点接收字面文本，短期记忆强制按 Key 和会话隔离，长期记忆在同一智能体下按 Key 归属。外部请求不写广场历史。
 

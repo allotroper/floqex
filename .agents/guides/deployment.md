@@ -74,15 +74,17 @@ MAIL 选填。启用注册邮箱验证后仍可跳过 MAIL 完成初始化。此
 
 在「身份验证」中选择自己创建且有权读取的 API Key，或手动输入完整密钥。选择后，调试页会按当前接口的授权范围列出智能体。发起调用时才会读取所选密钥，跨域调用需先确认目标地址。调试会真实执行请求。
 
-所有智能体统一使用 `agents:run` 权限调用 `POST /agents/{app_id}/runs`。工作流在「开始」节点配置「API 响应方式」，Harness 在「运行策略」中配置。发布后生效，旧版本未配置时默认同步。可通过 `GET /agents` 预览配置，`async` 和 `stream` 互斥，缺省视为 false。请求正文不能指定这两个字段，解析时以实际 HTTP 状态码和 Content-Type 为准。
+所有智能体统一使用 `agents:run` 权限调用 `POST /agents/{app_id}/runs`。工作流在「开始」节点配置「API 响应方式」，Harness 在「运行策略」配置「响应方式」和「输出过程节点内容」，广场和 API 共用设置。发布后生效，默认同步返回。可通过 `GET /agents` 预览配置，`async` 和 `stream` 互斥，缺省视为 false。请求正文不能指定这两个字段，解析时以实际 HTTP 状态码和 Content-Type 为准。
 
 - 非流式同步在成功后返回 HTTP 200 和 JSON，读取 `data.answer`。
 - 非流式异步（`async: true`）返回 HTTP 202 和 JSON，仅表示已受理。保存 `data.run_id`，使用同一 Key 和 `runs:read` 权限调用 `GET /agents/{app_id}/runs/{run_id}`。当 `data.status` 为 queued 或 running 时稍后再查，为 succeeded 时读取 `data.answer`，失败时查看 `data.error_code`。在调试页可直接点击「带入运行 ID 查询结果」。
 - 流式返回 HTTP 200 和 `text/event-stream`。每条 SSE 的 `data` 为 JSON。`run.started` 表示已开始，`message.delta` 的 `data.text` 为回答片段。以 `run.completed` 的 `data.answer` 为最终答案。`run.failed` 或缺少结束事件都不能视为成功。多个输出、工具调用或委派等场景下，回答片段可能等到执行结束后才发送。流开始前的错误仍返回 JSON。
 
-调试页会实时显示回答，成功后保留最终正文，可展开查看脱敏的 SSE 事件。使用 cURL 调试时加 `-N -i`，从响应头确认实际类型。多步骤 Harness 可在调用、批准或恢复连接时使用 `Accept: text/event-stream; progress=steps, application/json`。此请求头不会改变发布时选择的响应方式。
+调试页可展开查看脱敏的 SSE 事件。使用 cURL 调试时加 `-N -i`，从响应头确认实际类型。Harness 的 `include_steps` 由发布版本决定，提交参数和请求头均不能开启过程输出。初次调用、审批续流和重新连接使用同一次运行的配置。
 
-流式 Harness 在运行过程中可额外返回 `run.progress`。核对 `data.run_id` 后直接显示 `data.completed_steps`，它是当前已成功完成的步骤总数。该计数可能跳跃，较快完成的任务可能没有进度事件。请把进度与回答分开处理。未请求 `progress=steps` 的客户端沿用原事件序列。外部调用不显示智能体广场中的内部协作文本、工具参数和推理内容。
+- Harness SSE 的 `event:` 与 JSON 的 `type` 一致。开启过程输出时，`run.snapshot` 替换步骤列表，`step.delta` 和 `step.thinking` 分别追加正文和公开思考。用 `data.node_id`、`data.kind` 和 `data.position` 区分节点、步骤类型和本次执行。工作流使用自身节点 ID，`data.role_name` 仍表示所属角色名称。
+- 每个成功的步骤在快照后单独发送一次 `step.completed`，包括没有增量的短步骤。要获取某个角色交付的正文，筛选 `data.is_role_result === true` 和目标 `data.node_id`，读取 `data.text`。编排画布上可查看节点 ID，子角色和工作流均可自定义。只取主智能体时，使用 `data.is_main_role === true` 配合 `data.is_role_result === true` 筛选。同一角色可以交付多次，审批恢复或重连时按顶层 `run_id` 和 `data.position` 去重。非流式结果可在 `data.steps` 中按相同条件筛选。受保护的草稿、工具参数、凭据和原始工具回执不会随步骤返回。
+- 关闭时只接收回答和必要的运行状态、错误及审批信息。重连时清空旧预览，按新连接重新累积回答。
 
 **Harness 内部调用与审批**
 

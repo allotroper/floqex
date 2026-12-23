@@ -1,6 +1,7 @@
 import { useId } from 'react'
 import { Cpu, FileText, GitFork, Plug, Plus, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react'
 import type { Role, RoleModelParams } from '@/api/harness'
+import { toolBindingKey } from '@/api/mcp'
 import type { Provider } from '@/api/workspace'
 import Checkbox from '@/components/Checkbox'
 import WorkspaceGroupedModelSelect from '@/components/WorkspaceGroupedModelSelect'
@@ -44,10 +45,9 @@ export function sameSettings(role: Role, saved?: Role) {
   if (skills.length !== (saved.skill_bindings?.length ?? 0) || skills.some(binding =>
     !saved.skill_bindings?.some(item => item.skill_id === binding.skill_id && item.mode === binding.mode &&
       !!item.follow_latest === !!binding.follow_latest && (item.version_id ?? '') === (binding.version_id ?? '')))) return false
-  const bindings = role.mcp_bindings ?? []
-  if (bindings.length !== (saved.mcp_bindings?.length ?? 0) || bindings.some(binding =>
-    !saved.mcp_bindings?.some(item => item.connection_id === binding.connection_id && item.tool_id === binding.tool_id &&
-      !!item.follow_latest === !!binding.follow_latest && (item.tool_version_id ?? '') === (binding.tool_version_id ?? '')))) return false
+  const bindings = new Set(role.mcp_bindings?.map(toolBindingKey))
+  if (bindings.size !== (role.mcp_bindings?.length ?? 0) || bindings.size !== (saved.mcp_bindings?.length ?? 0) ||
+    saved.mcp_bindings?.some(item => !bindings.delete(toolBindingKey(item)))) return false
   return parameters.every(({ key }) => role.model_params?.[key] === saved.model_params?.[key])
 }
 

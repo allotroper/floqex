@@ -93,7 +93,7 @@ export default function ConnectionDialog({ workspace, edit, busy, error, close, 
             {([['新增', preview.added], ['变更', preview.changed], ['移除', preview.removed]] as const).map(([label, names]) =>
               <div key={label}><strong>{label} {names.length}</strong><span>{names.join('、') || '—'}</span></div>)}
           </div>
-          <div className="mcp-warning"><p>新增和变更的工具将停用，审核后才能启用。移除的工具将立即不可用。未变更的工具保留当前策略和版本。</p></div>
+          <div className="mcp-warning"><p>新增和变更的工具将停用，审核后才能启用。移除的工具将立即不可用。未变更的工具保留当前策略。</p></div>
         </>}
         {edit.kind === 'connection' && <>
           <div className="form-group">
@@ -137,13 +137,13 @@ export default function ConnectionDialog({ workspace, edit, busy, error, close, 
             <label htmlFor="mcp-policy">调用策略</label>
             <Select id="mcp-policy" aria-label="调用策略" value={policy} onChange={v => { setPolicy(v as Policy); setChecked(false) }}
               options={Object.entries(policyLabels).map(([value, label]) => ({ value, label }))} />
-            <small>更改工具配置会生成新版本。固定旧版本的角色需更新绑定。</small>
+            <small>保存后，已绑定该工具的智能体会自动使用最新策略，无需重新发布。</small>
           </div>
         </>}
         {!preview && !personal && <Checkbox label={tool ? '启用工具' : '启用服务'} checked={enabled}
           onChange={value => { setEnabled(value); setChecked(false) }} />}
         {edit.kind === 'connection' && service && !warning && service.enabled !== enabled && !!service.tools.length &&
-          <small>更改服务启用状态会更新全部工具版本。固定旧版本的角色需更新绑定。</small>}
+          <small>{enabled ? '启用后，各工具将按当前策略提供服务。' : '停用后，所有智能体都将无法调用该服务的工具。'}</small>}
         {warning && <div className="mcp-warning"><p>{warning}</p>
           <Checkbox label="我已确认上述影响" checked={checked} onChange={setChecked} />
         </div>}

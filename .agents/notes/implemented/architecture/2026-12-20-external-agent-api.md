@@ -22,7 +22,7 @@ Status: implemented
 
 [Harness 会话](../../../../api/app/services/harness/session.go)复用 `harness_sessions.conversation_id`。首轮在幂等判断后分配 ID，追问时校验来源、空间、Key 和智能体，锁定首轮记录后检查是否仍有未结束的轮次。仅将最近成功问答带入主角色上下文，不读写广场聊天表，也不加载个人技能授权。旧记录的会话 ID 为空时仅支持回查和原样重试，无需补造历史会话。
 
-入口智能体的[发布快照](../../../../api/app/services/harness/references.go)决定可调用的工作流、同空间引用角色和 MCP 工具。引用在受理时展开并固定版本，不改变 Key 的直接调用范围。API 仅允许服务账号 MCP 连接。调用记录保存签发成员 ID，供[确认与审批](../../../../api/app/services/harness/approvals.go)使用，运行和会话仍归 Key。签发人可处理发起人确认，管理员策略要求当前工作空间管理员或所有者。决定和派发前复核原 Key、签发人、发布状态与工具策略。过期清理在 Key 删除后仍然有效。
+入口智能体的[发布快照](../../../../api/app/services/harness/references.go)决定可调用的工作流、同空间引用角色和 MCP 工具。工作流和智能体引用在受理时展开并固定版本。MCP 工具自[策略调整](2026-12-23-mcp-current-policy.md)后按绑定的服务和工具 ID 在每轮获取最新定义。两者都不改变 Key 的直接调用范围。API 仅允许服务账号 MCP 连接。调用记录保存签发成员 ID，供[确认与审批](../../../../api/app/services/harness/approvals.go)使用，运行和会话仍归 Key。签发人可处理发起人确认，管理员策略要求当前工作空间管理员或所有者。决定和派发前复核原 Key、签发人、发布状态与工具策略。过期清理在 Key 删除后仍然有效。
 
 [外部审批](../../../../api/app/services/harness/api_approvals.go)要求原 Key 对同一入口智能体同时拥有 `agents:run` 和 `runs:approve`。仅在 `waiting_approval` 响应中附带当前运行的 `data.approvals`，同步、异步、流式和运行记录复用同一投影。未授予确认权限时仍可按原权限读取运行状态。明细仅包含工具名称、参数名、读写类型和审批元数据。Key 只可处理 `confirm`，不能借用签发人的管理员身份处理 `admin`。
 

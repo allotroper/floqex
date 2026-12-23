@@ -16,7 +16,7 @@ export interface McpTool extends ToolPolicy {
   id: string
   name: string
   description: string
-  version_id: string
+  version_id?: string
   input_schema: Record<string, unknown>
 }
 
@@ -49,8 +49,13 @@ export interface SyncPreview {
 export interface ToolBinding {
   connection_id: string
   tool_id: string
-  tool_version_id: string
+  // Legacy wire fields. Neither field participates in a tool's identity.
+  tool_version_id?: string
   follow_latest?: boolean
+}
+
+export function toolBindingKey({ connection_id, tool_id }: ToolBinding) {
+  return JSON.stringify([connection_id, tool_id])
 }
 
 export interface Approval {
@@ -83,7 +88,7 @@ export function connectionLabel(row: Connection) {
 }
 
 export function toolAvailable(row: Connection, tool: McpTool) {
-  return row.enabled && tool.enabled && tool.policy !== 'deny' && !!tool.version_id
+  return row.enabled && tool.enabled && tool.policy !== 'deny'
 }
 
 function connection(row: Connection) {
@@ -92,7 +97,8 @@ function connection(row: Connection) {
     !['service', 'personal'].includes(row.auth_mode) || typeof row.name !== 'string' ||
     typeof row.endpoint !== 'string' || typeof row.enabled !== 'boolean' || typeof row.credential_configured !== 'boolean' ||
     (row.tools != null && (!Array.isArray(row.tools) || row.tools.some(tool => !tool ||
-      ![tool.id, tool.name, tool.version_id].every(v => typeof v === 'string' && v) ||
+      ![tool.id, tool.name].every(v => typeof v === 'string' && v) ||
+      (tool.version_id !== undefined && typeof tool.version_id !== 'string') ||
       (tool.description != null && typeof tool.description !== 'string') || typeof tool.enabled !== 'boolean' ||
       !['auto', 'confirm', 'admin', 'deny'].includes(tool.policy) || !['write', 'read'].includes(tool.effect))))) {
     throw new Error('无法读取 MCP 服务信息，请刷新后重试')

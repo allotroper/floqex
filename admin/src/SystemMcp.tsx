@@ -18,6 +18,16 @@ type Handlers = { close: () => void; changed: (message: string) => void }
 const identities = { service: '服务账号', personal: '个人凭据' }
 const options = (labels: Record<string, string>) => Object.entries(labels).map(([value, label]) => ({ value, label }))
 
+function serviceAvailability(enabled: boolean, audience: string) {
+  return enabled ? '启用后，已审核并允许调用的工具将对' + audience + '开放。' : audience + '将无法调用此服务的工具。'
+}
+
+function serviceChangeHint(enabled: boolean) {
+  return enabled
+    ? '已绑定的智能体将自动使用最新策略，无需重新绑定或发布。停用前的审批仍然无效。'
+    : '停用后会保留已有绑定，但待执行的调用及其审批将失效。'
+}
+
 function validAddress(address: string) {
   try {
     const url = new URL(address)
@@ -38,10 +48,11 @@ function ConnectionEditor({ row, credential, changed, close }: Handlers & { row?
   const reset = !!row && (endpoint.trim() !== row.endpoint || mode !== row.auth_mode)
   const configured = row?.credential_configured && !reset
   const dirty = reset || !!token || clear || name !== (row?.name ?? '') || enabled !== (row?.enabled ?? true)
-  const warning = reset ? '变更地址或身份将清除已有凭据和工具。' + audience + '需要重新授权，工具需重新同步并审核。'
+  const warning = reset ? '变更地址或调用身份将清除已有凭据和工具。' + audience + '需要重新授权。请重新同步、审核工具，并在智能体中重新绑定。'
     : credential ? clear ? '清除后，后台测试连接或同步工具前需重新设置发现凭据。' : ''
-      : row && (token || clear) ? '变更服务令牌会使现有工具和绑定失效，需重新同步并审核。'
-        : row && enabled !== row.enabled && row.tools.length ? '启停服务将更新所有工具版本，固定了旧版本的智能体需重新绑定。' : ''
+      : row && (token || clear) ? '变更服务令牌会使现有工具和绑定失效。请重新同步、审核工具，并在智能体中重新绑定。'
+        : row && enabled !== row.enabled && row.tools.length
+          ? serviceAvailability(enabled, audience) + serviceChangeHint(enabled) : ''
 
   function clearInput() {
     setToken('')
@@ -127,7 +138,7 @@ function ToolEditor({ row, tool, close, changed }: Handlers & { row: Connection;
     </div>
     <Toggle title="启用工具" hint={policy === 'deny' ? '禁止调用的工具无法执行。' : '服务和工具同时启用后向' + audience + '开放。'}
       value={enabled} change={setEnabled} />
-    <p className="hint">策略变更后，固定了旧版本的智能体需重新绑定此工具。</p>
+    <p className="hint">已绑定的智能体从下一轮模型调用起自动使用新策略，无需重新绑定或发布。按旧策略生成的待执行调用及其审批将失效。</p>
   </CatalogDialog>
 }
 
@@ -171,8 +182,8 @@ function ToggleService({ row, close, changed }: Handlers & { row: Connection }) 
       changed('服务已' + verb)
     }}>
     <p className="subject">{name}</p>
-    <p>{enabled ? audience + '将无法调用此服务的工具。' : '启用后，已审核并允许调用的工具将对' + audience + '开放。'}</p>
-    {!!row.tools.length && <p className="hint warning">工具版本将更新，固定了旧版本的智能体需重新绑定。</p>}
+    <p>{serviceAvailability(!enabled, audience)}</p>
+    {!!row.tools.length && <p className="hint warning">{serviceChangeHint(!enabled)}</p>}
   </CatalogDialog>
 }
 

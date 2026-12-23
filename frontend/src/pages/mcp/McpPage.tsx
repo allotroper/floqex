@@ -176,7 +176,7 @@ function WorkspaceTools({ workspace, approvals }: { workspace: string; approvals
               <details>
                 <summary>{tool.name}<ChevronDown size={14} aria-hidden /></summary>
                 <p>{tool.description || '暂无描述'}</p>
-                <small>工具版本 {tool.version_id} · 输入参数</small>
+                <small>输入参数</small>
                 <pre>{JSON.stringify(tool.input_schema, null, 2)}</pre>
               </details>
               <span className="mcp-effect">{tool.effect === 'read' ? '只读' : '写入'}</span>

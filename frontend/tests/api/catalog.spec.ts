@@ -30,6 +30,14 @@ test('内置 MCP 只列出可调用工具，工作空间自建服务保留待审
   assert.notEqual(connectionLabel(result.connections[0]), connectionLabel(result.connections[1]))
 })
 
+test('MCP 工具按当前启用状态和策略筛选，不依赖目录版本号', async t => {
+  const current = { ...tool, version_id: undefined }
+  const tools = [current, { ...current, id: '22', enabled: false }, { ...current, id: '23', policy: 'deny' }]
+  t.mock.method(api, 'get', async () => ({ data: { data: { connections: [{ ...builtin, tools }] } } }))
+  const catalog = await mcpApi('1').catalog(new AbortController().signal)
+  assert.deepEqual(catalog.connections[0].tools, [current])
+})
+
 test('保存我的凭据后不得把系统连接降为可编辑的工作空间连接', async t => {
   let saved = { ...builtin, credential_configured: true }
   t.mock.method(api, 'put', async () => ({ data: { data: saved } }))

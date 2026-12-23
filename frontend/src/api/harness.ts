@@ -199,6 +199,10 @@ const options = { skipSuccessToast: true, skipErrorToast: true, timeout: 20000 }
 function roleForSave(role: Role & { tools?: unknown }) {
   const fields = { ...role }
   delete fields.tools
+  // Older servers require an explicit opt-in to resolve the current MCP tool.
+  if (role.mcp_bindings) fields.mcp_bindings = role.mcp_bindings.map(({ connection_id, tool_id }) => ({
+    connection_id, tool_id, follow_latest: true, tool_version_id: '',
+  }))
   return fields
 }
 

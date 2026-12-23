@@ -4,9 +4,9 @@ import { keyGrantError, scopesForApp, type ApiKey, type ReleasedAgent, type Work
 export const emptyParams: DebugParams = { appId: '', query: '', conversationId: '', requestId: '', runId: '' }
 
 export const operations = [
-  { id: 'run', title: '调用智能体', scope: 'agents:run', summary: '调用工作流或 Harness 智能体，按发布配置同步、异步或流式返回。' },
+  { id: 'run', title: '调用智能体', scope: 'agents:run', summary: '调用 Agent 或工作流，按发布配置同步、异步或流式返回。' },
   { id: 'list', title: '列出智能体', scope: 'agents:read', summary: '仅列出当前 API Key 拥有 agents:read 权限的已发布智能体。' },
-  { id: 'result', title: '查询运行记录', scope: 'runs:read', summary: '查询异步结果、回查 Harness 运行记录，或恢复原运行的 SSE 响应。' },
+  { id: 'result', title: '查询运行记录', scope: 'runs:read', summary: '查询异步结果、回查 Agent 运行记录，或恢复原运行的 SSE 响应。' },
   { id: 'decide', title: '提交审批决定', scope: 'runs:approve', summary: '批准或拒绝一次 MCP 工具调用。批准后可在同一响应中继续接收流式回答。' },
 ] as const
 export type Operation = typeof operations[number]

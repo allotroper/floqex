@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, ArrowUpRight, BookOpen, Bot, MessageCircle, Plus, UserRound } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, BookOpen, Bot, MessageCircle, Plus, UserRound, type LucideIcon } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
 import type { Pager } from '@/api/workspace'
@@ -11,9 +11,9 @@ import '../pages/resources.css'
 const catalogs = {
   apps: {
     title: '智能体',
-    description: '编排工作流或配置 Harness，调试并发布团队的智能体。',
+    description: '创建、调试并发布团队的智能体。',
     empty: '还没有智能体',
-    hint: '创建智能体，选择工作流或 Harness。',
+    hint: '点击「创建智能体」，选择 Agent 或工作流。',
     Icon: Bot,
   },
   datasets: {
@@ -36,11 +36,12 @@ interface Resource {
   id: string
   to: string
   name: string
-  detail: string
+  detail: ReactNode
   icon?: ReactNode
   description?: string
   creator?: string
   date?: string
+  dateLabel?: string
 }
 
 interface ResourcePage {
@@ -50,8 +51,11 @@ interface ResourcePage {
 
 interface ResourceListProps {
   kind: keyof typeof catalogs
-  loadPage: (workspaceId: string, page: number) => Promise<ResourcePage>
+  loadPage: (workspaceId: string, page: number, signal: AbortSignal) => Promise<ResourcePage>
   onCreate?: () => void
+  toolbar?: ReactNode
+  filterKey?: string
+  emptyState?: { Icon: LucideIcon; empty: string; hint: string }
 }
 
 export default function ResourceList(props: ResourceListProps) {
@@ -70,7 +74,10 @@ export default function ResourceList(props: ResourceListProps) {
         <p>{description}</p>
       </header>
       {currentId ? (
-        <ResourceGrid key={currentId} {...props} workspaceId={currentId} />
+        <>
+          {props.toolbar}
+          <ResourceGrid key={`${currentId}:${props.filterKey ?? ''}`} {...props} workspaceId={currentId} />
+        </>
       ) : (
         <div className="resource-empty">
           <span className="resource-icon"><Icon aria-hidden /></span>
@@ -86,22 +93,23 @@ export default function ResourceList(props: ResourceListProps) {
   )
 }
 
-function ResourceGrid({ workspaceId, kind, loadPage }: ResourceListProps & { workspaceId: string }) {
-  const { Icon, empty, hint } = catalogs[kind]
+function ResourceGrid({ workspaceId, kind, loadPage, emptyState }: ResourceListProps & { workspaceId: string }) {
+  const { Icon } = catalogs[kind]
   const [page, setPage] = useState(1)
   const [result, setResult] = useState<ResourcePage | null>(null)
   const [error, setError] = useState('')
   const [retry, setRetry] = useState(0)
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    const { signal } = controller
     setError('')
     setResult(null)
-    loadPage(workspaceId, page).then(
-      (data) => { if (!cancelled) setResult(data) },
-      (err) => { if (!cancelled) setError(getApiErrorMessage(err, '加载失败')) },
+    loadPage(workspaceId, page, signal).then(
+      (data) => { if (!signal.aborted) setResult(data) },
+      (err) => { if (!signal.aborted) setError(getApiErrorMessage(err, '加载失败')) },
     )
-    return () => { cancelled = true }
+    return () => controller.abort()
   }, [workspaceId, page, loadPage, retry])
 
   if (error) {
@@ -115,9 +123,10 @@ function ResourceGrid({ workspaceId, kind, loadPage }: ResourceListProps & { wor
   if (!result) return <p className="text-muted" role="status">加载中…</p>
   const { pager, items } = result
   if (!items.length) {
+    const { Icon: EmptyIcon, empty, hint } = emptyState ?? catalogs[kind]
     return (
       <div className="resource-empty">
-        <span className="resource-icon"><Icon size={30} strokeWidth={1.7} aria-hidden /></span>
+        <span className="resource-icon"><EmptyIcon size={30} strokeWidth={1.7} aria-hidden /></span>
         <h2>{empty}</h2>
         <p>{hint}</p>
         {kind === 'plaza' && (
@@ -153,8 +162,8 @@ function ResourceGrid({ workspaceId, kind, loadPage }: ResourceListProps & { wor
                     </span>
                   )}
                   {time && (
-                    <time dateTime={item.date}>
-                      {time}{time === '刚刚' ? '' : '前'}{kind === 'plaza' ? '发布' : '更新'}
+                    <time dateTime={item.date} title={item.date && new Date(item.date).toLocaleString('zh-CN', { hour12: false })}>
+                      {time}{time === '刚刚' ? '' : '前'}{item.dateLabel ?? (kind === 'plaza' ? '发布' : '更新')}
                     </time>
                   )}
                 </div>

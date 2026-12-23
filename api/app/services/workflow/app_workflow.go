@@ -27,19 +27,24 @@ func GetAppWorkflow(app core_app.CoreApp) (core_app_workflow.CoreAppWorkflow, er
 	if appWorkflow.ID == "" {
 		defaultWorkflowGraph := libWorkflow.GetDefaultWorkflowGraph()
 		err := database.DB.Transaction(func(tx *gorm.DB) error {
+			// 空白工作流延迟到首次打开时才建图，初始化不算一次编辑。
 			appWorkflow = core_app_workflow.CoreAppWorkflow{
-				AppId:       app.ID,
-				WorkspaceId: app.WorkspaceId,
-				GraphData:   &defaultWorkflowGraph,
+				AppId:                 app.ID,
+				WorkspaceId:           app.WorkspaceId,
+				GraphData:             &defaultWorkflowGraph,
+				CommonTimestampsField: app.CommonTimestampsField,
 			}
 
 			if err := tx.Create(&appWorkflow).Error; err != nil {
 				return err
 			}
 
-			app.WorkflowId = &appWorkflow.ID
-			if err := tx.Save(&app).Error; err != nil {
-				return err
+			result := tx.Model(&app).Where("workspace_id = ?", app.WorkspaceId).UpdateColumn("workflow_id", appWorkflow.ID)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return exceptions.ErrAppNotFound
 			}
 			return nil
 		})

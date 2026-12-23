@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/models"
@@ -30,24 +31,21 @@ import (
 	"gorm.io/gorm"
 )
 
-func SimplePageApp(c *gin.Context, workspaceId string) ([]core_app.CoreApp, paginator.Paging) {
-	apps, pager := core_app.Paginate(c, 15, workspaceId)
-	if len(apps) == 0 {
-		return apps, pager
+func SimplePageApp(c *gin.Context, workspaceID, viewerID string, opts core_app.ListOptions) ([]core_app.ListItem, paginator.Paging, error) {
+	apps, pager, err := core_app.Paginate(c, 15, workspaceID, viewerID, opts)
+	if err != nil {
+		return nil, pager, fmt.Errorf("load app list: %w", err)
 	}
-	userIDs := make([]string, 0, len(apps))
 	for i := range apps {
-		if apps[i].UserId != nil && *apps[i].UserId != "" {
-			userIDs = append(userIDs, *apps[i].UserId)
+		app := &apps[i]
+		app.CreatorName = app.AuthorName
+		for _, at := range []*time.Time{app.CreatedAt, app.AgentAt, app.WorkflowAt, app.LastReleaseAt} {
+			if at != nil && (app.UpdatedAt == nil || at.After(*app.UpdatedAt)) {
+				app.UpdatedAt = at
+			}
 		}
 	}
-	names := user.MapNamesByIDs(userIDs)
-	for i := range apps {
-		if apps[i].UserId != nil {
-			apps[i].CreatorName = names[*apps[i].UserId]
-		}
-	}
-	return apps, pager
+	return apps, pager, nil
 }
 
 func GetApp(workspaceId string, appId string) (core_app.CoreApp, error) {

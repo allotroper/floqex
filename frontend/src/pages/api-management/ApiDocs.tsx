@@ -8,6 +8,7 @@ import { debugInputError, debugKeyError, debugRequest, sendDebug, type DebugEndp
 import Checkbox from '@/components/Checkbox'
 import Select from '@/components/Select'
 import ConfirmDialog from '@/components/ConfirmDialog'
+import { agentModeLabel } from '@/utils/agentModeLabels'
 import { Address, CodeBlock, CopyButton, Documentation, ErrorCodes, Examples } from './ApiReference'
 import { agentsFor, emptyParams, followUpParams, operations, paramsForAgent, sampleParams } from './operations'
 import ApiDirectory from './ApiDirectory'
@@ -218,12 +219,12 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
             <Select id="debug-agent" aria-label="智能体" value={params.appId} disabled={busy || missing}
               placeholder="暂无可用智能体" options={agents.map(app => ({ value: app.id, label: app.name + ' · ' + app.id }))}
               onChange={appId => change({ appId })} />
-            {missing && !unavailable && <small>当前空间暂无可用的{operation.scope === 'runs:approve' ? ' Harness ' : ''}智能体，<Link to="/apps">去发布</Link>。</small>}
+            {missing && !unavailable && <small>当前空间暂无可用的{operation.scope === 'runs:approve' ? ' Agent' : '智能体'}，<Link to="/apps">去发布</Link>。</small>}
             {id === 'run' && !missing && <small className="api-published-mode">
-              <span>当前发布 · {params.mode === 'harness' ? 'Harness' : '工作流'}<strong>{apiResponseMode(params).label}</strong></span>
+              <span>当前发布 · {agentModeLabel(params.mode)}<strong>{apiResponseMode(params).label}</strong></span>
               {params.mode === 'harness' && params.include_steps !== undefined &&
                 <span>过程节点内容 · {params.include_steps ? '已开启' : '已关闭'}</span>}
-              <span>在{params.mode === 'harness' ? ' Harness 编排的「运行策略」' : '工作流编排的「开始」节点'}中设置，发布后生效。</span>
+              <span>在{params.mode === 'harness' ? ' Agent 编辑器的「运行策略」' : '工作流编排的「开始」节点'}中设置，发布后生效。</span>
               {params.async && (canRead
                 ? <span>受理后，用同一 Key 和运行 ID 查询结果，需 runs:read 权限。</span>
                 : <span role="status">此 Key 对该智能体缺少 runs:read 权限，可以发起调用，但无法查询异步结果。</span>)}

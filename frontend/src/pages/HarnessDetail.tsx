@@ -155,7 +155,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
       workspaceApi.getProviders(workspace, { model_type: 'llm' }),
     ]).then(([meta, config, models]) => {
       if (ignore) return
-      if (meta.data.data?.mode !== 'harness' || !config.data.data?.root_role) throw new Error('无法读取 Harness 草稿')
+      if (meta.data.data?.mode !== 'harness' || !config.data.data?.root_role) throw new Error('无法读取 Agent 草稿')
       resetManual()
       setName(meta.data.data.name)
       setDraft(config.data.data)
@@ -200,7 +200,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   const root = role.id === 'root'
   const hasDelegations = data.delegations.some(edge => edge.from === role.id) ||
     data.pending_workflows?.some(chain => chain.from === roleKey(role.id)) === true
-  const publishedGroup = '工作空间已发布的 Harness'
+  const publishedGroup = '工作空间已发布的 Agent'
   const disabled = !!pending
   const debug = panel === 'debug' || panel === 'path'
   const snapshot = !dirty && task.run?.origin === 'debug' && task.run.version_id === 'draft-' + data.revision
@@ -445,7 +445,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
           }}><ArrowLeft size={19} /></Link>
           <span className="he-mark"><Bot size={22} /></span>
           <h1 title={name}>{name}</h1>
-          <span className="he-type">Harness</span>
+          <span className="he-type">Agent</span>
           {(dirty || nodeDirty) && !pending && <small>{nodeDirty ? '节点未应用' : '未保存'}</small>}
           {showPlazaLink && !nodeDirty && (
             <Link className="he-plaza-link" to={`/plaza/apps/${app}/chat`} aria-label="前往广场对话" title="前往广场对话">

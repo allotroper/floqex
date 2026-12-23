@@ -30,7 +30,7 @@ type Action = {
 }
 
 export const actions: Action[] = [
-  { to: '/apps', state: { openCreate: true }, title: '创建智能体', description: '编排工作流或配置 Harness', icon: Bot, tone: 'violet' },
+  { to: '/apps', state: { openCreate: true }, title: '创建智能体', description: '配置 Agent 或编排工作流', icon: Bot, tone: 'violet' },
   { to: '/datasets/new', title: '新建知识库', description: '上传并整理文档', icon: BookOpen, tone: 'teal' },
   { to: '/providers', title: '配置模型', description: '接入模型供应商', icon: Boxes, tone: 'blue' },
   { to: '/workspace', title: '团队协作', description: '查看空间成员', icon: Users, tone: 'orange' },

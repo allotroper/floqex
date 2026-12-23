@@ -44,7 +44,7 @@ func CreateApp(data interface{}, c *gin.Context) map[string][]string {
 		return map[string][]string{"workflow_template": {"工作流模板仅适用于工作流智能体"}}
 	}
 	if req.HarnessTemplate != "" && req.Mode != core_app.AppModeHarness {
-		return map[string][]string{"harness_template": {"Harness 模板仅适用于 Harness 智能体"}}
+		return map[string][]string{"harness_template": {"只有创建 Agent 时才能使用此模板"}}
 	}
 	return nil
 }

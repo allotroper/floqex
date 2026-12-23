@@ -1,5 +1,14 @@
 import { api, postStream, type ApiResponse } from './client'
 
+export type AgentMode = 'harness' | 'workflow'
+
+export interface AppListOptions {
+  mode?: AgentMode
+  q?: string
+  sort?: 'created_at' | 'updated_at'
+  signal?: AbortSignal
+}
+
 export interface App {
   created_at?: string
   id: string
@@ -138,7 +147,7 @@ export interface JoinedWorkspacePayload {
 }
 
 interface AppsData {
-  apps: App[]
+  apps: (App & { published: boolean })[]
   pager?: Pager
 }
 
@@ -173,9 +182,11 @@ export interface UpdateAppBody {
 }
 
 export const workspaceApi = {
-  getApps: (workspaceId: string, page = 1, perPage = 10) =>
+  getApps: (workspaceId: string, page = 1, perPage = 10, options?: AppListOptions) =>
     api.get<ApiResponse<AppsData>>(`/v1/workspace/${workspaceId}/apps`, {
-      params: { page, per_page: perPage },
+      params: { page, per_page: perPage, mode: options?.mode, q: options?.q?.trim() || undefined, sort: options?.sort },
+      signal: options?.signal,
+      skipErrorToast: true,
     }),
 
   getApp: (workspaceId: string, appId: string) =>

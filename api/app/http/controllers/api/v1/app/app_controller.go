@@ -3,6 +3,7 @@ package app
 import (
 	"cmp"
 	"errors"
+	"strings"
 
 	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/http/controllers"
@@ -27,7 +28,25 @@ func (con *AppController) Show(c *gin.Context) {
 		return
 	}
 
-	apps, pager := app.SimplePageApp(c, request.WorkspaceId)
+	mode := c.Query("mode")
+	if mode != "" && mode != core_app.AppModeHarness && mode != core_app.AppModeWorkflow {
+		response.ValidationError(c, map[string][]string{"mode": {"智能体类型无效"}})
+		return
+	}
+
+	sort := c.Query("sort")
+	if sort != "" && sort != "created_at" && sort != "updated_at" {
+		response.ValidationError(c, map[string][]string{"sort": {"排序方式无效"}})
+		return
+	}
+
+	apps, pager, err := app.SimplePageApp(c, request.WorkspaceId, auth.CurrentUID(c), core_app.ListOptions{
+		Mode: mode, Search: strings.TrimSpace(c.Query("q")), Sort: sort,
+	})
+	if err != nil {
+		response.Abort500(c, "加载智能体列表失败，请稍后重试")
+		return
+	}
 	response.Data(c, gin.H{
 		"apps":  apps,
 		"pager": pager,

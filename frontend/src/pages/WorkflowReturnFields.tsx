@@ -31,7 +31,7 @@ export default function WorkflowReturnFields({ fields, upstream, onChange }: {
         <button type="button" className="wf-editor-add-btn" aria-label="添加返回字段"
           onClick={() => onChange([...fields, constant('', 'string')])}>+</button>
       </div>
-      <p className="text-muted wf-editor-empty">可选。供 Harness 映射参数或审核结果，消息正文仍用 output。</p>
+      <p className="text-muted wf-editor-empty">可选。供 Agent 映射参数或审核结果，消息正文仍用 output。</p>
       {fields.map((f, i) => {
         const title = '返回字段 ' + (f.name || i + 1)
         const source = f.source === 'constant' ? 'constant' : JSON.stringify([f.node_id, f.field])

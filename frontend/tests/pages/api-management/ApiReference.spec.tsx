@@ -33,6 +33,11 @@ test('接口信息将请求方法和可复制的完整地址放在同一行', ()
     assert.equal(row.replace(/<[^>]*>/g, ''), method + base + path)
     assert.match(row, /aria-label="复制接口地址"/)
     assert.doesNotMatch(html, /基础地址|接口路径/)
+    assert.doesNotMatch(html, /Harness|Agent\s*智能体/)
+    if (operation.id === 'list') {
+      assert.match(html, /<code>harness<\/code> 表示 Agent/)
+      assert.match(html, /<code>workflow<\/code> 表示工作流/)
+    }
   }
 })
 

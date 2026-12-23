@@ -119,7 +119,7 @@ export function brokenReference(draft: HarnessDraft) {
         const prior = preceding(draft, role, stage, row.id)
         if (Object.values(row.inputs ?? {}).some(input => input.source === 'step' && !prior.some(step => step.id === input.step_id)) ||
           (row.reuse_from && !reusableSteps(draft, row).some(step => step.id === row.reuse_from))) {
-          return '请检查「' + (role?.name || 'Harness') + '」中「' + (row.name || row.id) + '」引用的步骤、顺序和版本'
+          return '请检查「' + (role?.name || 'Agent') + '」中「' + (row.name || row.id) + '」引用的步骤、顺序和版本'
         }
       }
     }

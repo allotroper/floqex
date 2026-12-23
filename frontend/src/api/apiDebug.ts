@@ -80,7 +80,7 @@ function requestBody(params: DebugParams) {
   if (params.conversationId.trim()) body.conversation_id = params.conversationId.trim()
   if (params.requestId) body.request_id = params.requestId
   if (params.mode === 'harness') {
-    return { body, error: params.inputs === undefined ? '' : 'Harness 智能体不接受工作流参数（inputs）。' }
+    return { body, error: params.inputs === undefined ? '' : 'Agent 不接受工作流参数（inputs）。' }
   }
   // A field called "constructor" or "__proto__" is an ordinary JSON key.
   // Only read own entries and never assign user-defined names onto a prototype.
@@ -152,7 +152,7 @@ export function debugInputError(endpoint: DebugEndpoint, params: DebugParams): s
   if (endpoint !== 'run') {
     if (!isID(params.runId.trim())) return '请填写有效的数字运行 ID（run_id）。'
     if (endpoint === 'result') return ''
-    if (params.mode !== 'harness') return '仅 Harness 智能体支持 MCP 审批。'
+    if (params.mode !== 'harness') return '仅 Agent 支持 MCP 审批。'
     if (!isID(params.approvalId?.trim())) return '请填写有效的审批 ID（approval_id）。'
     if (!isID(params.revision) || !Number.isSafeInteger(Number(params.revision))) return '请填写待审批项的版本号（revision）。'
     if (params.decision !== 'approve' && params.decision !== 'reject') return '请选择批准或拒绝。'

@@ -127,6 +127,6 @@ export default function KeyPermissions({ apps, draft, busy, onChange }: {
       </fieldset>
     </nav>}
     <p className="api-key-hint" role="note"><Info size={15} aria-hidden="true" />
-      <span>「确认 MCP 调用」需同时勾选「调用智能体」，仅适用于本 Key 发起的 Harness 任务。管理员审批仍需在工作空间处理。</span></p>
+      <span>「确认 MCP 调用」需同时勾选「调用智能体」，仅适用于本 Key 发起的 Agent 任务。管理员审批仍需在工作空间处理。</span></p>
   </div>
 }

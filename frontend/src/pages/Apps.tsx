@@ -1,10 +1,23 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
-import { BookOpen, Bot, ClipboardCheck, FilePenLine, FilePlus2, FileText, Info, MessagesSquare, NotebookPen, Workflow, X } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { ArrowDownWideNarrow, BookOpen, Bot, ClipboardCheck, FilePenLine, FilePlus2, FileText, Info, LayoutGrid, MessagesSquare, NotebookPen, Search, Workflow, X } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import ResourceList from '@/components/ResourceList'
-import { workspaceApi } from '@/api/workspace'
+import Select from '@/components/Select'
+import { workspaceApi, type AgentMode, type AppListOptions } from '@/api/workspace'
 import { getApiErrorMessage } from '@/api/client'
+import { agentModeLabel } from '@/utils/agentModeLabels'
+
+const agentTypes = [
+  { mode: 'harness', Icon: Bot, description: '自主规划任务、调用工具，支持多角色协作。' },
+  { mode: 'workflow', Icon: Workflow, description: '通过可视化编排，按照预设步骤执行任务。' },
+] as const
+
+const filters = [{ mode: undefined, Icon: LayoutGrid }, ...agentTypes]
+const sortOptions = [
+  { value: 'updated_at', label: '更新时间' },
+  { value: 'created_at', label: '创建时间' },
+]
 
 const workflowTemplates = [
   {
@@ -52,7 +65,7 @@ const harnessTemplates = [
   },
 ] as const
 
-function AgentIcon({ mode, inDialog = false }: { mode: 'workflow' | 'harness'; inDialog?: boolean }) {
+function AgentIcon({ mode, inDialog = false }: { mode: AgentMode; inDialog?: boolean }) {
   const Icon = mode === 'harness' ? Bot : Workflow
   return (
     <span className={inDialog ? 'agent-type-card__icon' : 'resource-icon'} data-agent-mode={mode}>
@@ -61,8 +74,9 @@ function AgentIcon({ mode, inDialog = false }: { mode: 'workflow' | 'harness'; i
   )
 }
 
-async function loadApps(workspaceId: string, page: number) {
-  const { data } = await workspaceApi.getApps(workspaceId, page, 15)
+async function loadApps(workspaceId: string, page: number, options: AppListOptions) {
+  const { data } = await workspaceApi.getApps(workspaceId, page, 15, options)
+  const byCreation = options.sort === 'created_at'
   return {
     pager: data.data?.pager,
     items: (data.data?.apps ?? []).map((app) => {
@@ -71,10 +85,20 @@ async function loadApps(workspaceId: string, page: number) {
         id: app.id,
         to: `/workspaces/${workspaceId}/apps/${app.id}/${mode}`,
         name: app.name || '未命名智能体',
-        detail: mode === 'harness' ? 'Harness' : '工作流',
+        detail: (
+          <span className="agent-detail">
+            {agentModeLabel(mode)}
+            {typeof app.published === 'boolean' && (
+              <span className="agent-status" data-published={app.published}>
+                {app.published ? '已发布' : '未发布'}
+              </span>
+            )}
+          </span>
+        ),
         icon: <AgentIcon mode={mode} />,
         creator: app.creator_name?.trim(),
-        date: app.updated_at ?? app.updatedAt,
+        date: byCreation ? app.created_at : app.updated_at ?? app.updatedAt,
+        dateLabel: byCreation ? '创建' : '更新',
       }
     }),
   }
@@ -84,13 +108,26 @@ export default function Apps() {
   const { currentId } = useWorkspace()
   const location = useLocation()
   const navigate = useNavigate()
-  const [showCreateModal, setShowCreateModal] = useState(false)
-  const [initialHarness, setInitialHarness] = useState(false)
+  const [params, setParams] = useSearchParams()
+  const filter = filters.find(item => item.mode === params.get('mode')) ?? filters[0]
+  const sort = params.get('sort') === 'created_at' ? 'created_at' : 'updated_at'
+  const q = params.get('q')?.trim() ?? ''
+  const loadPage = useCallback(
+    (id: string, page: number, signal: AbortSignal) => loadApps(id, page, { mode: filter.mode, sort, q, signal }),
+    [filter.mode, sort, q],
+  )
+  const [createMode, setCreateMode] = useState<AgentMode | null>(null)
+
+  function changeFilter(key: 'mode' | 'q' | 'sort', value?: string) {
+    const next = new URLSearchParams(params)
+    if (value) next.set(key, value)
+    else next.delete(key)
+    setParams(next, { replace: true })
+  }
 
   useEffect(() => {
     if (!location.state?.openCreate) return
-    setInitialHarness(location.state.openCreate === 'harness')
-    setShowCreateModal(Boolean(currentId))
+    if (currentId) setCreateMode(location.state.openCreate === 'harness' ? 'harness' : 'workflow')
     const state = { ...location.state }
     delete state.openCreate
     navigate(location.pathname + location.search + location.hash, { replace: true, state })
@@ -98,28 +135,95 @@ export default function Apps() {
 
   return (
     <>
-      <ResourceList kind="apps" loadPage={loadApps} onCreate={() => setShowCreateModal(true)} />
-      {showCreateModal && currentId && (
-        <CreateAgentDialog key={currentId} workspaceId={currentId} initialHarness={initialHarness}
-          onClose={() => { setInitialHarness(false); setShowCreateModal(false) }} />
+      <ResourceList
+        kind="apps"
+        loadPage={loadPage}
+        onCreate={() => setCreateMode(filter.mode ?? 'workflow')}
+        filterKey={`${filter.mode ?? 'all'}:${sort}:${q}`}
+        toolbar={
+          <div className="agent-toolbar">
+            <div className="agent-filters" role="group" aria-label="筛选智能体类型">
+              {filters.map(({ mode, Icon }) => (
+                <button type="button" key={mode ?? 'all'} aria-pressed={filter.mode === mode} onClick={() => changeFilter('mode', mode)}>
+                  <Icon size={16} aria-hidden />{mode ? agentModeLabel(mode) : '全部'}
+                </button>
+              ))}
+            </div>
+            <div className="agent-tools">
+              <AppSearch query={q} onSearch={value => changeFilter('q', value)} />
+              <div className="agent-sort">
+                <ArrowDownWideNarrow size={16} aria-hidden />
+                <Select aria-label="排序方式" title="按时间从新到旧排序" options={sortOptions} value={sort}
+                  onChange={value => changeFilter('sort', value === 'updated_at' ? undefined : value)} />
+              </div>
+            </div>
+          </div>
+        }
+        emptyState={q ? {
+          Icon: Search,
+          empty: '没有找到匹配的智能体',
+          hint: '试试其他名称，或清空搜索框。',
+        } : filter.mode && {
+          Icon: filter.Icon,
+          empty: filter.mode === 'harness' ? '还没有 Agent' : '还没有工作流智能体',
+          hint: '可以创建一个，或切换分类查看其他智能体。',
+        }}
+      />
+      {createMode && currentId && (
+        <CreateAgentDialog key={currentId} workspaceId={currentId} initialMode={createMode}
+          onClose={() => setCreateMode(null)} />
       )}
     </>
   )
 }
 
-function CreateAgentDialog({ workspaceId, initialHarness, onClose }: { workspaceId: string; initialHarness: boolean; onClose: () => void }) {
+function AppSearch({ query, onSearch }: { query: string; onSearch: (value: string) => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  const [value, setValue] = useState(query)
+  const [composing, setComposing] = useState(false)
+
+  // 同步外部导航，同时保留输入下一段名称前键入的空格。
+  useEffect(() => { setValue(text => text.trim() === query ? text : query) }, [query])
+  useEffect(() => {
+    if (composing || value.trim() === query) return
+    const timer = window.setTimeout(() => onSearch(value.trim()), 250)
+    return () => window.clearTimeout(timer)
+  }, [value, query, composing, onSearch])
+
+  return (
+    <div className="agent-search">
+      <Search size={16} aria-hidden />
+      <input ref={input} type="search" placeholder="搜索智能体名称" aria-label="搜索智能体名称" value={value}
+        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
+        onChange={event => setValue(event.target.value)}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing) onSearch(value.trim())
+        }}
+      />
+      {value && (
+        <button type="button" aria-label="清空搜索" onClick={() => {
+          setValue('')
+          onSearch('')
+          input.current?.focus()
+        }}><X size={15} aria-hidden /></button>
+      )}
+    </div>
+  )
+}
+
+function CreateAgentDialog({ workspaceId, initialMode, onClose }: { workspaceId: string; initialMode: AgentMode; onClose: () => void }) {
   const navigate = useNavigate()
   const dialogRef = useRef<HTMLDialogElement>(null)
   const nameRef = useRef<HTMLInputElement>(null)
   const submitting = useRef(false)
   const [name, setName] = useState('')
-  const [mode, setMode] = useState<'harness' | 'workflow'>(initialHarness ? 'harness' : 'workflow')
+  const [mode, setMode] = useState(initialMode)
   const [selected, setSelected] = useState({ workflow: '', harness: '' })
   const harness = mode === 'harness'
   const workflowTemplate = workflowTemplates.find(item => item.id === selected.workflow) ?? workflowTemplates[0]
   const harnessTemplate = harnessTemplates.find(item => item.id === selected.harness) ?? harnessTemplates[0]
   const template = harness ? harnessTemplate : workflowTemplate
-  const defaultName = template.id ? template.title : harness ? '未命名 Harness 智能体' : '未命名工作流智能体'
+  const defaultName = template.id ? template.title : harness ? '未命名 Agent' : '未命名工作流智能体'
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
 
@@ -169,22 +273,16 @@ function CreateAgentDialog({ workspaceId, initialHarness, onClose }: { workspace
       <form onSubmit={handleSubmit} onChange={() => setError('')}>
         <h2 id="create-agent-title">创建智能体</h2>
         <div className="agent-type-grid" role="radiogroup" aria-label="智能体类型">
-          <label className={`agent-type-card${!harness ? ' agent-type-card--selected' : ''}`}>
-            <input type="radio" name="mode" value="workflow" checked={!harness} onChange={() => setMode('workflow')} disabled={creating} />
-            <AgentIcon mode="workflow" inDialog />
-            <span className="agent-type-card__body">
-              <span className="agent-type-card__title">工作流</span>
-              <span className="agent-type-card__subtitle">按预设步骤执行任务</span>
-            </span>
-          </label>
-          <label className={`agent-type-card${harness ? ' agent-type-card--selected' : ''}`}>
-            <input type="radio" name="mode" value="harness" checked={harness} onChange={() => setMode('harness')} disabled={creating} />
-            <AgentIcon mode="harness" inDialog />
-            <span className="agent-type-card__body">
-              <span className="agent-type-card__title">Harness</span>
-              <span className="agent-type-card__subtitle">由主智能体协调角色分工</span>
-            </span>
-          </label>
+          {agentTypes.map(({ mode: value, description }) => (
+            <label key={value} className={`agent-type-card${mode === value ? ' agent-type-card--selected' : ''}`}>
+              <input type="radio" name="mode" value={value} checked={mode === value} onChange={() => setMode(value)} disabled={creating} />
+              <AgentIcon mode={value} inDialog />
+              <span className="agent-type-card__body">
+                <span className="agent-type-card__title">{agentModeLabel(value)}</span>
+                <span className="agent-type-card__subtitle">{description}</span>
+              </span>
+            </label>
+          ))}
         </div>
         <div className="agent-create-form">
           <label className="agent-create-form__label" htmlFor="agent-create-name">智能体名称</label>
@@ -200,7 +298,7 @@ function CreateAgentDialog({ workspaceId, initialHarness, onClose }: { workspace
           />
         </div>
         <fieldset className="agent-templates" disabled={creating}>
-          <legend className="agent-create-form__label">{harness ? 'Harness 模板' : '工作流模板'}</legend>
+          <legend className="agent-create-form__label">{harness ? 'Agent 模板' : '工作流模板'}</legend>
           <div className="agent-templates__grid">
             {(harness ? harnessTemplates : workflowTemplates).map((item) => (
               <label key={item.id} className="agent-template">

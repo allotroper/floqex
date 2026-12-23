@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { ChevronRight, ExternalLink } from 'lucide-react'
 import { getApiErrorMessage } from '@/api/client'
 import { skillsApi, type Skill, type SkillReferences as References } from '@/api/skills'
+import { agentModeLabel } from '@/utils/agentModeLabels'
 
 export default function SkillReferences({ workspaceId, row }: { workspaceId: string; row: Skill }) {
   const [open, setOpen] = useState(false)
@@ -29,7 +30,7 @@ export default function SkillReferences({ workspaceId, row }: { workspaceId: str
     {data?.items.map(ref => <div className="skill-reference" key={ref.app_id}>
       {ref.owned ? <Link to={'/workspaces/' + encodeURIComponent(workspaceId) + '/apps/' + ref.app_id + '/' + ref.mode}
         target="_blank" rel="noopener noreferrer">{ref.name} <ExternalLink size={12} /></Link> : <span>{ref.name}</span>}
-      <small>{ref.mode === 'workflow' ? '工作流' : 'Harness'} · {ref.published ? ref.draft ? '草稿及发布版' : '发布版' : '草稿'}</small>
+      <small>{agentModeLabel(ref.mode)} · {ref.published ? ref.draft ? '草稿及发布版' : '发布版' : '草稿'}</small>
     </div>)}
     {data && !data.items.length && !data.truncated && <p>暂无可见引用</p>}
     {data?.truncated && <p>仅显示部分引用，调整技能前请先核对使用情况。</p>}

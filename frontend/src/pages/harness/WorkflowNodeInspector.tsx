@@ -74,7 +74,7 @@ function NodeSettings({ draft, catalog, edit, change, close, onModify, onRemove,
   const headingText = chatOnly ? '工作流 · 仅手动调用'
     : pending || stage === 'manual' ? '工作流 · 待连接'
     : edge && upstream && role ? (upstream.name || upstream.id) + ' → ' + (role.name || role.id)
-    : edit.pathLabel || (role?.name || 'Harness') + ' · ' + title
+    : edit.pathLabel || (role?.name || 'Agent') + ' · ' + title
   const name = binding?.name || binding?.id
   const limit = role && stage === 'tools' ? 16 : 64
   const preview = binding && initial !== position

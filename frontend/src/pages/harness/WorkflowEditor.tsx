@@ -214,7 +214,7 @@ export function BindingForm({ draft, role, catalog, edit, close, save, position,
       <small>返回 true 才进入下一步。{handoff ? '校验未通过时停止，不会启动下游角色。' : '未通过时停止任务。'}</small>
     </>}
   </>
-  return <WorkflowForm title={titles[stage] + ' · ' + (role?.name || 'Harness')} submit={submit}
+  return <WorkflowForm title={titles[stage] + ' · ' + (role?.name || 'Agent')} submit={submit}
     close={close} action={inline ? '应用节点' : '应用绑定'} inline={inline} error={error}>
     <div className="hw-binding" ref={panel}>
       {binding && <NodeFields node={binding} draft={draft} placeholder={workflowName} onChange={update} />}

@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom'
 import { actions, matchesNavigation, pages } from './navigation'
 
 const join = { to: '/workspace', title: '通过邀请码加入', icon: UserPlus, state: { openJoin: true } }
-const harness = { to: '/apps', title: '创建 Harness 智能体', icon: Bot, state: { openCreate: 'harness' } }
+const harness = { to: '/apps', title: '创建 Agent', keywords: ['创建 Harness 智能体'], icon: Bot, state: { openCreate: 'harness' } }
 const approvals = { to: '/mcp/approvals', title: 'MCP 工具审批', icon: ClipboardCheck }
 
 export default function QuickSearch({ hasWorkspace, close }: { hasWorkspace: boolean; close: () => void }) {

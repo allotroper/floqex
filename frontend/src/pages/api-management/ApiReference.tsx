@@ -98,17 +98,17 @@ function jsonExample(data: unknown) {
 }
 
 const notes = {
-  result: <>使用原 Key 和智能体查询运行记录。工作流仅支持回查异步运行，Harness 支持回查所有响应方式。通过 <code>data.conversation_id</code> 确认所属会话，核对 <code>data.run_id</code> 和 <code>data.status</code>。queued 或 running 表示尚未结束，可稍后再次查询。succeeded 时读取 <code>data.answer</code>，failed 时检查 <code>data.error_code</code>。</>,
+  result: <>使用原 Key 和智能体查询运行记录。工作流仅支持回查异步运行，Agent 支持回查所有响应方式。通过 <code>data.conversation_id</code> 确认所属会话，核对 <code>data.run_id</code> 和 <code>data.status</code>。queued 或 running 表示尚未结束，可稍后再次查询。succeeded 时读取 <code>data.answer</code>，failed 时检查 <code>data.error_code</code>。</>,
   decide: <>HTTP 200 且顶层 <code>status</code> 为 0 表示已记录决定。核对 <code>data.run_id</code> 和 <code>data.approval_id</code>。<code>data.status</code> 为 <code>approved</code> 表示允许执行该次调用，<code>rejected</code> 表示已拒绝。收到批准回执后可用原运行 ID 查询最终结果，需 <code>runs:read</code> 权限。</>,
-  list: <>从 <code>data.agents</code> 读取智能体列表。<code>id</code> 用作 app_id，<code>mode</code> 表示工作流或 Harness。<code>stream</code> 为 true 表示流式 SSE，<code>async</code> 为 true 表示异步 JSON。两项互斥，都为 false 或缺省时返回同步 JSON。
-    Harness 的 <code>include_steps</code> 表示是否输出过程节点内容。<code>true</code> 表示开启，<code>false</code> 表示关闭。
+  list: <>从 <code>data.agents</code> 读取智能体列表。<code>id</code> 用作 app_id，<code>mode</code> 为 <code>harness</code> 表示 Agent，为 <code>workflow</code> 表示工作流。<code>stream</code> 为 true 表示流式 SSE，<code>async</code> 为 true 表示异步 JSON。两项互斥，都为 false 或缺省时返回同步 JSON。
+    Agent 的 <code>include_steps</code> 表示是否输出过程节点内容。<code>true</code> 表示开启，<code>false</code> 表示关闭。
     工作流的 <code>input_fields</code> 列出开始节点的自定义参数。按 <code>name</code> 和 <code>type</code> 构造请求中的 <code>inputs</code> 对象。
     <code>required</code> 表示是否必填，<code>has_default</code> 为 true 表示已配置默认值，具体值不会返回。</>,
 }
 
 function ApprovalGuide({ id }: { id: 'run' | 'result' }) {
   return <>
-    <h3>Harness 工具审批</h3>
+    <h3>Agent 工具审批</h3>
     {id === 'run' && <p>需要审批时，同步调用返回 HTTP 202。异步调用可在受理回执或运行记录中看到审批状态。流式调用以 <code>run.waiting_approval</code> 结束本次连接，事件的 <code>data</code> 与下方 JSON 示例中的 <code>data</code> 结构相同。</p>}
     <p><code>data.status</code> 为 <code>waiting_approval</code> 表示正在等待审批。如果原 Key 对此智能体同时拥有 <code>agents:run</code> 和 <code>runs:approve</code> 权限，响应会直接包含 <code>data.approvals</code>。未授权时不返回审批明细。可编辑原 Key，勾选「确认 MCP 调用」后查询运行记录。</p>
     <p>一次运行可能有多个待审批项。逐项核对工具和操作影响，再用原 Key 调用「提交审批决定」。批准后原任务自动继续，拒绝或过期会终止任务。</p>
@@ -123,7 +123,7 @@ function ApprovalGuide({ id }: { id: 'run' | 'result' }) {
       </tbody>
     </table>
     <p>在工作空间的「MCP 工具 → 待我审批」中也可以按运行 ID 查找。发起人确认由 Key 签发人处理，管理员审批由工作空间管理员或所有者处理。</p>
-    <p>原运行是流式 Harness 时，在「提交审批决定」中选择批准并携带 <code>Accept: text/event-stream, application/json</code>，即可在审批响应中继续接收回答，无需 <code>request_id</code> 或轮询。</p>
+    <p>如果 Agent 原先使用流式响应，在「提交审批决定」中选择批准并携带 <code>Accept: text/event-stream, application/json</code>，即可在审批响应中继续接收回答，无需 <code>request_id</code> 或轮询。</p>
     <p>独立查询或恢复 SSE 需要 <code>runs:read</code> 权限，请使用原 Key 和运行 ID。{id === 'run' && <>首次传了 <code>request_id</code> 时，同步或流式调用也可原样重试。未传此标识时，重新提交问题会创建新任务。请在原任务结束后再追问。</>}</p>
     <CodeBlock title={'待审批响应示例 · HTTP ' + (id === 'run' ? '202' : '200')} label="待审批响应示例" text={jsonExample(exampleWaiting)} />
   </>
@@ -167,9 +167,9 @@ function workflowStatus({ type, data }, nodeId) {
 
 function ProgressGuide() {
   return <>
-    <p>Harness 的 SSE 事件名（<code>event:</code>）与 <code>data:</code> 中 JSON 的 <code>type</code> 一致。可按任一字段筛选。</p>
+    <p>Agent 的 SSE 事件名（<code>event:</code>）与 <code>data:</code> 中 JSON 的 <code>type</code> 一致。可按任一字段筛选。</p>
     <p><strong>只取最终回答</strong>&emsp;筛选 <code>run.completed</code> 中 <code>data.status</code> 为 succeeded 的事件，读取 <code>data.answer</code>。最终回答可能经过工作流处理。</p>
-    <p><strong>查看节点 ID</strong>&emsp;在 Harness 编排画布上查看节点 ID。主智能体的角色名称和节点 ID 只读，默认分别为「主智能体」和 <code>root</code>。</p>
+    <p><strong>查看节点 ID</strong>&emsp;在 Agent 编排画布上查看节点 ID。主智能体的角色名称和节点 ID 只读，默认分别为「主智能体」和 <code>root</code>。</p>
     <p><strong>配置节点 ID</strong>&emsp;选中子角色或工作流，在右侧设置节点 ID（<code>node_id</code>）。可用 1–64 个英文字母、数字、下划线或短横线，区分大小写。同一编排内的 ID 不能重复，<code>start</code>、<code>end</code> 和 <code>root</code> 为保留值。发布后，新运行使用新 ID，已有运行和审批续流保留原 ID。</p>
     <p>在「运行策略」勾选「输出过程节点内容」并发布，<code>include_steps</code> 为 true 时即可在调试结果的「过程节点」中核对 ID。引用团队中的节点带有引用前缀，如 <code>team.reviewer</code>。临时角色的节点 ID（如 <code>temp:3</code>）仅在本次运行内有效。</p>
     <p><strong>只取角色结果</strong>&emsp;筛选 <code>step.completed</code> 中 <code>data.is_role_result</code> 为 true 的事件。只取主智能体时，再检查 <code>data.is_main_role</code> 为 true。指定子角色时，匹配 <code>data.node_id</code>。读取 <code>data.text</code> 即可得到本次角色结果。</p>
@@ -200,8 +200,8 @@ function RequestFields({ id }: { id: DebugEndpoint }) {
           <td>使用 <code>{'Bearer <API_KEY>'}</code>，密钥需具备上述权限。</td></tr>
         {(id === 'run' || id === 'decide') && <tr><td><code>Content-Type</code><small>请求头 · 必填</small></td><td><code>application/json</code></td></tr>}
         {id !== 'list' && <tr><td><code>Accept</code><small>请求头 · 选填</small></td>
-          <td><code>text/event-stream, application/json</code>。{id === 'run' ? '响应方式由发布配置决定。' : id === 'decide' ? '仅批准时生效，拒绝时始终返回 JSON。' : '恢复原流式 Harness 时传入，普通查询默认返回 JSON。'}
-            是否输出过程节点内容由 Harness 的「运行策略」决定。</td></tr>}
+          <td><code>text/event-stream, application/json</code>。{id === 'run' ? '响应方式由发布配置决定。' : id === 'decide' ? '仅批准时生效，拒绝时始终返回 JSON。' : '恢复 Agent 的流式响应时传入，普通查询默认返回 JSON。'}
+            是否输出过程节点内容由 Agent 的「运行策略」决定。</td></tr>}
         {id !== 'list' && <tr><td><code>app_id</code><small>路径 · 必填</small></td>
           <td>已发布智能体的 ID。密钥须对该智能体拥有上述权限。拥有 <code>agents:read</code> 权限时，可通过「列出智能体」获取 ID。</td></tr>}
         {id !== 'list' && id !== 'run' && <tr><td><code>run_id</code><small>路径 · 必填</small></td>
@@ -230,10 +230,10 @@ function RequestFields({ id }: { id: DebugEndpoint }) {
     </table>
     {id === 'run' && <>
       <h3>重试与多轮对话</h3>
-      <p>工作流和 Harness 都支持幂等重试。使用同一 API Key 调用同一智能体，原样重试时复用 <code>request_id</code>，即可沿用首次调用的运行记录、发布版本和响应方式。</p>
+      <p>Agent 和工作流都支持幂等重试。使用同一 API Key 调用同一智能体，原样重试时复用 <code>request_id</code>，即可沿用首次调用的运行记录、发布版本和响应方式。</p>
       <p>重试时保留 <code>query</code> 原文、<code>conversation_id</code> 和 <code>inputs</code>。首次省略会话 ID 时，重试也要省略。对象字段顺序不影响匹配。复用标识但修改参数会返回 409。</p>
       <p>追问时，等待上一轮结束，传回会话 ID，并换用新的请求标识或省略该字段。例如，第二轮请求体可写为 <code>{'{"query":"请举个例子","conversation_id":"2100000000000000002","request_id":"review-02"}'}</code>。</p>
-      <p><strong>Harness</strong> 只接受此接口返回的会话 ID，与广场会话隔离。下一轮最多带入最近 8 轮成功对话，总计不超过 32 KiB。会话不存在或无权访问时返回 404。同一会话仍在运行时，提交不同请求会返回 409。</p>
+      <p><strong>Agent</strong> 只接受此接口返回的会话 ID，与广场会话隔离。下一轮最多带入最近 8 轮成功对话，总计不超过 32 KiB。会话不存在或无权访问时返回 404。同一会话仍在运行时，提交不同请求会返回 409。</p>
       <p><strong>工作流</strong>的短期记忆按 Key、智能体和会话隔离，长期记忆按 Key 和智能体共享。</p>
       <h3>工作流开始节点参数</h3>
       <p>按调试表单或「列出智能体」返回的 <code>input_fields</code> 填写 <code>inputs</code>。例如，开始节点声明了城市和加急标志时，可传入 <code>{'{"city":"杭州","rush":false}'}</code>。没有自定义参数时可省略。</p>
@@ -278,20 +278,20 @@ export function Documentation({ operation, base }: { operation: Operation; base:
         <button type="button" className="api-text-button" onClick={() => jumpTo(sseHeading.current)}>恢复 SSE</button>
       </dd>}</div>
     </dl>
-    {id === 'run' && <p>工作流和 Harness 共用此接口，均支持三种响应方式。响应方式由已发布的编排决定，默认为同步 JSON。同步和流式调用通常直接返回答案。异步调用需另行查询最终结果。请求顶层不接受 <code>async</code>、<code>stream</code> 或 <code>mode</code>。</p>}
-    {scope === 'runs:approve' && <p>仅支持原 API Key 发起的 Harness 运行。审批策略 <code>confirm</code> 允许原 Key 确认。策略 <code>admin</code> 要求工作空间管理员或所有者在「MCP 工具 → 待我审批」中处理。</p>}
+    {id === 'run' && <p>Agent 和工作流共用此接口，均支持三种响应方式。响应方式由已发布的编排决定，默认为同步 JSON。同步和流式调用通常直接返回答案。异步调用需另行查询最终结果。请求顶层不接受 <code>async</code>、<code>stream</code> 或 <code>mode</code>。</p>}
+    {scope === 'runs:approve' && <p>仅支持原 API Key 发起的 Agent 运行。审批策略 <code>confirm</code> 允许原 Key 确认。策略 <code>admin</code> 要求工作空间管理员或所有者在「MCP 工具 → 待我审批」中处理。</p>}
     {id === 'decide' && <p>收到 <code>waiting_approval</code> 后，直接从响应的 <code>data.approvals</code> 选择要处理的工具调用。批准后工具可能写入外部系统。决定仅对本次调用生效，不能修改工具参数或记住授权。</p>}
     {(id === 'decide' || id === 'result') && <p>响应方式以原运行的发布快照为准。{id === 'decide' ? '调试页在选择批准时自动请求 SSE。' : '调试时勾选「恢复 SSE」即可请求事件流。'}未明确请求 SSE、原运行为非流式或建流前出错时均返回 JSON。请按实际响应头 <code>Content-Type</code> 选择解析方式。</p>}
     <RequestFields id={id} />
     <h3>响应说明</h3>
     {(id === 'run' || id === 'result') && <>
-      <p>Harness 开启过程节点后，同步 JSON 和运行记录会附带 <code>data.steps</code>。异步提交仍只返回受理回执，请查询原运行记录查看步骤。</p>
+      <p>Agent 开启过程节点后，同步 JSON 和运行记录会附带 <code>data.steps</code>。异步提交仍只返回受理回执，请查询原运行记录查看步骤。</p>
       <p>每步包含从 0 开始的 <code>position</code>、类型 <code>kind</code>、状态 <code>status</code>、节点 ID <code>node_id</code> 和所属角色名称 <code>role_name</code>。工作流步骤使用工作流节点的 ID，其他步骤使用所属角色的节点 ID。<code>is_main_role</code> 表示该步骤是否属于主智能体。<code>is_role_result</code> 为 true 时，<code>text</code> 是该角色本次执行的完整结果。若 <code>previews_hidden</code> 为 true，隐藏中间内容。</p>
     </>}
     {id === 'run' ? <>
       <p>按 HTTP 状态码和响应头 <code>Content-Type</code> 选择解析方式。三种响应都返回 <code>data.conversation_id</code>。同步和流式请求最长等待 5 分钟。</p>
-      <p>两类智能体的响应字段相同。<code>data.run_id</code> 标识单次运行，Harness 和异步工作流返回正整数字符串，工作流的同步和流式调用返回 UUID。续聊时复用会话 ID，每轮都会生成新的运行 ID。</p>
-      <p>断开连接后，Harness 运行可能继续，工作流可能中止。原样重试已中止或失败的工作流不会自动重新执行。确认需要重新执行时请换用新的 <code>request_id</code>。</p>
+      <p>两类智能体的响应字段相同。<code>data.run_id</code> 标识单次运行，Agent 和异步工作流返回正整数字符串，工作流的同步和流式调用返回 UUID。续聊时复用会话 ID，每轮都会生成新的运行 ID。</p>
+      <p>断开连接后，Agent 运行可能继续，工作流可能中止。原样重试已中止或失败的工作流不会自动重新执行。确认需要重新执行时请换用新的 <code>request_id</code>。</p>
       <section className="api-response-format">
         <h4 ref={syncHeading} tabIndex={-1}>非流式同步 · JSON</h4>
         <p>运行完成后一次返回 <code>application/json</code>。确认 HTTP 200、<code>status</code> 为 0 且 <code>data.status</code> 为 succeeded，再读取 <code>data.answer</code>。</p>
@@ -315,7 +315,7 @@ export function Documentation({ operation, base }: { operation: Operation; base:
             <tr><td><code>run.snapshot</code></td><td>步骤全量快照。核对 <code>data.origin</code> 为 api、运行和会话 ID 一致，<code>data.revision</code> 为正整数。快照中的回答仅供预览。</td></tr>
             <tr><td><code>step.delta</code><br /><code>step.thinking</code></td><td>步骤正文和思考增量。第一条快照前和步骤停止运行后不接受增量。</td></tr>
             <tr><td><code>step.completed</code></td><td>单步成功。按 <code>data.kind</code> 区分模型调用（agent.turn）、工具调用（mcp.call）和工作流（workflow）。仅在有可见正文时返回 <code>data.text</code>，工具回执不公开。</td></tr>
-            <tr><td><code>message.delta</code></td><td>工作流及未开启过程内容的 Harness 依次追加 <code>data.text</code>，用于实时预览。</td></tr>
+            <tr><td><code>message.delta</code></td><td>工作流及未开启过程内容的 Agent 依次追加 <code>data.text</code>，用于实时预览。</td></tr>
             <tr><td><code>run.waiting_approval</code></td><td>工具正在等待审批。有权限的 Key 可直接从事件读取 <code>data.approvals</code>。保留运行 ID，提交批准时可直接恢复 SSE。</td></tr>
             <tr><td><code>run.completed</code></td><td>核对运行 ID 和 <code>data.status</code>。状态为 succeeded 时，用 <code>data.answer</code> 替换预览。</td></tr>
             <tr><td><code>run.failed</code></td><td>本次运行失败。检查 <code>data.error_code</code>。MCP 调用失败时可从 <code>data.error_message</code> 读取服务端错误内容。</td></tr>
@@ -327,8 +327,8 @@ export function Documentation({ operation, base }: { operation: Operation; base:
       <ApprovalGuide id={id} />
       <MCPErrorGuide />
       <h3>使用限制</h3>
-      <p>Harness 可按发布配置运行内部工作流、引用同一工作空间已发布的 Harness，并使用服务账号的 MCP 工具。同一工具 ID 下，新调用自动采用最新策略。请求只能指定入口智能体，不能直接指定内部工作流、工具或角色。</p>
-      <p>Harness 暂不支持使用个人凭据的 MCP 工具、技能脚本或创建技能草稿。直接调用工作流时，需要开始节点和消息输出节点，暂不支持「会话读取」和「消息写入」节点。</p>
+      <p>Agent 可按发布配置运行内部工作流、引用同一工作空间已发布的 Agent，并使用服务账号的 MCP 工具。同一工具 ID 下，新调用自动采用最新策略。请求只能指定入口智能体，不能直接指定内部工作流、工具或角色。</p>
+      <p>Agent 暂不支持使用个人凭据的 MCP 工具、技能脚本或创建技能草稿。直接调用工作流时，需要开始节点和消息输出节点，暂不支持「会话读取」和「消息写入」节点。</p>
     </> : id === 'list' ? <>
       <p>{notes.list}</p>
       <CodeBlock title="JSON 响应示例 · HTTP 200" label="响应示例" text={jsonExample(responses.list)} />
@@ -389,9 +389,9 @@ const errors = [
   ['400', '检查 JSON 语法、顶层字段、正文大小和 User-Agent 请求头。'],
   ['401', '请使用完整的 API Key，检查 Key 是否已停用、撤销或失效。'],
   ['403', '检查接口权限和智能体授权，确认应用仍在发布中。审批接口需要 runs:approve 和 agents:run。管理员审批须在工作空间处理。'],
-  ['404', '检查智能体、运行 ID、会话 ID 和审批 ID。Harness 续聊、查询和审批需使用原 API Key 与智能体。'],
-  ['409', '仅原样重试可复用 request_id。核对问题原文、会话 ID 和工作流 inputs，新请求请换用新标识。同一 Harness 会话仍在运行时，请等待上一轮结束。审批项已处理、失效或 command_id 冲突时，请查询运行记录核对最新状态。'],
-  ['422', '检查 request_id 的字节数、空字符和首尾空白。对照 input_fields 核对 inputs 的字段名、必填项和 JSON 类型。检查已发布的 Harness 及引用角色是否绑定了个人凭据工具、技能脚本，或开启了创建技能草稿。提交审批决定时，检查 decision、expected_revision 和 command_id。'],
+  ['404', '检查智能体、运行 ID、会话 ID 和审批 ID。Agent 续聊、查询和审批需使用原 API Key 与智能体。'],
+  ['409', '仅原样重试可复用 request_id。核对问题原文、会话 ID 和工作流 inputs，新请求请换用新标识。同一 Agent 会话仍在运行时，请等待上一轮结束。审批项已处理、失效或 command_id 冲突时，请查询运行记录核对最新状态。'],
+  ['422', '检查 request_id 的字节数、空字符和首尾空白。对照 input_fields 核对 inputs 的字段名、必填项和 JSON 类型。检查已发布的 Agent 及引用角色是否绑定了个人凭据工具、技能脚本，或开启了创建技能草稿。提交审批决定时，检查 decision、expected_revision 和 command_id。'],
   ['500 / 502 / 504', '服务异常、智能体运行失败或超时，请先排查服务状态。'],
 ]
 

@@ -33,6 +33,147 @@
   overflow-wrap: anywhere;
 }
 
+.agent-toolbar,
+.agent-tools,
+.agent-search,
+.agent-detail,
+.agent-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-toolbar {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.agent-tools {
+  flex: 1 1 320px;
+  justify-content: flex-end;
+  min-width: 0;
+  gap: 10px;
+}
+
+.agent-search,
+.agent-sort .tf-select-trigger {
+  height: 43px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  font-size: 14px;
+}
+
+.agent-search {
+  flex: 1;
+  min-width: 0;
+  max-width: 280px;
+  padding: 0 10px 0 13px;
+  color: var(--color-text-muted);
+  cursor: text;
+}
+
+.agent-search:focus-within,
+.agent-sort .tf-select-trigger--open {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-glow);
+}
+
+.agent-search input {
+  min-width: 0;
+  flex: 1;
+  height: 100%;
+  border: 0;
+  outline: none;
+  padding: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: inherit;
+}
+
+.agent-search input::placeholder { color: var(--color-text-muted); }
+.agent-search input::-webkit-search-cancel-button { display: none; }
+.agent-search button {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.agent-search button:hover { color: var(--color-text); background: var(--color-surface-hover); }
+
+.agent-sort { position: relative; flex: none; }
+.agent-sort > svg {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--color-text-secondary);
+  pointer-events: none;
+  z-index: 1;
+}
+.agent-sort .tf-select-trigger { padding: 0 12px 0 36px; gap: 10px; }
+
+.agent-filters {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  gap: 3px;
+  padding: 3px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.agent-filters button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 7px 15px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--color-text-secondary);
+  background: transparent;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 1.5;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.agent-filters button:hover { background: var(--color-surface-hover); }
+.agent-filters button[aria-pressed=true] {
+  background: var(--accent-soft);
+  color: var(--color-accent-light);
+}
+
+.agent-status {
+  flex: none;
+  gap: 5px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 500;
+}
+.agent-status[data-published=true] { color: var(--color-success); }
+.agent-status::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
 .resource-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 290px), 1fr));
@@ -192,6 +333,13 @@ dialog.resource-dialog {
 }
 .resource-dialog .agent-type-card--disabled { opacity: .75; }
 .resource-dialog .agent-type-card__title { display: block; }
+.resource-dialog .agent-type-card__subtitle {
+  display: block;
+  line-height: 1.6;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
 .resource-dialog .agent-type-card__icon { width: 40px; height: 40px; }
 
 .agent-templates {
@@ -241,6 +389,15 @@ dialog.resource-dialog {
 }
 .agent-templates__hint svg { flex: none; margin-top: 3px; }
 
+@media (max-width: 660px) {
+  .agent-toolbar { gap: 10px; margin-bottom: 14px; }
+  .agent-filters { width: 100%; }
+  .agent-filters button { flex: 1; padding: 8px 4px; }
+  .agent-search { max-width: none; }
+  .agent-search input { font-size: 16px; }
+  .agent-search input::placeholder { font-size: 14px; }
+}
+
 @media (max-width: 600px) {
   .resource-header { gap: 8px; margin-bottom: 20px; }
   .resource-header .btn { grid-row: 1; padding: 9px 12px; }
@@ -264,6 +421,8 @@ dialog.resource-dialog {
 }
 
 @media (max-width: 360px) {
+  .agent-sort > svg { display: none; }
+  .agent-sort .tf-select-trigger { padding: 0 10px; gap: 6px; }
   .agent-templates__grid { grid-template-columns: 1fr; gap: 6px; }
   .agent-template { padding: 6px 10px; gap: 0 8px; }
   .agent-template__description { grid-column: 2 / -1; }

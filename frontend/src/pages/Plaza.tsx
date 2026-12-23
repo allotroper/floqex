@@ -1,5 +1,6 @@
 import { workspaceApi } from '@/api/workspace'
 import ResourceList from '@/components/ResourceList'
+import { agentModeLabel } from '@/utils/agentModeLabels'
 
 async function loadReleasedApps(workspaceId: string) {
   const { data } = await workspaceApi.getReleasedApps(workspaceId)
@@ -8,7 +9,7 @@ async function loadReleasedApps(workspaceId: string) {
       id: app.id,
       to: `/plaza/apps/${app.app_id}/chat`,
       name: app.name || app.app_id,
-      detail: app.mode === 'harness' ? 'Harness' : '工作流',
+      detail: agentModeLabel(app.mode),
       description: app.description?.trim() || '暂无描述',
       creator: app.creator_name?.trim(),
       date: app.last_release_at,

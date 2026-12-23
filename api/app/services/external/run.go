@@ -78,7 +78,7 @@ func Run(ctx context.Context, db *gorm.DB, p apikey.Principal, appID string, in 
 		return runWorkflow(ctx, db, p, appID, in, stream)
 	case core_app.AppModeHarness:
 		if len(in.Inputs) > 0 {
-			return Answer{}, InputError("Harness 不接受 inputs，请使用 query 和可选的 conversation_id、request_id")
+			return Answer{}, InputError("Agent 不接受 inputs，请使用 query 和可选的 conversation_id、request_id")
 		}
 		if in.RequestID == "" {
 			in.RequestID = uuid.NewString()

@@ -92,7 +92,7 @@ function Dependencies({ ids, change }: { ids: string[]; change?: (ids: string[])
   const missing = ids.filter(id => !choices.has(id))
   return <details className="catalog-tools" open={ids.length > 0}>
     <summary>MCP 工具依赖 · {ids.length} / 16</summary>
-    <small>声明依赖后，Harness 角色还需绑定相应的工具。工作流的语言模型节点只能使用无 MCP 依赖的技能。</small>
+    <small>声明依赖后，Agent 角色还需绑定相应的工具。工作流的语言模型节点只能使用无 MCP 依赖的技能。</small>
     {!tools.value ? <LoadState error={tools.error} retry={tools.retry} /> : <>
       {!ids.length && (!change || !choices.size) && <small>{change ? '当前没有可用工具。' : '没有依赖。'}</small>}
       {[...missing, ...choices.keys()].map(id => {

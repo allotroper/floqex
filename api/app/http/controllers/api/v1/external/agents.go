@@ -76,13 +76,13 @@ func runError(c *gin.Context, err error) {
 	case errors.Is(err, harness.ErrInvalid):
 		reject(c, http.StatusUnprocessableEntity, "请检查 query 和 request_id")
 	case errors.Is(err, harness.ErrAPIPersonalMCP):
-		reject(c, http.StatusUnprocessableEntity, "已发布的 Harness 使用个人 MCP 凭据，请改用服务账号连接后重新发布")
+		reject(c, http.StatusUnprocessableEntity, "已发布的 Agent 使用个人 MCP 凭据，请改用服务账号连接后重新发布")
 	case errors.Is(err, harness.ErrAPISkillDrafts):
 		reject(c, http.StatusUnprocessableEntity, "外部 API 不支持创建个人技能草稿，请关闭角色的技能草稿权限后重新发布")
 	case errors.Is(err, harness.ErrAPISkillScript):
 		reject(c, http.StatusUnprocessableEntity, "外部 API 不支持运行技能脚本，请改用不含脚本的技能后重新发布")
 	case errors.Is(err, harness.ErrAPIUnsupported):
-		reject(c, http.StatusUnprocessableEntity, "当前 Harness 配置需要外部接口不支持的权限")
+		reject(c, http.StatusUnprocessableEntity, "当前 Agent 配置需要外部接口不支持的权限")
 	case errors.Is(err, cfg.ErrMCPUnavailable):
 		reject(c, http.StatusUnprocessableEntity, cfg.ErrMCPUnavailable.Error())
 	case errors.Is(err, cfg.ErrModelUnavailable), errors.Is(err, cfg.ErrSkillDependency), errors.Is(err, cfg.ErrInvalid), errors.Is(err, external.ErrConfiguration):

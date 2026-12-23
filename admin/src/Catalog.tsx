@@ -39,12 +39,13 @@ export function CatalogList<T extends { id: string }>({ title, hint, actions, da
   </>
 }
 
-export function CatalogDialog({ title, children, close, action, save, warning, danger, disabled, dirty, wide }: {
+export function CatalogDialog({ title, children, close, action, save, extraAction, warning, danger, disabled, dirty, wide }: {
   title: string
   children: ReactNode
   close: () => void
   action?: string
   save?: () => Promise<void>
+  extraAction?: { label: string; run: () => Promise<void> }
   warning?: string
   danger?: boolean
   disabled?: boolean
@@ -53,11 +54,13 @@ export function CatalogDialog({ title, children, close, action, save, warning, d
 }) {
   const { workspace } = useCatalog()
   const ref = useRef<HTMLDialogElement>(null)
-  const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+  const [pending, setPending] = useState<'save' | 'extra'>()
+  const busy = !!pending
   const [discard, setDiscard] = useState(false)
   const [error, setError] = useState('')
   const [accepted, setAccepted] = useState('')
-  const blocked = busy || disabled || (!!warning && warning !== accepted)
+  const blocked = busy || (!!warning && warning !== accepted)
 
   useEffect(() => {
     const dialog = ref.current!
@@ -68,23 +71,30 @@ export function CatalogDialog({ title, children, close, action, save, warning, d
   useEffect(() => { setAccepted('') }, [warning])
 
   function dismiss() {
-    if (busy) return
+    if (submitting.current) return
     if (dirty) setDiscard(!discard)
     else close()
   }
 
-  async function submit(event: FormEvent) {
-    event.preventDefault()
-    if (blocked || discard || !save) return
+  async function run(kind: 'save' | 'extra') {
+    const operation = kind === 'save' ? save : extraAction?.run
+    if (submitting.current || blocked || discard || !operation || (kind === 'save' && disabled)) return
+    submitting.current = true
     setError('')
-    setBusy(true)
+    setPending(kind)
     try {
-      await save()
+      await operation()
     } catch (err) {
       setError(errorText(err))
     } finally {
-      setBusy(false)
+      submitting.current = false
+      setPending(undefined)
     }
+  }
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    void run('save')
   }
 
   return <dialog ref={ref} className={'panel modal catalog-dialog' + (wide ? ' large' : '')} aria-labelledby="catalog-dialog-title"
@@ -108,10 +118,14 @@ export function CatalogDialog({ title, children, close, action, save, warning, d
           change={value => setAccepted(value ? warning : '')} disabled={busy} />
       </div>}
       <Message>{error}</Message>
-      <div className="actions">
+      <div className={extraAction ? 'actions catalog-choices' : 'actions'}>
         <button type="button" disabled={busy} onClick={dismiss}>{action ? '取消' : '关闭'}</button>
-        {action && <button type="submit" disabled={blocked} className={danger ? 'danger' : 'primary'}>
-          {busy ? '处理中…' : action}
+        {action && <button type="submit" disabled={blocked || disabled} className={danger ? 'danger' : extraAction ? undefined : 'primary'}>
+          {pending === 'save' ? '处理中…' : action}
+        </button>}
+        {extraAction && <button type="button" className="primary" disabled={blocked}
+          onClick={() => void run('extra')}>
+          {pending === 'extra' ? '处理中…' : extraAction.label}
         </button>}
       </div>
     </form>

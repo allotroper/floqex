@@ -26,7 +26,7 @@
 .catalog article > small { margin-top: 12px; }
 .catalog-item .actions { flex-shrink: 0; gap: 1px; }
 .catalog-item button { font-size: 13px; }
-.catalog-item .plain.accent { color: var(--accent); }
+.catalog-item .accent { color: var(--accent); }
 .catalog-info { min-width: 0; overflow-wrap: anywhere; }
 .catalog-info h2 { flex-wrap: wrap; font-size: 16px; }
 .catalog-info .badge { font-weight: 500; }
@@ -38,6 +38,8 @@
 .catalog-tools summary, .skill-files summary { cursor: pointer; font-weight: 550; }
 .catalog-tools summary:focus-visible, .skill-files summary:focus-visible { outline: 3px solid var(--focus); }
 .catalog-tools .catalog-item { margin-top: 10px; padding-block: 12px 2px; border-top: 1px solid var(--border); }
+.catalog-tools .catalog-item .actions { gap: 8px; margin-left: 0; }
+.catalog-tools .catalog-info .message { margin-top: 8px; }
 .catalog-tools .catalog-info small {
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
@@ -99,6 +101,8 @@
 }
 
 @media (max-width: 560px) {
+  .catalog-dialog .catalog-choices { display: grid; grid-template-columns: 1fr 1fr; }
+  .catalog-dialog .catalog-choices .primary { grid-column: 1 / -1; }
   .catalog .domain-policy { padding: 14px; }
   .domain-policy > button { width: 100%; }
   .catalog article { padding: 16px 14px; }

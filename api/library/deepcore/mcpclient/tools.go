@@ -171,8 +171,8 @@ func (c *Client) call(ctx context.Context, endpoint, token, name string, argumen
 
 func echoes(s, secret string) bool { return secret != "" && strings.Contains(s, secret) }
 
-// Inspect decoded strings, so JSON escapes cannot smuggle a reflected bearer
-// token into a catalog or model result. Never map tool arguments into headers.
+// Inspect decoded strings, so JSON escapes cannot smuggle a reflected
+// credential into a catalog or model result. Never map tool arguments into headers.
 func safeObject(raw []byte, secret string, schema bool) bool {
 	b := bytes.TrimSpace(raw)
 	if len(b) == 0 || b[0] != '{' || !utf8.Valid(b) || !json.Valid(b) {

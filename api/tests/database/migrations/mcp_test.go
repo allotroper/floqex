@@ -54,6 +54,36 @@ func TestMCPDomainPolicyUpgrade(t *testing.T) {
 	}
 }
 
+func TestMCPAPIKeyHeaderUpgrade(t *testing.T) {
+	db, m := migratedMCPDatabase(t)
+	for _, q := range []string{
+		"ALTER TABLE mcp_connections DROP COLUMN api_key_header",
+		"DELETE FROM migrations WHERE migration='2026_12_22_000003_add_mcp_api_key_header'",
+		"INSERT INTO mcp_connections(id,workspace_id,name,endpoint,auth_mode,service_token,enabled,revision,generation) VALUES(1,10,'Search','https://test.example/mcp','service','sealed',true,7,3)",
+	} {
+		if err := db.Exec(q).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"", "x-api-key"} {
+		if err := m.Up(); err != nil {
+			t.Fatal(err)
+		}
+		var c mcp.Connection
+		if err := db.Take(&c, 1).Error; err != nil || c.APIKeyHeader != want || c.Generation != 3 || c.Revision != 7 || c.ServiceToken != "sealed" {
+			t.Fatalf("credential migration did not preserve the connection: %v", err)
+		}
+		if want == "" {
+			if err := db.Model(&c).Update("api_key_header", "x-api-key").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Exec("DELETE FROM migrations WHERE migration='2026_12_22_000003_add_mcp_api_key_header'").Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+}
+
 func TestMCPGenerationUpgrade(t *testing.T) {
 	db, m := migratedMCPDatabase(t)
 	// Early installations already recorded add_mcp_catalog with a two-column

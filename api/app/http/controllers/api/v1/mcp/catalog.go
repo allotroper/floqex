@@ -73,7 +73,7 @@ func register(group *gin.RouterGroup, mode catalogMode) {
 	g.PUT("/:connection_id/tools/:tool_id", handle(review))
 	g.POST("/:connection_id/test", handle(discover("test")))
 	g.POST("/:connection_id/preview", handle(discover("preview")))
-	g.POST("/:connection_id/sync", handle(discover("sync")))
+	g.POST("/:connection_id/sync", handle(syncTools))
 }
 
 func send(c *gin.Context, data any, err error) {
@@ -90,6 +90,10 @@ func send(c *gin.Context, data any, err error) {
 		code, message = http.StatusServiceUnavailable, "远程 MCP 已禁用。请联系平台管理员在「MCP 工具管理」中配置域名访问。"
 	case errors.Is(err, svc.ErrHostNotAllowed):
 		code, message = http.StatusUnprocessableEntity, "服务域名不在白名单中。请核对地址，或联系平台管理员在「MCP 工具管理」中添加域名。"
+	case errors.Is(err, svc.ErrAuthConfig):
+		code, message = http.StatusUnprocessableEntity, "请检查认证方式和请求头名称。更换服务地址、身份或认证方式后，服务账号需重新填写对应凭据。"
+	case errors.Is(err, svc.ErrCredentialStorage):
+		code, message = http.StatusServiceUnavailable, "无法加密 MCP 凭据，请联系管理员为 API 和 Worker 配置相同的 MCP_CREDENTIAL_KEY。"
 	case errors.Is(err, svc.ErrInvalid):
 		code, message = http.StatusUnprocessableEntity, "请检查 MCP 服务地址和请求参数"
 	case errors.Is(err, svc.ErrCredentialRequired):
@@ -155,6 +159,15 @@ func review(c *gin.Context, ctx context.Context, w, u string) {
 	send(c, v, err)
 }
 
+func syncTools(c *gin.Context, ctx context.Context, w, u string) {
+	var in svc.SyncInput
+	if !read(c, &in) {
+		return
+	}
+	v, err := svc.SyncWithOptions(ctx, database.DB, w, u, c.Param("connection_id"), in)
+	send(c, v, err)
+}
+
 func discover(operation string) action {
 	return func(c *gin.Context, ctx context.Context, w, u string) {
 		var in struct {
@@ -167,11 +180,6 @@ func discover(operation string) action {
 		id := c.Param("connection_id")
 		if operation == "preview" {
 			v, err := svc.PreviewSync(ctx, database.DB, w, u, id, in.Revision)
-			send(c, v, err)
-			return
-		}
-		if operation == "sync" {
-			v, err := svc.Sync(ctx, database.DB, w, u, id, in.Revision, in.PreviewID)
 			send(c, v, err)
 			return
 		}

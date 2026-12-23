@@ -89,6 +89,7 @@ func views(db *gorm.DB, workspaceID, userID string, manager bool, rows []model.C
 		ids = append(ids, c.ID)
 		index[c.ID] = len(items)
 		v := Connection{ID: c.ID, Scope: "workspace", Name: c.Name, AuthMode: c.AuthMode,
+			AuthType: authType(c), APIKeyHeader: c.APIKeyHeader,
 			Enabled: c.Enabled, Revision: c.Revision, Tools: []Tool{}}
 		if c.WorkspaceID == SystemWorkspaceID {
 			v.Scope = "builtin"
@@ -223,7 +224,7 @@ func edit(db *gorm.DB, workspaceID, userID, id string, revision int64, personalO
 				err = tx.Create(&c).Error
 			} else {
 				err = changed(tx.Model(&c).Where("workspace_id=? AND revision=?", workspaceID, revision).
-					Select("Name", "AuthMode", "Endpoint", "Enabled", "Revision", "ServiceToken", "Generation", "UpdatedAt").Updates(&c))
+					Select("Name", "AuthMode", "APIKeyHeader", "Endpoint", "Enabled", "Revision", "ServiceToken", "Generation", "UpdatedAt").Updates(&c))
 			}
 			if err != nil {
 				return err
@@ -250,7 +251,10 @@ func Save(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, in C
 			in.Enabled == nil || (in.AuthMode != "service" && in.AuthMode != "personal") || (in.AuthMode == "personal" && in.Token != nil) {
 			return ErrInvalid
 		}
-		reset := id != "" && (c.Endpoint != in.Endpoint || c.AuthMode != in.AuthMode || in.Token != nil)
+		header, reset, err := authentication(*c, in)
+		if err != nil {
+			return err
+		}
 		// Allow an unchanged destination to be taken offline even after it
 		// was removed from the server allowlist. Re-enabling always validates.
 		if id == "" || reset || *in.Enabled {
@@ -258,7 +262,7 @@ func Save(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, in C
 				return err
 			}
 		}
-		if reset {
+		if id != "" && reset {
 			// A system connection can have credentials in many workspaces.
 			credentials := tx.Where("connection_id=?", id)
 			if workspaceID != SystemWorkspaceID {
@@ -278,6 +282,7 @@ func Save(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, in C
 			}
 		}
 		c.Name, c.Endpoint, c.AuthMode, c.Enabled = name, in.Endpoint, in.AuthMode, *in.Enabled
+		c.APIKeyHeader = header
 		if in.Token != nil {
 			token, err := seal(client(ctx), *c, "", *in.Token)
 			if err != nil {

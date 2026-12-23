@@ -16,7 +16,9 @@ var (
 	ErrInvalid            = errors.New("mcp: invalid request")
 	ErrConflict           = errors.New("mcp: stale revision")
 	ErrCredentialRequired = errors.New("mcp: personal credential required")
+	ErrAuthConfig         = fmt.Errorf("%w: invalid authentication settings", ErrInvalid)
 	ErrDisabled           = errors.New("mcp: configuration unavailable")
+	ErrCredentialStorage  = fmt.Errorf("%w: credential encryption unavailable", ErrDisabled)
 	ErrAllowlistEmpty     = fmt.Errorf("%w: no allowed hosts configured", ErrDisabled)
 	ErrHostNotAllowed     = fmt.Errorf("%w: host not on allowlist", ErrInvalid)
 	ErrUnavailable        = errors.New("mcp: tool discovery unavailable")
@@ -55,6 +57,8 @@ type Connection struct {
 	Name                 string `json:"name"`
 	Endpoint             string `json:"endpoint"`
 	AuthMode             string `json:"auth_mode"`
+	AuthType             string `json:"auth_type"`
+	APIKeyHeader         string `json:"api_key_header"`
 	Enabled              bool   `json:"enabled"`
 	Revision             int64  `json:"revision"`
 	CredentialConfigured bool   `json:"credential_configured"`
@@ -73,12 +77,20 @@ type Tool struct {
 }
 
 type ConnectionInput struct {
-	Name     string  `json:"name"`
-	Endpoint string  `json:"endpoint"`
-	AuthMode string  `json:"auth_mode"`
-	Enabled  *bool   `json:"enabled"`
-	Token    *string `json:"token,omitempty"`
-	Revision int64   `json:"revision,omitempty"`
+	Name         string  `json:"name"`
+	Endpoint     string  `json:"endpoint"`
+	AuthMode     string  `json:"auth_mode"`
+	AuthType     *string `json:"auth_type,omitempty"`
+	APIKeyHeader *string `json:"api_key_header,omitempty"`
+	Enabled      *bool   `json:"enabled"`
+	Token        *string `json:"token,omitempty"`
+	Revision     int64   `json:"revision,omitempty"`
+}
+
+type SyncInput struct {
+	Revision    int64  `json:"revision"`
+	PreviewID   string `json:"preview_id"`
+	EnableAdded bool   `json:"enable_added,omitempty"`
 }
 
 type ReviewInput struct {

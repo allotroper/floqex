@@ -86,9 +86,14 @@ func validToken(s string) bool {
 }
 
 // Every encrypted field is bound to its destination and principal. Moving a
-// ciphertext to another row must never turn it into a usable bearer token.
+// ciphertext to another row or header must never make it usable there.
 func aad(c model.Connection, userID string) string {
-	b, _ := json.Marshal([]string{"mcp.v1.bearer", c.WorkspaceID, c.ID, strconv.FormatInt(c.Generation, 10), c.AuthMode, userID, c.Endpoint})
+	fields := []string{"mcp.v1.bearer", c.WorkspaceID, c.ID, strconv.FormatInt(c.Generation, 10), c.AuthMode, userID, c.Endpoint}
+	if c.APIKeyHeader != "" {
+		fields[0] = "mcp.v1.api_key"
+		fields = append(fields, c.APIKeyHeader)
+	}
+	b, _ := json.Marshal(fields)
 	return string(b)
 }
 
@@ -101,7 +106,7 @@ func seal(cl Client, c model.Connection, userID, token string) (string, error) {
 	}
 	sealed, err := cl.Seal(token, aad(c, userID))
 	if err != nil || sealed == "" {
-		return "", ErrDisabled
+		return "", ErrCredentialStorage
 	}
 	return sealed, nil
 }
@@ -132,6 +137,9 @@ func credentialFor(db *gorm.DB, cl Client, c model.Connection, workspaceID, user
 		}
 		secret = p.Token
 	case "service":
+		if c.APIKeyHeader != "" && secret == "" {
+			return credential{}, ErrDisabled
+		}
 		userID = ""
 	default:
 		return credential{}, ErrDenied
@@ -225,7 +233,7 @@ func CredentialFingerprint(db *gorm.DB, workspaceID, userID string, b Binding) (
 	}
 	// In the dispatch transaction, serialize the final authorization with
 	// policy edits. No network request runs under this lock.
-	cl, err := endpointClient(db.Clauses(clause.Locking{Strength: "SHARE"}), t.connection.Endpoint)
+	cl, err := connectionClient(db.Clauses(clause.Locking{Strength: "SHARE"}), t.connection)
 	if err != nil {
 		return "", ErrDisabled
 	}
@@ -248,7 +256,7 @@ func CallGuarded(ctx context.Context, db *gorm.DB, workspaceID, userID string, b
 	if toolargs.Validate(t.InputSchema, args) != nil {
 		return "", ErrInvalid
 	}
-	cl, err := endpointClient(db, t.connection.Endpoint)
+	cl, err := connectionClient(db, t.connection)
 	if err != nil {
 		return "", ErrDisabled
 	}

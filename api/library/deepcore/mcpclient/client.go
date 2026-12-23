@@ -45,6 +45,7 @@ type Client struct {
 	unrestricted bool
 	network      Network
 	key          string
+	apiKeyHeader string
 }
 
 func New() *Client { return NewWithNetwork(Network{}) }
@@ -87,6 +88,47 @@ func (c *Client) WithAllowedHosts(hosts []string, unrestricted bool) *Client {
 		next.allowed[host] = true
 	}
 	return &next
+}
+
+var headerName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]*(-[A-Za-z0-9]+)*$`)
+
+// NormalizeAPIKeyHeader accepts provider-defined credential names. The
+// transport owns routing, framing, session and other protocol headers.
+func NormalizeAPIKeyHeader(header string) (string, error) {
+	if len(header) > 64 || !headerName.MatchString(header) {
+		return "", ErrCredential
+	}
+	name := strings.ToLower(header)
+	for _, prefix := range []string{
+		"accept-", "access-control-", "content-", "if-", "mcp-", "proxy-", "sec-", "websocket-",
+		"x-forwarded-", "x-original-", "x-http-", "x-proxy-", "x-real-",
+	} {
+		if strings.HasPrefix(name, prefix) {
+			return "", ErrCredential
+		}
+	}
+	switch name {
+	case "accept", "authorization", "cache-control", "connection", "cookie", "cookie2", "date", "expect", "forwarded",
+		"from", "host", "http2-settings", "keep-alive", "max-forwards", "origin", "pragma", "range", "referer",
+		"te", "trailer", "transfer-encoding", "upgrade", "user-agent", "via", "warning", "www-authenticate",
+		"allow", "location", "retry-after", "server", "set-cookie", "vary", "traceparent", "tracestate", "baggage",
+		"idempotency-key", "x-idempotency-key", "cache-key", "x-cache-key", "surrogate-key", "lock-token",
+		"x-rewrite-url", "x-method-override", "x-host", "x-url-scheme", "x-request-id", "x-correlation-id":
+		return "", ErrCredential
+	}
+	return name, nil
+}
+
+// WithAPIKeyHeader sends one custom credential header with no added prefix.
+// The encrypted connection settings and wire format keep their original names.
+func (c *Client) WithAPIKeyHeader(header string) (*Client, error) {
+	name, err := NormalizeAPIKeyHeader(header)
+	if err != nil {
+		return nil, err
+	}
+	next := *c
+	next.apiKeyHeader = name
+	return &next, nil
 }
 
 var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
@@ -167,7 +209,7 @@ func (c *Client) connect(ctx context.Context, endpoint, token string) (*session,
 	if err := c.ValidateEndpoint(endpoint); err != nil {
 		return nil, err
 	}
-	if token != "" && !visibleASCII(token, 4096) {
+	if (token != "" || c.apiKeyHeader != "") && !visibleASCII(token, 4096) {
 		return nil, ErrCredential
 	}
 	u, _ := url.Parse(endpoint)
@@ -193,7 +235,7 @@ func (c *Client) connect(ctx context.Context, endpoint, token string) (*session,
 		TLSHandshakeTimeout: 5 * time.Second, MaxResponseHeaderBytes: 16 << 10,
 		DisableCompression: true, DisableKeepAlives: true,
 	}
-	return &session{endpoint: endpoint, token: token, client: &http.Client{
+	return &session{endpoint: endpoint, token: token, apiKeyHeader: c.apiKeyHeader, client: &http.Client{
 		Transport:     tr,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil

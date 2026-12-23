@@ -201,6 +201,11 @@ func (s *session) failure(cause error, status int, code *int, text string) error
 	// Normalize both sides identically and hide whole argument values before
 	// removing URLs or tokens that may be part of those same values.
 	text = s.redactInputs(printable(text))
+	if s.apiKeyHeader != "" {
+		// A server may echo only part of a key alongside the header name.
+		field := regexp.MustCompile(`(?i)["']?` + regexp.QuoteMeta(s.apiKeyHeader) + `["']?\s*[:=]\s*[^\n]*`)
+		text = field.ReplaceAllString(text, "[已隐藏]")
+	}
 	text = webAddress.ReplaceAllString(text, "[链接已隐藏]")
 	text = authValue.ReplaceAllString(text, "[已隐藏]")
 	text = secretField.ReplaceAllString(text, "[已隐藏]")

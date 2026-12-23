@@ -95,7 +95,12 @@ services:
       context: ../api
       dockerfile: docker/Dockerfile.dev
     image: floqex-api:dev
-    env_file: *env_file
+    env_file:
+      - path: .env
+        required: true
+      - &mcp_env
+        path: ./mcp/.env
+        required: false
     privileged: true
     restart: always
     volumes:
@@ -133,6 +138,8 @@ services:
       file: harness-worker.yaml
       service: harness-worker
     image: floqex-harness-worker:dev
+    env_file:
+      - *mcp_env
     networks:
       - floqex-dev-net
 

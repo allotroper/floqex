@@ -82,7 +82,7 @@ func discover(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, 
 	if !c.Enabled || (!manager && c.AuthMode != "personal") {
 		return nil, "", ErrDenied
 	}
-	cl, err := endpointClient(db, c.Endpoint)
+	cl, err := connectionClient(db, c)
 	if err != nil {
 		return nil, "", err
 	}
@@ -104,17 +104,22 @@ func TestConnection(ctx context.Context, db *gorm.DB, workspaceID, userID, id st
 }
 
 func Sync(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, revision int64, preview string) (Connection, error) {
+	return SyncWithOptions(ctx, db, workspaceID, userID, id, SyncInput{Revision: revision, PreviewID: preview})
+}
+
+func SyncWithOptions(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, in SyncInput) (Connection, error) {
 	db = db.WithContext(ctx)
+	revision := in.Revision
 	tools, fingerprint, err := discover(ctx, db, workspaceID, userID, id, revision, true)
 	if err != nil {
 		return Connection{}, err
 	}
-	if previewID(credentialWorkspace(db, workspaceID), userID, fingerprint, revision, tools) != preview {
+	if previewID(credentialWorkspace(db, workspaceID), userID, fingerprint, revision, tools) != in.PreviewID {
 		return Connection{}, ErrConflict
 	}
 	return edit(db, workspaceID, userID, id, revision, false, func(tx *gorm.DB, c *model.Connection) error {
 		// A domain may have been revoked during remote discovery.
-		cl, err := endpointClient(tx, c.Endpoint)
+		cl, err := connectionClient(tx, *c)
 		if err != nil {
 			return err
 		}
@@ -128,11 +133,11 @@ func Sync(ctx context.Context, db *gorm.DB, workspaceID, userID, id string, revi
 				return ErrConflict
 			}
 		}
-		return merge(tx, *c, tools)
+		return merge(tx, *c, tools, in.EnableAdded)
 	})
 }
 
-func merge(tx *gorm.DB, c model.Connection, discovered []mcpclient.Tool) error {
+func merge(tx *gorm.DB, c model.Connection, discovered []mcpclient.Tool, enableAdded bool) error {
 	id := c.ID
 	byName, err := currentByName(tx, id)
 	if err != nil {
@@ -145,18 +150,25 @@ func merge(tx *gorm.DB, c model.Connection, discovered []mcpclient.Tool) error {
 			continue
 		}
 		if !exists {
-			var rows []model.Tool
-			if err := tx.Where("connection_id=? AND generation=? AND name=?", id, c.Generation, remote.Name).Find(&rows).Error; err != nil {
+			// A removed tool may return under the same ID. Keep a prior
+			// administrator requirement even when it is no longer listed.
+			if err := tx.Table("mcp_tools AS t").Select("t.id, t.version_id, v.policy").
+				Joins("JOIN mcp_tool_versions AS v ON t.version_id=v.id AND t.id=v.tool_id").
+				Where("t.connection_id=? AND t.generation=? AND t.name=?", id, c.Generation, remote.Name).
+				Scan(&t).Error; err != nil {
 				return err
 			}
 			t.ConnectionID, t.Generation, t.Name = id, c.Generation, remote.Name
-			if len(rows) > 0 {
-				t.ID, t.VersionID = rows[0].ID, rows[0].VersionID
-			}
 		}
-		// New, changed or reappearing definitions never inherit a review.
+		// Only names absent from the current catalog are additions. A changed
+		// definition always needs a fresh review, even during bulk enablement.
 		t.Description, t.InputSchema = remote.Description, string(remote.InputSchema)
-		t.Enabled, t.Policy, t.Effect = false, "deny", "write"
+		t.Effect, t.Enabled = "write", enableAdded && !exists
+		if !t.Enabled {
+			t.Policy = "deny"
+		} else if t.Policy != "admin" {
+			t.Policy = "confirm"
+		}
 		if err := version(tx, t); err != nil {
 			return err
 		}

@@ -14,5 +14,5 @@ export function useResource<T>(load: (signal: AbortSignal) => Promise<T>, delay 
       .catch(err => { if (!controller.signal.aborted) setError(errorText(err)) }), delay)
     return () => { window.clearTimeout(timer); controller.abort() }
   }, [load, attempt, delay])
-  return { value, error, retry: () => setAttempt(old => old + 1) }
+  return { value, setValue, error, retry: () => setAttempt(old => old + 1) }
 }

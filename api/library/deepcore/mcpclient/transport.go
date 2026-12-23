@@ -28,6 +28,7 @@ var errLegacy = errors.New("MCP handshake required")
 type session struct {
 	client                       *http.Client
 	endpoint, token, version, id string
+	apiKeyHeader                 string
 	arguments                    json.RawMessage
 	seq                          int
 }
@@ -113,7 +114,9 @@ func (s *session) headers(req *http.Request) {
 	if s.id != "" {
 		req.Header.Set("MCP-Session-Id", s.id)
 	}
-	if s.token != "" {
+	if s.apiKeyHeader != "" {
+		req.Header.Set(s.apiKeyHeader, s.token)
+	} else if s.token != "" {
 		req.Header.Set("Authorization", "Bearer "+s.token)
 	}
 }

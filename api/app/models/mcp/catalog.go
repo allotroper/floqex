@@ -10,6 +10,7 @@ type Connection struct {
 	Name                 string `gorm:"size:80;not null"`
 	Endpoint             string `gorm:"type:text;not null"`
 	AuthMode             string `gorm:"size:16;not null"`
+	APIKeyHeader         string `gorm:"column:api_key_header;size:64;not null;default:''"`
 	ServiceToken         string `gorm:"type:text;not null" json:"-"`
 	Enabled              bool   `gorm:"not null"`
 	Generation           int64  `gorm:"not null"`

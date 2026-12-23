@@ -42,6 +42,8 @@ func failure(c *gin.Context, err error) {
 		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"status": 1, "message": harness.ErrPersonalSkill.Error()})
 	case errors.Is(err, cfg.ErrSkillDependency):
 		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"status": 1, "message": cfg.ErrSkillDependency.Error()})
+	case errors.Is(err, cfg.ErrMCPUnavailable):
+		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"status": 1, "message": cfg.ErrMCPUnavailable.Error()})
 	case errors.Is(err, cfg.ErrModelUnavailable):
 		c.AbortWithStatusJSON(http.StatusUnprocessableEntity, gin.H{"status": 1, "message": "请选择当前工作空间内可用的语言模型"})
 	case errors.Is(err, harness.ErrInvalid), errors.Is(err, cfg.ErrInvalid):

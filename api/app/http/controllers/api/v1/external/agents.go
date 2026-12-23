@@ -83,6 +83,8 @@ func runError(c *gin.Context, err error) {
 		reject(c, http.StatusUnprocessableEntity, "外部 API 不支持运行技能脚本，请改用不含脚本的技能后重新发布")
 	case errors.Is(err, harness.ErrAPIUnsupported):
 		reject(c, http.StatusUnprocessableEntity, "当前 Harness 配置需要外部接口不支持的权限")
+	case errors.Is(err, cfg.ErrMCPUnavailable):
+		reject(c, http.StatusUnprocessableEntity, cfg.ErrMCPUnavailable.Error())
 	case errors.Is(err, cfg.ErrModelUnavailable), errors.Is(err, cfg.ErrSkillDependency), errors.Is(err, cfg.ErrInvalid), errors.Is(err, external.ErrConfiguration):
 		reject(c, http.StatusUnprocessableEntity, "请检查已发布的智能体配置和依赖")
 	case errors.Is(err, context.DeadlineExceeded):

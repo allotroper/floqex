@@ -3,6 +3,8 @@ package harness_test
 import (
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -51,6 +53,10 @@ func (f *toolFixture) legacyLookup(t *testing.T) int64 {
 }
 
 func (f *toolFixture) reviewLookup(policy string, enabled bool) (string, error) {
+	return f.reviewLookupWithEffect(policy, "read", enabled)
+}
+
+func (f *toolFixture) reviewLookupWithEffect(policy, effect string, enabled bool) (string, error) {
 	b := f.bindings["lookup"]
 	catalog, err := mcp.List(f.db, owner.WorkspaceID, owner.UserID)
 	if err != nil {
@@ -60,13 +66,13 @@ func (f *toolFixture) reviewLookup(policy string, enabled bool) (string, error) 
 		return "", errors.New("missing fixture connection")
 	}
 	c, err := mcp.Review(f.ctx, f.db, owner.WorkspaceID, owner.UserID, b.ConnectionID, b.ToolID, mcp.ReviewInput{
-		Revision: catalog.Connections[0].Revision, Policy: policy, Effect: "read", Enabled: &enabled,
+		Revision: catalog.Connections[0].Revision, Policy: policy, Effect: effect, Enabled: &enabled,
 	})
 	if err != nil {
 		return "", err
 	}
 	for _, tool := range c.Tools {
-		if tool.ID == b.ToolID && tool.VersionID != b.ToolVersionID && tool.Policy == policy && tool.Enabled == enabled {
+		if tool.ID == b.ToolID && tool.VersionID != b.ToolVersionID && tool.Policy == policy && tool.Effect == effect && tool.Enabled == enabled {
 			return tool.VersionID, nil
 		}
 	}
@@ -90,6 +96,8 @@ func (f *toolFixture) lookupAgent(t *testing.T, duringGeneration func()) *harnes
 }
 
 func TestHarnessMCPLatestPolicy(t *testing.T) {
+	t.Run("api_read_to_write", testMCPWriteAfterPublish)
+	t.Run("connection_replaced", testReplacedMCPConnection)
 	for _, tc := range []struct {
 		name, origin, previous, current string
 		queued                          bool
@@ -183,6 +191,120 @@ func TestHarnessMCPLatestPolicy(t *testing.T) {
 	for _, stage := range []string{"generating", "pending", "queued_call", "approved"} {
 		t.Run(stage, func(t *testing.T) { testStaleLookup(t, stage) })
 	}
+}
+
+func testMCPWriteAfterPublish(t *testing.T) {
+	f := newTools(t, database(t))
+	b := f.bindings["lookup"]
+	c := f.config
+	c.Stream, c.IncludeSteps = true, new(true)
+	c.RootRole.MCPBindings = []mcp.Binding{b.Latest()}
+	publish(t, f.db, owner, save(t, f.db, owner, c))
+	client := newStepsClient(t, f.db, true)
+
+	// Only the effect changes. Keep the same tool ID, API key and release.
+	version, err := f.reviewLookupWithEffect("auto", "write", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := client.stream(t, "", stepsQuestion)
+	start := client.next(t, stream, "")
+	if start.Type != "run.started" {
+		t.Fatal("the existing release did not start after a write policy change")
+	}
+	s := f.lookupAgent(t, nil)
+	for range 3 {
+		f.step(t, s)
+	}
+	for {
+		e := client.next(t, stream, start.ID)
+		if e.Type == "run.snapshot" || e.Type == "step.delta" {
+			continue
+		}
+		if e.Type != "run.completed" || e.Data.Status != harness.Succeeded || e.Data.Answer != "done" {
+			t.Fatalf("expected a successful response, got %s %s", e.Type, e.Data.Status)
+		}
+		break
+	}
+	var v ledger.Invocation
+	if err := f.db.Where("run_id=?", start.ID).Take(&v).Error; err != nil || v.ToolID != b.ToolID ||
+		v.ToolVersionID != version || v.Policy != "auto" || v.Effect != "write" ||
+		v.DispatchState != harness.Succeeded || f.remote.Calls.Load() != 1 {
+		t.Fatal("the original tool did not execute exactly once with its new write policy", err)
+	}
+}
+
+func testReplacedMCPConnection(t *testing.T) {
+	f := newTools(t, database(t))
+	old := f.bindings["lookup"]
+	c := f.config
+	c.Async = true
+	c.RootRole.MCPBindings = []mcp.Binding{old.Latest()}
+	c = save(t, f.db, owner, c)
+	publish(t, f.db, owner, c)
+	client := newStepsClient(t, f.db, false)
+
+	// Replacement credentials or endpoints invalidate the original grants,
+	// even when discovery returns an identical tool name and schema.
+	catalog, err := mcp.List(f.db, owner.WorkspaceID, owner.UserID)
+	if err != nil || len(catalog.Connections) != 1 {
+		t.Fatal("missing fixture connection", err)
+	}
+	conn, err := mcp.Save(f.ctx, f.db, owner.WorkspaceID, owner.UserID, old.ConnectionID, mcp.ConnectionInput{
+		Revision: catalog.Connections[0].Revision, Name: "Products", Endpoint: "https://products.example/new",
+		AuthMode: "service", Enabled: new(true),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := mcp.PreviewSync(f.ctx, f.db, owner.WorkspaceID, owner.UserID, conn.ID, conn.Revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err = mcp.Sync(f.ctx, f.db, owner.WorkspaceID, owner.UserID, conn.ID, conn.Revision, preview.PreviewID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replacement mcp.Binding
+	for _, tool := range conn.Tools {
+		if tool.Name == "lookup" {
+			replacement = mcp.Binding{ConnectionID: conn.ID, ToolID: tool.ID, FollowLatest: true}
+		}
+	}
+	if replacement.ToolID == "" || replacement.ToolID == old.ToolID {
+		t.Fatal("reset reused the previous grant")
+	}
+	_, err = mcp.Review(f.ctx, f.db, owner.WorkspaceID, owner.UserID, conn.ID, replacement.ToolID,
+		mcp.ReviewInput{Revision: conn.Revision, Policy: "auto", Effect: "read", Enabled: new(true)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(client.request(t, "", stepsQuestion, false, http.StatusUnprocessableEntity))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.check(t, string(raw))
+	var result struct {
+		Status  int
+		Message string
+	}
+	if json.Unmarshal(raw, &result) != nil || result.Status != 1 || !strings.Contains(result.Message, "MCP") ||
+		!strings.Contains(result.Message, "重新绑定") || !strings.Contains(result.Message, "发布") ||
+		strings.Contains(string(raw), old.ToolID) || strings.Contains(string(raw), "lookup") {
+		t.Fatal("expected actionable MCP binding guidance without private tool details")
+	}
+	count(t, f.db, &model.Run{}, 0)
+	if f.remote.Calls.Load() != 0 {
+		t.Fatal("stale binding dispatched a tool")
+	}
+	c.RootRole.MCPBindings = []mcp.Binding{replacement}
+	c = save(t, f.db, owner, c)
+	client.json(t, "", stepsQuestion, http.StatusUnprocessableEntity)
+	publish(t, f.db, owner, c)
+	if client.json(t, "", stepsQuestion, http.StatusAccepted).Status != harness.Queued {
+		t.Fatal("rebound release did not accept the request")
+	}
+	count(t, f.db, &model.Run{}, 1)
 }
 
 // Once a model has seen a tool, neither its returned arguments nor an

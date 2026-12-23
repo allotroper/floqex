@@ -21,6 +21,7 @@ import (
 	msg "github.com/allotroper/floqex/api/app/models/plaza_chat_message"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
+	"github.com/allotroper/floqex/api/app/services/mcp"
 	dbglobal "github.com/allotroper/floqex/api/library/database"
 	llm "github.com/allotroper/floqex/api/library/deepcore/harnessmodel"
 )
@@ -280,7 +281,8 @@ func TestAgentControl(t *testing.T) {
 
 func TestAgentRunHTTP(t *testing.T) {
 	db := database(t)
-	c := save(t, db, owner, setupTeam(t, db))
+	tools := newTools(t, db)
+	c := save(t, db, owner, tools.config)
 	prior := dbglobal.DB
 	dbglobal.DB = db
 	t.Cleanup(func() { dbglobal.DB = prior })
@@ -291,6 +293,7 @@ func TestAgentRunHTTP(t *testing.T) {
 	group := router.Group("/:workspace_id/apps/:app_id")
 	group.Use(func(c *gin.Context) { c.Set("current_user_id", c.GetHeader("owner")) })
 	group.POST("/debug", httpagent.Submit(model.OriginDebug))
+	group.POST("/runs", httpagent.Submit(model.OriginPlaza))
 	group.POST("/:run_id/events", httpagent.Events)
 	group.GET("/:run_id", httpagent.Snapshot)
 	group.GET("/submissions/:request_id", httpagent.FindSubmission)
@@ -325,6 +328,28 @@ func TestAgentRunHTTP(t *testing.T) {
 	if w := request("20", "POST", "debug", `{"query":"x","request_id":"abc","draft_revision":1}`); w.Code != 409 {
 		t.Fatal("outdated debug", w.Code)
 	}
+
+	c.RootRole.MCPBindings = []mcp.Binding{tools.bindings["lookup"].Latest()}
+	c = save(t, db, owner, c)
+	publish(t, db, owner, c)
+	if _, err := tools.reviewLookup("auto", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ user, path, body string }{
+		{owner.UserID, "debug", fmt.Sprintf(`{"query":"x","request_id":"unavailable","draft_revision":%d}`, c.Revision)},
+		{member.UserID, "runs", `{"query":"x","request_id":"unavailable"}`},
+	} {
+		w := request(tc.user, http.MethodPost, tc.path, tc.body)
+		var result struct {
+			Status  int
+			Message string
+		}
+		if w.Code != http.StatusUnprocessableEntity || json.Unmarshal(w.Body.Bytes(), &result) != nil ||
+			result.Status != 1 || result.Message != cfg.ErrMCPUnavailable.Error() {
+			t.Errorf("%s: expected public MCP binding guidance, HTTP %d", tc.path, w.Code)
+		}
+	}
+	count(t, db, &model.Run{}, 1)
 }
 
 func testAgentPostgresSubmission(t *testing.T, db, other *gorm.DB) {

@@ -8,7 +8,6 @@ import (
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/allotroper/floqex/api/app/services/skills"
-	"github.com/allotroper/floqex/api/app/services/toolruntime"
 	wf "github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"gorm.io/gorm"
 )
@@ -144,9 +143,9 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 				a.SkillNames[item.Binding.VersionID] = item.Name
 			}
 		}
-		catalog, err := toolruntime.Catalog(tx, scope.WorkspaceID, scope.UserID, role.MCPBindings)
+		catalog, err := role.ResolveMCPTools(tx, scope)
 		if err != nil {
-			return cfg.ErrInvalid
+			return err
 		}
 		for j, t := range catalog {
 			if origin == model.OriginAPI && t.AuthMode != "service" {

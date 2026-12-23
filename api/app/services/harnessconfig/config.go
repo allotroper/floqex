@@ -29,6 +29,7 @@ var (
 	errDetachedEnd      = fmt.Errorf("%w，请连接结束节点", ErrUnconnected)
 	ErrConflict         = errors.New("草稿已更新，请重新加载后再操作")
 	ErrModelUnavailable = errors.New("请选择当前工作空间内可用的语言模型")
+	ErrMCPUnavailable   = invalid("MCP 工具不可用，请检查服务、工具启用状态和调用策略。若已更换服务地址或凭据，请重新绑定工具并发布智能体")
 	ErrNotPublished     = errors.New("智能体尚未发布")
 )
 
@@ -151,6 +152,15 @@ func (r Role) CheckSkillTools(items []skills.Resolved) error {
 }
 
 var ErrSkillDependency = invalid("技能所需的 MCP 工具未绑定到当前角色，请检查角色授权或移除该技能")
+
+// ResolveMCPTools applies the same binding checks at validation and run creation.
+func (r Role) ResolveMCPTools(db *gorm.DB, scope harness.Scope) ([]mcp.Resolved, error) {
+	tools, err := toolruntime.Catalog(db, scope.WorkspaceID, scope.UserID, r.MCPBindings)
+	if errors.Is(err, mcp.ErrDenied) || errors.Is(err, mcp.ErrInvalid) {
+		return nil, ErrMCPUnavailable
+	}
+	return tools, err
+}
 
 func (r Role) hasLocalSettings() bool {
 	return r.Workflows.hasBindings() || r.AllowSkillDrafts || len(r.SkillBindings) > 0 || len(r.MCPBindings) > 0 || r.AllowTemporary || r.Prompt != "" || r.ProviderID != "" || r.ModelID != "" || r.ModelParams != (ModelParams{}) || len(r.Tools) > 0
@@ -355,10 +365,7 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, phase workflowPhase,
 				}
 			}
 		}
-		if _, err := toolruntime.Catalog(db, scope.WorkspaceID, scope.UserID, r.MCPBindings); err != nil {
-			if errors.Is(err, mcp.ErrDenied) || errors.Is(err, mcp.ErrInvalid) {
-				return invalid("MCP 工具不可用，请检查服务、角色绑定和调用策略")
-			}
+		if _, err := r.ResolveMCPTools(db, scope); err != nil {
 			return err
 		}
 		if r.ProviderID == "" && r.ModelID == "" {

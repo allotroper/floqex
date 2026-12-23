@@ -23,11 +23,13 @@ type Request struct {
 }
 
 type Answer struct {
-	RunID                string `json:"run_id"`
-	Status               string `json:"status"`
-	ConversationID       string `json:"conversation_id,omitempty"`
-	Answer               string `json:"answer,omitempty"`
-	ErrorCode            string `json:"error_code,omitempty"`
+	IncludeSteps         *bool                 `json:"include_steps,omitempty" gorm:"-"`
+	Steps                []harness.StepContent `json:"steps,omitempty" gorm:"-"`
+	RunID                string                `json:"run_id"`
+	Status               string                `json:"status"`
+	ConversationID       string                `json:"conversation_id,omitempty"`
+	Answer               string                `json:"answer,omitempty"`
+	ErrorCode            string                `json:"error_code,omitempty"`
 	*harness.APIMCPError `gorm:"-"`
 	Async                bool                  `json:"-"`
 	Approvals            []harness.APIApproval `json:"approvals,omitempty" gorm:"-"`
@@ -40,12 +42,18 @@ type Stream interface {
 	Delta(text string) error
 }
 
-// HarnessStream also supports opt-in progress reporting for multi-step runs.
+// Keep legacy progress negotiation separate from the published response policy.
 func HarnessStream(stream Stream) harness.APIStream {
 	if stream == nil {
 		return harness.APIStream{}
 	}
 	out := harness.APIStream{Start: stream.Start, Delta: stream.Delta}
+	if detailed, ok := stream.(interface {
+		Configure(bool)
+		Event(harness.RunEvent) error
+	}); ok {
+		out.Configure, out.Event = detailed.Configure, detailed.Event
+	}
 	if steps, ok := stream.(interface{ StepProgress() func(int) error }); ok {
 		out.Progress = steps.StepProgress()
 	}
@@ -94,7 +102,7 @@ func Run(ctx context.Context, db *gorm.DB, p apikey.Principal, appID string, in 
 
 // HarnessAnswer keeps initial and resumed streams on the same public contract.
 func HarnessAnswer(v harness.APIResult) (Answer, error) {
-	out := Answer{RunID: v.RunID, ConversationID: v.ConversationID, Status: v.Status, Async: v.Async}
+	out := Answer{RunID: v.RunID, ConversationID: v.ConversationID, Status: v.Status, Async: v.Async, IncludeSteps: v.IncludeSteps, Steps: v.Steps}
 	if v.Status == harness.WaitingApproval {
 		out.Approvals = v.Approvals
 		return out, nil

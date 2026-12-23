@@ -29,18 +29,22 @@ type APIRequest struct {
 
 // APIStream describes one reader. Its callbacks are never stored in the run.
 type APIStream struct {
-	Start    func(runID, conversationID string) error
-	Delta    func(text string) error
-	Progress func(completedSteps int) error
+	Configure func(includeSteps bool)
+	Event     func(RunEvent) error
+	Start     func(runID, conversationID string) error
+	Delta     func(text string) error
+	Progress  func(completedSteps int) error
 }
 
 type APIResult struct {
-	RunID          string `json:"run_id"`
-	ConversationID string `json:"conversation_id,omitempty"`
-	Status         string `json:"status"`
-	Async          bool   `json:"-"`
-	Answer         string `json:"answer,omitempty"`
-	ErrorCode      string `json:"error_code,omitempty"`
+	IncludeSteps   *bool         `json:"include_steps,omitempty" gorm:"-"`
+	Steps          []StepContent `json:"steps,omitempty" gorm:"-"`
+	RunID          string        `json:"run_id"`
+	ConversationID string        `json:"conversation_id,omitempty"`
+	Status         string        `json:"status"`
+	Async          bool          `json:"-"`
+	Answer         string        `json:"answer,omitempty"`
+	ErrorCode      string        `json:"error_code,omitempty"`
 	*APIMCPError   `gorm:"-"`
 	Approvals      []APIApproval `json:"approvals,omitempty" gorm:"-"`
 }
@@ -108,7 +112,7 @@ func (s *Service) submitAPI(ctx context.Context, scope model.Scope, in APIReques
 	if err != nil {
 		return APIResult{}, nil, err
 	}
-	run := APIResult{RunID: r.ID, Status: r.Status}
+	run := APIResult{RunID: r.ID, Status: r.Status, IncludeSteps: state.Config.IncludeSteps}
 	if session.ConversationID != nil {
 		run.ConversationID = *session.ConversationID
 	}
@@ -184,16 +188,23 @@ func (s *Service) watchAPI(ctx context.Context, scope model.Scope, run APIResult
 		if _, err := apiAccess(db, scope, authorize); err != nil {
 			return APIResult{}, err
 		}
+		if state.Config.IncludeSteps != nil {
+			stream.Progress = nil // Legacy Accept parameters cannot override the release.
+			if stream.Configure != nil {
+				stream.Configure(*state.Config.IncludeSteps)
+			}
+		}
 		if err := stream.Start(run.RunID, run.ConversationID); err != nil {
 			return APIResult{}, err
 		}
-		// A tool-capable turn may contain a private plan or assignment.
-		// Only a single, tool-free root turn can be previewed before commit.
-		root := state.Config.RootRole
-		if stream.Delta != nil && state.Flows == nil && !root.AllowTemporary && !root.AllowSkillDrafts && len(state.Config.Delegations) == 0 &&
-			len(root.MCPBindings) == 0 && len(root.SkillBindings) == 0 && len(state.Personal) == 0 {
-			previewStep = state.FirstStep
-			stream.Progress = nil // A single step has no intermediate completions.
+		if state.Config.IncludeSteps != nil && *state.Config.IncludeSteps && stream.Event != nil {
+			return s.watchAPISteps(ctx, scope, run.RunID, authorize, stream.Event)
+		}
+		if stream.Delta != nil {
+			previewStep = state.answerPreviewStep()
+			if previewStep != "" {
+				stream.Progress = nil
+			}
 		}
 	} else {
 		stream = APIStream{}
@@ -241,7 +252,11 @@ func (s *Service) watchAPI(ctx context.Context, scope model.Scope, run APIResult
 			if _, err := apiAccess(db, scope, authorize); err != nil {
 				return APIResult{}, err
 			}
-			return s.withApprovals(ctx, scope, out.APIResult)
+			if state.Config.IncludeSteps != nil && *state.Config.IncludeSteps {
+				return s.APIResult(ctx, scope, run.RunID)
+			}
+			out.IncludeSteps = state.Config.IncludeSteps
+			return s.completeAPIResult(ctx, scope, out.APIResult)
 		}
 		select {
 		case <-ctx.Done():
@@ -254,11 +269,12 @@ func (s *Service) watchAPI(ctx context.Context, scope model.Scope, run APIResult
 // APIResult is called after authenticating runs:read. This permission can be
 // granted independently of agents:run, so do not use the worker's run guard.
 func (s *Service) APIResult(ctx context.Context, scope model.Scope, runID string) (APIResult, error) {
-	out, err := s.apiOutput(ctx, scope, runID, "", false)
+	v := RunView{RunID: runID}
+	_, _, err := s.apiChanges(ctx, scope, &v)
 	if err != nil {
 		return APIResult{}, err
 	}
-	return s.withApprovals(ctx, scope, out.APIResult)
+	return s.completeAPIResult(ctx, scope, v.apiResult())
 }
 
 type apiOutput struct {
@@ -297,9 +313,6 @@ func (s *Service) apiOutput(ctx context.Context, scope model.Scope, runID, previ
 	err = q.Select(columns, args...).Take(&v).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return apiOutput{}, ErrDenied
-	}
-	if err == nil {
-		err = v.loadMCPError(s.db.WithContext(ctx), scope)
 	}
 	return v, err
 }

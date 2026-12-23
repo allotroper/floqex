@@ -161,7 +161,7 @@ func generateTurn(ctx context.Context, db *gorm.DB, l *lease, a *agentState, req
 }
 
 type StepDelta struct {
-	Position int    `json:"position"`
+	StepSource
 	Text     string `json:"text"`
 	Thinking bool   `json:"-"`
 }
@@ -174,37 +174,146 @@ func (s *Service) Preview(ctx context.Context, scope model.Scope, previous RunVi
 		if err != nil {
 			return err
 		}
-		if r.Revision != previous.Revision {
-			refresh = true
-			return nil
+		deltas, refresh, err = previous.changes(tx, r)
+		return err
+	})
+	return
+}
+
+// Both delivery channels use one cursor. Replacing a snapshot also resets
+// accumulated deltas after a retry, a lease change or a parallel completion.
+func (v RunView) changes(tx *gorm.DB, r model.Run) ([]StepDelta, bool, error) {
+	if r.Revision != v.Revision || r.Status != v.Status {
+		return nil, true, nil
+	}
+	if v.PreviewsHidden || (v.IncludeSteps != nil && (!*v.IncludeSteps || !v.Stream)) {
+		return nil, false, nil
+	}
+	var steps []model.Step
+	if err := tx.Select("position", "public_text", "public_thinking").Where("run_id=? AND status=? AND kind=?", r.ID, Running, turnStep).
+		Order("position").Find(&steps).Error; err != nil {
+		return nil, false, err
+	}
+	var deltas []StepDelta
+	for _, step := range steps {
+		if step.Position < 0 || step.Position >= len(v.Steps) || v.Steps[step.Position].Position != step.Position {
+			return nil, false, ErrCheckpoint
 		}
-		if previous.PreviewsHidden {
-			return nil
+		old := v.Steps[step.Position]
+		thought, okThinking := strings.CutPrefix(step.PublicThinking, old.Thinking)
+		part, ok := strings.CutPrefix(step.PublicText, old.Text)
+		if !ok || !okThinking {
+			return nil, true, nil
 		}
-		var steps []model.Step
-		if err := tx.Select("position", "public_text", "public_thinking").Where("run_id=? AND status=?", r.ID, Running).
-			Order("position").Find(&steps).Error; err != nil {
+		if thought != "" {
+			deltas = append(deltas, StepDelta{StepSource: old.StepSource, Text: thought, Thinking: true})
+		}
+		if part != "" {
+			deltas = append(deltas, StepDelta{StepSource: old.StepSource, Text: part})
+		}
+	}
+	return deltas, false, nil
+}
+
+type RunEvent struct {
+	RunID string `json:"run_id"`
+	Type  string `json:"type"`
+	Data  any    `json:"data"`
+}
+
+// CompletedSteps follows a snapshot, including when a step finished between
+// two reads without any deltas. Siblings can finish out of position order.
+// Reconnecting starts a fresh cursor, with the same run ID and positions.
+func (v RunView) CompletedSteps(sent map[int]bool) []RunEvent {
+	if v.IncludeSteps == nil || !*v.IncludeSteps || !v.Stream {
+		return nil
+	}
+	var events []RunEvent
+	for _, step := range v.Steps {
+		if step.Status != Succeeded || sent[step.Position] {
+			continue
+		}
+		sent[step.Position] = true
+		result := step.StepContent
+		result.Thinking = ""
+		events = append(events, RunEvent{RunID: v.RunID, Type: "step.completed", Data: result})
+	}
+	return events
+}
+
+// A reconnect starts with the same metadata, even if the run already ended.
+type RunStarted struct {
+	RunID          string `json:"run_id"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	IncludeSteps   *bool  `json:"include_steps,omitempty"`
+}
+
+func (v RunView) InFlight() bool {
+	return v.Status == Running || v.Status == Queued
+}
+
+// WaitPlaza waits outside the submission transaction. A disconnect stops the
+// reader only. An approval or pause must return control to the user.
+func (s *Service) WaitPlaza(ctx context.Context, scope model.Scope, v RunView) (RunView, error) {
+	tick := time.NewTicker(200 * time.Millisecond)
+	defer tick.Stop()
+	for v.InFlight() {
+		select {
+		case <-ctx.Done():
+			return RunView{}, ctx.Err()
+		case <-tick.C:
+		}
+		err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			r, err := agentRun(tx, scope, v.RunID, "SHARE")
+			if err != nil || r.Status == Running || r.Status == Queued {
+				return err
+			}
+			return v.load(tx, r)
+		})
+		if err != nil {
+			return RunView{}, err
+		}
+	}
+	return v, nil
+}
+
+func (v *RunView) ApplyDelta(d StepDelta) RunEvent {
+	kind := "step.delta"
+	if d.Thinking {
+		kind = "step.thinking"
+		v.Steps[d.Position].Thinking += d.Text
+	} else {
+		v.Steps[d.Position].Text += d.Text
+	}
+	return RunEvent{RunID: v.RunID, Type: kind, Data: d}
+}
+
+// Only a direct root answer is safe to emit before commit. Tool selection,
+// delegation and workflows can replace or reject the model's draft.
+func (a *agentState) answerPreviewStep() string {
+	root := a.Config.RootRole
+	if a.Flows != nil || root.AllowTemporary || root.AllowSkillDrafts || len(a.Config.Delegations) != 0 ||
+		len(root.MCPBindings) != 0 || len(root.SkillBindings) != 0 || len(a.Personal) != 0 {
+		return ""
+	}
+	return a.FirstStep
+}
+
+// AnswerPreview reads only the server-selected final answer candidate.
+// A revision change requires a fresh authenticated snapshot.
+func (s *Service) AnswerPreview(ctx context.Context, scope model.Scope, previous RunView) (text string, refresh bool, err error) {
+	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		r, err := agentRun(tx, scope, previous.RunID, "SHARE")
+		if err != nil {
 			return err
 		}
-		for _, step := range steps {
-			if step.Position < 0 || step.Position >= len(previous.Steps) || previous.Steps[step.Position].Position != step.Position {
-				return ErrCheckpoint
-			}
-			old := previous.Steps[step.Position]
-			thought, okThinking := strings.CutPrefix(step.PublicThinking, old.Thinking)
-			part, ok := strings.CutPrefix(step.PublicText, old.Text)
-			if !ok || !okThinking {
-				refresh = true
-				return nil
-			}
-			if thought != "" {
-				deltas = append(deltas, StepDelta{Position: step.Position, Text: thought, Thinking: true})
-			}
-			if part != "" {
-				deltas = append(deltas, StepDelta{Position: step.Position, Text: part})
-			}
+		refresh = r.Revision != previous.Revision || r.Status != previous.Status
+		if refresh || previous.previewStep == "" || previous.PreviewsHidden {
+			return nil
 		}
-		return nil
+		return tx.Model(&model.Step{}).Select("public_text").
+			Where("id=? AND run_id=? AND position=0 AND kind=? AND status=? AND lease_until > "+clock(tx), previous.previewStep, r.ID, turnStep, Running).
+			Scan(&text).Error
 	})
 	return
 }

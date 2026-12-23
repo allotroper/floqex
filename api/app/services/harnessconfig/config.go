@@ -33,18 +33,20 @@ var (
 )
 
 type Config struct {
-	Workflows        WorkflowSet         `json:"workflows,omitzero"`
-	PendingWorkflows []PendingWorkflow   `json:"pending_workflows,omitzero"`
-	EndDetached      *bool               `json:"end_detached,omitempty"`
-	Revision         int64               `json:"revision"`
-	Stream           bool                `json:"stream"`
-	Async            bool                `json:"async,omitempty"`
-	RootRole         Role                `json:"root_role"`
-	Roles            []Role              `json:"roles"`
-	Delegations      []Delegation        `json:"delegations"`
-	Limits           Limits              `json:"limits"`
-	FailurePolicy    string              `json:"failure_policy"`
-	Layout           map[string]Position `json:"layout"`
+	Workflows        WorkflowSet       `json:"workflows,omitzero"`
+	PendingWorkflows []PendingWorkflow `json:"pending_workflows,omitzero"`
+	EndDetached      *bool             `json:"end_detached,omitempty"`
+	Revision         int64             `json:"revision"`
+	Stream           bool              `json:"stream"`
+	Async            bool              `json:"async,omitempty"`
+	// Missing on older releases, which keep their original per-channel contract.
+	IncludeSteps  *bool               `json:"include_steps,omitempty"`
+	RootRole      Role                `json:"root_role"`
+	Roles         []Role              `json:"roles"`
+	Delegations   []Delegation        `json:"delegations"`
+	Limits        Limits              `json:"limits"`
+	FailurePolicy string              `json:"failure_policy"`
+	Layout        map[string]Position `json:"layout"`
 }
 
 type Role struct {

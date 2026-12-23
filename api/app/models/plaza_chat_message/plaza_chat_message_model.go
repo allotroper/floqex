@@ -23,6 +23,7 @@ type PlazaChatMessage struct {
 
 	ConversationId string  `json:"conversation_id" gorm:"column:conversation_id;type:int8;not null;index"`
 	RunID          *string `json:"run_id,omitempty" gorm:"type:int8"`
+	IncludeSteps   *bool   `json:"include_steps,omitempty" gorm:"-"`
 
 	Role    string `json:"role" gorm:"column:role;type:varchar(32);not null;index"`
 	Content string `json:"content" gorm:"column:content;type:text;not null"`

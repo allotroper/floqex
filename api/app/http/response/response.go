@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 	"net/http"
 	"strings"
-	"github.com/allotroper/floqex/api/library/logger"
 )
 
 func JSON(c *gin.Context, data interface{}) {
@@ -51,9 +51,28 @@ func CreatedJSON(c *gin.Context, data interface{}) {
 	c.JSON(http.StatusCreated, data)
 }
 
+// SSEFrame keeps the event name and its JSON data in one write, including
+// when the stream has a concurrent heartbeat.
+func SSEFrame(name string, data any) (string, error) {
+	if strings.ContainsAny(name, "\r\n\x00") {
+		return "", errors.New("invalid SSE event name")
+	}
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return "", err
+	}
+	if name == "" {
+		return "data: " + string(payload) + "\n\n", nil
+	}
+	return "event: " + name + "\ndata: " + string(payload) + "\n\n", nil
+}
+
 func StreamData(c *gin.Context, data interface{}) {
-	str, _ := json.Marshal(data)
-	c.Writer.WriteString("data: " + string(str) + "\n\n")
+	frame, err := SSEFrame("", data)
+	if err != nil {
+		return
+	}
+	c.Writer.WriteString(frame)
 	c.Writer.Flush()
 }
 

@@ -2,9 +2,13 @@ package plaza
 
 import (
 	"errors"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 
+	"github.com/allotroper/floqex/api/app/models/core_app"
+	"github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_conversation"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
 	"github.com/allotroper/floqex/api/library/config"
@@ -68,11 +72,53 @@ func GetPlazaConversationMessages(workspaceID, appID, conversationID, userID, be
 	if hasMore {
 		rows = rows[:perPage]
 	}
+	if conv.Mode == core_app.AppModeHarness && uid != "" {
+		if err := loadMessageStepVisibility(conv, uid, rows); err != nil {
+			return plaza_chat_conversation.PlazaChatConversation{}, nil, false, err
+		}
+	}
 	for i, j := 0, len(rows)-1; i < j; i, j = i+1, j-1 {
 		rows[i], rows[j] = rows[j], rows[i]
 	}
 
 	return conv, rows, hasMore, nil
+}
+
+// 只取当前页各次运行提交时的开关，旧快照没有该字段时保留 nil。
+func loadMessageStepVisibility(conv plaza_chat_conversation.PlazaChatConversation, uid string, rows []plaza_chat_message.PlazaChatMessage) error {
+	byRun := make(map[string][]int)
+	for i, row := range rows {
+		if row.RunID != nil && *row.RunID != "" {
+			byRun[*row.RunID] = append(byRun[*row.RunID], i)
+		}
+	}
+	if len(byRun) == 0 {
+		return nil
+	}
+
+	field := "CASE WHEN JSON_VALID(s.state) THEN JSON_EXTRACT(s.state, '$.Config.include_steps') END"
+	if database.DB.Dialector.Name() == "postgres" {
+		field = "NULLIF(s.state, '')::json -> 'Config' ->> 'include_steps'"
+	}
+	var flags []struct {
+		RunID        string
+		IncludeSteps *bool
+	}
+	err := database.DB.Table("harness_sessions AS s").
+		Select("s.run_id, "+field+" AS include_steps").
+		Joins("JOIN harness_runs AS r ON r.id = s.run_id").
+		Where("s.conversation_id = ? AND s.run_id IN ?", conv.ID, slices.Sorted(maps.Keys(byRun))).
+		Where("r.workspace_id = ? AND r.app_id = ? AND r.user_id = ? AND r.origin = ?", conv.WorkspaceId, conv.AppId, uid, harness.OriginPlaza).
+		Find(&flags).Error
+	if err != nil {
+		return err
+	}
+	for _, flag := range flags {
+		for _, i := range byRun[flag.RunID] {
+			rows[i].IncludeSteps = flag.IncludeSteps
+		}
+	}
+	return nil
 }
 
 func ListPlazaConversations(c *gin.Context, workspaceID, appID, userID string) ([]plaza_chat_conversation.PlazaChatConversation, paginator.Paging, error) {

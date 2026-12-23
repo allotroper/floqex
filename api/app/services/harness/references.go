@@ -55,10 +55,15 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 		if err := a.pinTeamWorkflows(tx, scope, &c, workflowVersions); err != nil {
 			return err
 		}
+		// Bindings are unique within one team. Namespace their public IDs
+		// before merging, leaving tool grants and input mappings unchanged.
+		for _, b := range c.WorkflowBindings() {
+			b.PublicID = new(r.OutputID() + "." + b.OutputID())
+		}
 		root := c.RootRole
 		root.Workflows.Pre = append(c.Workflows.Pre, root.Workflows.Pre...)
 		root.Workflows.Post = append(root.Workflows.Post, c.Workflows.Post...)
-		root.ID, root.Name, root.Required = r.ID, r.Name, r.Required
+		root.ID, root.PublicID, root.Name, root.Required = r.ID, r.PublicID, r.Name, r.Required
 		// An alias may shorten a published role's limit but never relax it.
 		if r.TimeoutSeconds > 0 && (root.TimeoutSeconds == 0 || r.TimeoutSeconds < root.TimeoutSeconds) {
 			root.TimeoutSeconds = r.TimeoutSeconds
@@ -75,6 +80,8 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 			a.Config.Delegations = append(a.Config.Delegations, e)
 		}
 		for _, child := range c.Roles {
+			// Namespace public IDs independently, before expanding the graph ID.
+			child.PublicID = new(r.OutputID() + "." + child.OutputID())
 			child.ID = alias(child.ID)
 			a.Config.Roles = append(a.Config.Roles, child)
 			if err := expand(len(a.Config.Roles)-1, append(ancestors, r.AppID)); err != nil {

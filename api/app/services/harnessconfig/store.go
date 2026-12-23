@@ -139,6 +139,10 @@ func Save(db *gorm.DB, s harness.Scope, c Config) (Config, error) {
 		if previous.Revision != c.Revision {
 			return ErrConflict
 		}
+		if c.IncludeSteps == nil {
+			// Older editors cannot change an explicit disclosure setting.
+			c.IncludeSteps = previous.IncludeSteps
+		}
 		if err := c.checkConnectionEdit(previous); err != nil {
 			return err
 		}

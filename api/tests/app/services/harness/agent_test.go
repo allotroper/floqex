@@ -184,7 +184,7 @@ func TestAgentPlazaRecovery(t *testing.T) {
 	runStep(t, worker(s, "after"))
 	final := snapshot(t, s, member, v.RunID)
 	if final.Status != harness.Succeeded || final.Answer != answer || final.VersionID != release.VersionID || len(final.Steps) != 3 ||
-		final.Steps[1].RoleID != "reviewer" || final.Steps[1].ParentID != "root" || final.Steps[2].TaskID != "root" {
+		final.Steps[1].NodeID != "reviewer" || final.Steps[1].ParentID != "root" || final.Steps[2].TaskID != "root" {
 		t.Fatal("final", final.Status, final.ErrorCode)
 	}
 	count(t, db, &model.Checkpoint{}, 3)

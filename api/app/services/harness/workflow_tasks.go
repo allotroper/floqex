@@ -67,6 +67,38 @@ func (a *agentState) stages(t *agentTask, post bool) []stageBinding {
 	return result
 }
 
+// A completed task has already dropped its execution cursor. Resolve public
+// IDs against the run's pinned bindings, scoped by role and phase because
+// two referenced teams may reuse the same internal binding ID.
+func (a *agentState) workflowNodeID(t *agentTask, role cfg.Role, ref *workflowRef) (string, error) {
+	if ref == nil || a.Flows == nil {
+		return "", ErrCheckpoint
+	}
+	var bindings []cfg.WorkflowBinding
+	switch ref.Phase {
+	case "harness_pre":
+		bindings = a.Config.Workflows.Pre
+	case "harness_post":
+		bindings = a.Config.Workflows.Post
+	case "role_pre":
+		bindings = role.Workflows.Pre
+	case "role_post":
+		bindings = role.Workflows.Post
+	case handoff:
+		bindings = a.incoming(t)
+	case "tool":
+		bindings = role.Workflows.Tools
+	case "manual":
+		bindings = a.Config.Workflows.Manual
+	}
+	for _, b := range bindings {
+		if b.ID == ref.BindingID && b.VersionID == ref.VersionID {
+			return b.OutputID(), nil
+		}
+	}
+	return "", ErrCheckpoint
+}
+
 // The check runs before flushing a whole batch, including parallel children
 // and MCP calls. A sibling cannot spend the last step needed for a review.
 func (a *agentState) reservePosts() error {

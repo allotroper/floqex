@@ -43,6 +43,9 @@ func TestCreateHarnessTemplate(t *testing.T) {
 			path := "/apps/" + app.ID + "/harness/draft"
 			var draft cfg.Config
 			call("GET", path, nil, http.StatusOK, &draft)
+			if draft.IncludeSteps == nil || *draft.IncludeSteps {
+				t.Fatal("new Harness apps must explicitly default to final answers only")
+			}
 			if draft.Revision != 1 || draft.RootRole.ID != "root" || len(draft.Roles) != len(tc.children) || len(draft.Delegations) != len(tc.children) {
 				t.Fatalf("unexpected initial draft: revision %d, %d roles, edges %v", draft.Revision, len(draft.Roles), draft.Delegations)
 			}

@@ -75,6 +75,7 @@ func CreateApp(workspaceId string, user user.User, appName, appMode, appDescript
 		if !ok {
 			return core_app.CoreApp{}, exceptions.ErrInvalidHarnessTemplate
 		}
+		draft.IncludeSteps = new(false)
 		err := database.DB.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Create(&app).Error; err != nil {
 				return err

@@ -58,10 +58,16 @@ func TestHarnessWorkflowDirect(t *testing.T) {
 			db := database(t)
 			c := workflowFixture(t, db)
 			c.Workflows.Pre = []cfg.WorkflowBinding{bindWorkflow("first", "reference", "60")}
+			c.Workflows.Pre[0].PublicID = new("lookup")
 			c.RootRole.Workflows.Pre = []cfg.WorkflowBinding{bindWorkflow("guard", "validate", "61")}
 			c.Workflows.Manual = []cfg.WorkflowBinding{bindWorkflow("menu", "direct", "60")}
+			manualNode := "manual_lookup"
 			if reuse {
 				c.Workflows.Manual[0].ReuseFrom = "first"
+				c.Workflows.Manual[0].SourceBindingID = "first"
+				manualNode = "lookup"
+			} else {
+				c.Workflows.Manual[0].PublicID = new(manualNode)
 			}
 			c.RootRole.Workflows.Post = []cfg.WorkflowBinding{bindWorkflow("add", "append", "61")}
 			c.Workflows.Post = []cfg.WorkflowBinding{bindWorkflow("review", "review", "60")}
@@ -79,10 +85,12 @@ func TestHarnessWorkflowDirect(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			nodeIDs := []string{"lookup", "guard", manualNode, "add", "review"}
 			for i, phase := range []string{"harness_pre", "role_pre", "manual", "role_post", "harness_post"} {
 				current := snapshot(t, s, member, v.RunID)
 				step := current.Steps[i]
-				if step.Workflow == nil || step.Workflow.Phase != phase || current.Answer != "" || step.Text != "" {
+				if step.Workflow == nil || step.Workflow.Phase != phase || current.Answer != "" || step.Text != "" ||
+					step.NodeID != nodeIDs[i] || !step.IsMainRole || step.NodeRoleID != "" {
 					t.Fatalf("unexpected intermediate state %+v", current)
 				}
 				runStep(t, worker(s, "manual"))
@@ -186,6 +194,7 @@ func testWorkflowRoles(t *testing.T, db, other *gorm.DB) {
 	role.Workflows.Pre = []cfg.WorkflowBinding{bindWorkflow("prep", "replace", "60")}
 	role.Workflows.Post = []cfg.WorkflowBinding{bindWorkflow("final", "replace", "61")}
 	tool := bindWorkflow("search", "tool", "62")
+	tool.PublicID = new("find")
 	tool.RoleIDs = []string{"reviewer"}
 	tool.Inputs = map[string]cfg.WorkflowInput{"flag": {Source: "argument"}}
 	c.Workflows.Tools = []cfg.WorkflowBinding{tool}
@@ -261,6 +270,9 @@ func testWorkflowRoles(t *testing.T, db, other *gorm.DB) {
 	for _, step := range final.Steps {
 		if step.Workflow != nil {
 			phases[step.Workflow.Phase]++
+			if step.Workflow.Phase == "tool" && (step.NodeID != "find" || step.NodeRoleID != "reviewer" || step.Workflow.BindingID != "search") {
+				t.Fatal("a shared tool lost its public ID or role association")
+			}
 		}
 	}
 	if phases["role_pre"] != 2 || phases["role_post"] != 2 || phases["tool"] != 4 {
@@ -271,7 +283,9 @@ func testWorkflowRoles(t *testing.T, db, other *gorm.DB) {
 func TestHarnessWorkflowAPI(t *testing.T) {
 	db := database(t)
 	c := workflowFixture(t, db)
+	c.Stream, c.IncludeSteps = false, new(true)
 	latest := bindWorkflow("latest", "replace", "")
+	latest.PublicID = new("prepare")
 	latest.FollowLatest = true
 	c.Workflows.Pre = []cfg.WorkflowBinding{latest}
 	c.Workflows.Manual = []cfg.WorkflowBinding{bindWorkflow("onlymanual", "direct", "63")}
@@ -294,6 +308,10 @@ func TestHarnessWorkflowAPI(t *testing.T) {
 		result, err := s.APIResult(t.Context(), key, run.RunID)
 		if err != nil || result.Answer != "A "+prefix+" /onlymanual" {
 			t.Fatalf("wrong API binding %+v %v", result, err)
+		}
+		if len(result.Steps) != 3 || result.Steps[0].NodeID != "prepare" || result.Steps[1].NodeID != "root" ||
+			result.Steps[2].NodeID != "published" {
+			t.Fatal("the non-streaming result lost its workflow node IDs")
 		}
 	}
 }
@@ -490,8 +508,18 @@ func TestHarnessWorkflowReferences(t *testing.T) {
 	for range 9 {
 		runStep(t, worker(s, "reference"))
 	}
-	if got := snapshot(t, s, owner, v.RunID); got.Answer != "B A child/temporary" {
+	got := snapshot(t, s, owner, v.RunID)
+	if got.Answer != "B A child/temporary" {
 		t.Fatalf("reference lost its workflow rules: %+v", got)
+	}
+	var workflowIDs []string
+	for _, step := range got.Steps {
+		if step.Workflow != nil {
+			workflowIDs = append(workflowIDs, step.NodeID)
+		}
+	}
+	if !slices.Equal(workflowIDs, []string{"pre", "review.pre", "review.rolepre", "review.rolepost", "review.post"}) {
+		t.Fatalf("duplicate binding IDs across referenced teams: %v", workflowIDs)
 	}
 }
 

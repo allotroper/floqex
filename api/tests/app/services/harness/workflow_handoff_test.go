@@ -60,7 +60,8 @@ func TestHarnessWorkflowHandoff(t *testing.T) {
 				if phase != "" && (step.Workflow == nil || step.Workflow.Phase != phase) || phase == "" && step.Kind != "agent.turn" {
 					t.Fatalf("unexpected step %d %+v", i, step)
 				}
-				if phase == "handoff" && (step.ParentID != "root" || step.RoleID != "reviewer") {
+				if phase == "handoff" && (step.ParentID != "root" || step.NodeRoleID != "reviewer" ||
+					step.NodeID != c.Delegations[0].Workflows[i-1].ID) {
 					t.Fatal("edge lost its invocation")
 				}
 				runStep(t, w)
@@ -245,8 +246,9 @@ func TestHarnessWorkflowHandoffRecovery(t *testing.T) {
 		child := team(initTeam(t, db, target))
 		child.RootRole.Prompt = "referenced"
 		child.Delegations[0].Workflows = []cfg.WorkflowBinding{bindWorkflow("inner", "replace", "61")}
+		child.Delegations[0].Workflows[0].PublicID = new("clean")
 		publish(t, db, target, save(t, db, target, child))
-		c.Roles = []cfg.Role{{ID: "team", Name: "复核", AppID: target.AppID, Required: true}}
+		c.Roles = []cfg.Role{{ID: "team", PublicID: new("audit"), Name: "复核", AppID: target.AppID, Required: true}}
 		latest := bindWorkflow("latest", "replace", "")
 		latest.FollowLatest = true
 		c.Delegations = []cfg.Delegation{{From: "root", To: "team", Workflows: []cfg.WorkflowBinding{bindWorkflow("outer", "validate", "60"), latest}}}
@@ -291,7 +293,9 @@ func TestHarnessWorkflowHandoffRecovery(t *testing.T) {
 			runStep(t, worker(s, "after"))
 		}
 		got := snapshot(t, s, owner, v.RunID)
-		if got.Answer != "nested answer" || len(got.Steps) != 6 || got.Steps[2].Workflow.VersionID != "60" || got.Steps[4].RoleID != "team.reviewer" {
+		if got.Answer != "nested answer" || len(got.Steps) != 6 || got.Steps[2].Workflow.VersionID != "60" ||
+			got.Steps[4].NodeID != "audit.clean" || got.Steps[4].NodeRoleID != "team.reviewer" ||
+			got.Steps[4].Workflow.BindingID != "inner" || got.Steps[5].NodeID != "audit.reviewer" {
 			t.Fatalf("incorrect recovery %+v", got)
 		}
 		count(t, db, &model.Operation{}, 6)
@@ -454,7 +458,7 @@ func TestHarnessOnDemandBranch(t *testing.T) {
 					runStep(t, worker(s, "restart"))
 				}
 				got := snapshot(t, s, owner, v.RunID)
-				if got.Status != harness.Succeeded || got.Answer != "最终答复" || len(got.Steps) != 5 || got.Steps[1].Workflow.BindingID != "check" || got.Steps[2].Workflow.BindingID != "values" || got.Steps[3].RoleID != "reviewer" || got.Steps[4].RoleID != "root" {
+				if got.Status != harness.Succeeded || got.Answer != "最终答复" || len(got.Steps) != 5 || got.Steps[1].Workflow.BindingID != "check" || got.Steps[2].Workflow.BindingID != "values" || got.Steps[3].NodeID != "reviewer" || got.Steps[4].NodeID != "root" {
 					t.Fatalf("incorrect branch %+v", got)
 				}
 			case "skip":
@@ -597,7 +601,8 @@ func TestHarnessBranchIsolation(t *testing.T) {
 			runStep(t, worker(s, "alias"))
 		}
 		got := snapshot(t, s, owner, v.RunID)
-		if got.Answer != "checked A test" || len(got.Steps) != 5 || got.Steps[2].RoleID != "child.reviewer" || got.Steps[2].Workflow.VersionID != "60" {
+		if got.Answer != "checked A test" || len(got.Steps) != 5 || got.Steps[2].NodeID != "child.pinned" ||
+			got.Steps[2].NodeRoleID != "child.reviewer" || got.Steps[2].Workflow.VersionID != "60" {
 			t.Fatalf("alias lost workflow %+v", got)
 		}
 	})

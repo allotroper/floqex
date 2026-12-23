@@ -385,6 +385,19 @@ func TestHarnessPostgres(t *testing.T) {
 		left, right := postgresPair(t)
 		testAPIApprovalHTTP(t, left, right, "stream")
 	})
+	t.Run("ResponsePolicy", func(t *testing.T) {
+		for _, details := range []bool{true, false} {
+			left, _ := postgresPair(t)
+			testPlazaStream(t, left, details)
+		}
+		left, _ := postgresPair(t)
+		f := newTools(t, left)
+		f.config.IncludeSteps = new(true)
+		f.config.Stream = false
+		f.config = save(t, left, owner, f.config)
+		publish(t, left, owner, f.config)
+		testStepsJSON(t, f, newStepsClient(t, left, true))
+	})
 	t.Run("APIKeyApproval", func(t *testing.T) {
 		left, _ := postgresPair(t)
 		testAPIKeyApproval(t, left, "approve")

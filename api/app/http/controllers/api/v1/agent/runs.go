@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/allotroper/floqex/api/app/http/response"
@@ -79,6 +81,22 @@ func Submit(origin string) gin.HandlerFunc {
 			response.Error(c, err)
 			return
 		}
+		if err == nil && origin == model.OriginPlaza && v.IncludeSteps != nil && !v.Stream {
+			if !v.Async {
+				ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Minute)
+				defer cancel()
+				v, err = s.WaitPlaza(ctx, scope(c), v)
+				if errors.Is(err, context.DeadlineExceeded) {
+					c.AbortWithStatusJSON(http.StatusGatewayTimeout, gin.H{"status": 1, "message": "等待响应超时，请通过原请求标识查询运行记录"})
+					return
+				}
+			}
+			if err == nil && (v.Async || v.Status == harness.WaitingApproval) {
+				c.Header("Cache-Control", "no-store")
+				c.JSON(http.StatusAccepted, gin.H{"status": 0, "message": "", "data": v})
+				return
+			}
+		}
 		send(c, v, err)
 	}
 }
@@ -129,11 +147,16 @@ func Events(c *gin.Context) {
 		failure(c, harness.ErrInvalid)
 		return
 	}
+	// Never let a reader override a published policy via the legacy event log.
+	if v.IncludeSteps != nil && !v.Stream {
+		send(c, v, nil)
+		return
+	}
 	c.Header("Content-Type", "text/event-stream")
 	c.Header("Cache-Control", "no-store")
 	c.Header("X-Accel-Buffering", "no")
 	c.Writer.Flush()
-	if input.Stream {
+	if input.Stream || v.IncludeSteps != nil {
 		streamRun(c, s, owner, v)
 		return
 	}
@@ -179,18 +202,57 @@ func Events(c *gin.Context) {
 // Live readers start from an authoritative view on every connection. A slow
 // reader can skip intermediate chunks without dropping any text or commands.
 func streamRun(c *gin.Context, s *harness.Service, owner model.Scope, v harness.RunView) {
-	ctx := c.Request.Context()
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
 	tick := time.NewTicker(120 * time.Millisecond)
 	heartbeat := time.NewTicker(10 * time.Second)
 	timeout := time.NewTimer(25 * time.Second)
 	defer tick.Stop()
 	defer heartbeat.Stop()
 	defer timeout.Stop()
+	send := func(e harness.RunEvent) {
+		if ctx.Err() != nil {
+			return
+		}
+		name := e.Type
+		if v.IncludeSteps == nil {
+			name = ""
+		}
+		frame, err := response.SSEFrame(name, e)
+		if err == nil {
+			_, err = c.Writer.WriteString(frame)
+		}
+		if err != nil {
+			cancel()
+			return
+		}
+		c.Writer.Flush()
+	}
+	event := func(kind string, data any) {
+		send(harness.RunEvent{RunID: v.RunID, Type: kind, Data: data})
+	}
+	details := v.IncludeSteps == nil || *v.IncludeSteps
+	if v.IncludeSteps != nil {
+		event("run.started", harness.RunStarted{RunID: v.RunID, ConversationID: v.ConversationID, IncludeSteps: v.IncludeSteps})
+	}
+	completed := make(map[int]bool)
 	snapshot := func() {
-		response.StreamData(c, gin.H{"run_id": v.RunID, "type": "run.snapshot", "data": v})
+		if details {
+			event("run.snapshot", v)
+			for _, result := range v.CompletedSteps(completed) {
+				send(result)
+			}
+		}
 	}
 	snapshot()
-	for v.Status == harness.Queued || v.Status == harness.Running {
+	var sent string
+	answer := func(text string) {
+		if part, ok := strings.CutPrefix(text, sent); ok && part != "" {
+			event("message.delta", gin.H{"text": part})
+			sent = text
+		}
+	}
+	for v.InFlight() {
 		select {
 		case <-ctx.Done():
 			return
@@ -202,9 +264,26 @@ func streamRun(c *gin.Context, s *harness.Service, owner model.Scope, v harness.
 			}
 			c.Writer.Flush()
 		case <-tick.C:
-			deltas, refresh, err := s.Preview(ctx, owner, v)
-			if err != nil {
-				return
+			var refresh bool
+			var err error
+			if details {
+				var deltas []harness.StepDelta
+				deltas, refresh, err = s.Preview(ctx, owner, v)
+				if err != nil {
+					return
+				}
+				for _, d := range deltas {
+					send(v.ApplyDelta(d))
+				}
+			} else {
+				var text string
+				text, refresh, err = s.AnswerPreview(ctx, owner, v)
+				if err != nil {
+					return
+				}
+				if !refresh {
+					answer(text)
+				}
 			}
 			if refresh {
 				v, err = s.Snapshot(ctx, owner, v.RunID)
@@ -212,20 +291,26 @@ func streamRun(c *gin.Context, s *harness.Service, owner model.Scope, v harness.
 					return
 				}
 				snapshot()
-				continue
-			}
-			for _, d := range deltas {
-				kind := "step.delta"
-				if d.Thinking {
-					kind = "step.thinking"
-					v.Steps[d.Position].Thinking += d.Text
-				} else {
-					v.Steps[d.Position].Text += d.Text
-				}
-				response.StreamData(c, gin.H{"run_id": v.RunID, "type": kind, "data": d})
 			}
 		}
 	}
+	if v.IncludeSteps == nil {
+		return
+	}
+	kind := "run." + v.Status
+	if v.Status == harness.NeedsReconciliation {
+		kind = "run.failed"
+	}
+	if v.Status == harness.Succeeded {
+		kind = "run.completed"
+		if !details {
+			answer(v.Answer)
+		}
+	}
+	if details {
+		v.Steps = []harness.StepView{} // Already delivered by the last snapshot.
+	}
+	event(kind, v)
 }
 
 func FindSubmission(c *gin.Context) {

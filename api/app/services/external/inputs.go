@@ -17,9 +17,10 @@ type InputError = workflowruntime.InputError
 
 type Agent struct {
 	apikey.App
-	Stream      bool         `json:"stream"`
-	Async       bool         `json:"async,omitempty"`
-	InputFields []InputField `json:"input_fields,omitempty"`
+	Stream       bool         `json:"stream"`
+	Async        bool         `json:"async,omitempty"`
+	IncludeSteps *bool        `json:"include_steps,omitempty"`
+	InputFields  []InputField `json:"input_fields,omitempty"`
 }
 
 func PublishedAgents(db *gorm.DB, workspaceID string, ids []string) ([]Agent, error) {
@@ -33,12 +34,14 @@ func PublishedAgents(db *gorm.DB, workspaceID string, ids []string) ([]Agent, er
 		// A malformed release must not block managing or revoking keys.
 		if row.Mode == core_app.AppModeHarness {
 			var config struct {
-				Stream bool `json:"stream"`
-				Async  bool `json:"async"`
+				Stream       bool  `json:"stream"`
+				Async        bool  `json:"async"`
+				IncludeSteps *bool `json:"include_steps"`
 			}
 			if json.Unmarshal([]byte(row.HarnessSnapshot), &config) == nil && !(config.Stream && config.Async) {
 				agents[i].Stream = config.Stream
 				agents[i].Async = config.Async
+				agents[i].IncludeSteps = config.IncludeSteps
 			}
 		} else if start, err := workflowruntime.PublishedStart(row.OverrideConfigs); err == nil {
 			agents[i].Stream = start.Stream

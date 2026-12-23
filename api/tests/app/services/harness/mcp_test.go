@@ -155,7 +155,7 @@ func TestHarnessMCPRoleIsolation(t *testing.T) {
 		f.step(t, s)
 	}
 	v, err = s.SubmitAgent(f.ctx, member, model.OriginPlaza, input)
-	if err != nil || v.Status != harness.Succeeded || v.Answer != "final" || len(v.Steps) != 7 || v.Steps[2].ToolName != "lookup" || v.Steps[2].RoleID != "writer" || f.remote.Calls.Load() != 1 {
+	if err != nil || v.Status != harness.Succeeded || v.Answer != "final" || len(v.Steps) != 7 || v.Steps[2].ToolName != "lookup" || v.Steps[2].NodeID != "writer" || f.remote.Calls.Load() != 1 {
 		t.Fatal("incorrect outcome", err, v.Status)
 	}
 	raw, _ := json.Marshal(v)

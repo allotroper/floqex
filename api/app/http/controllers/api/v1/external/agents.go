@@ -113,6 +113,8 @@ func submit(c *gin.Context, p apikey.Principal) {
 		stream.finish(answer, err)
 	} else if errors.Is(err, external.ErrRun) && answer.APIMCPError != nil {
 		c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"status": 1, "message": "MCP 工具调用异常", "data": answer})
+	} else if errors.Is(err, external.ErrRun) && len(answer.Steps) > 0 {
+		c.AbortWithStatusJSON(http.StatusBadGateway, gin.H{"status": 1, "message": "智能体执行失败或没有输出", "data": answer})
 	} else if err != nil {
 		runError(c, err)
 	} else if answer.Async || answer.Status == harness.WaitingApproval {

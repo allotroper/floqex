@@ -2,7 +2,6 @@ package external
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"mime"
 	"net/http"
@@ -11,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/allotroper/floqex/api/app/http/response"
 	"github.com/allotroper/floqex/api/app/services/apikey"
 	"github.com/allotroper/floqex/api/app/services/external"
 	"github.com/allotroper/floqex/api/app/services/harness"
@@ -20,13 +20,14 @@ import (
 // Keep response ownership for the lifetime of the invocation. Start is called
 // only after authorization and validation, and only for a streaming release.
 type runStream struct {
-	w      gin.ResponseWriter
-	ctx    context.Context
-	cancel context.CancelFunc
-	runID  string
-	accept streamOptions
-	mu     sync.Mutex
-	wg     sync.WaitGroup
+	w            gin.ResponseWriter
+	ctx          context.Context
+	cancel       context.CancelFunc
+	runID        string
+	includeSteps *bool
+	accept       streamOptions
+	mu           sync.Mutex
+	wg           sync.WaitGroup
 }
 
 func newRunStream(c *gin.Context) *runStream {
@@ -91,14 +92,15 @@ func resumeStream(c *gin.Context, p apikey.Principal, s *harness.Service, grant 
 	return true
 }
 
+func (s *runStream) Configure(includeSteps bool) {
+	s.includeSteps = &includeSteps
+}
+
 func (s *runStream) Start(runID, conversationID string) error {
 	s.runID = runID
 	s.w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 	s.w.Header().Set("X-Accel-Buffering", "no")
-	data := gin.H{"run_id": runID}
-	if conversationID != "" {
-		data["conversation_id"] = conversationID
-	}
+	data := harness.RunStarted{RunID: runID, ConversationID: conversationID, IncludeSteps: s.includeSteps}
 	if err := s.event("run.started", data); err != nil {
 		return err
 	}
@@ -136,11 +138,24 @@ func (s *runStream) write(frame string) error {
 }
 
 func (s *runStream) event(kind string, data any) error {
-	b, err := json.Marshal(gin.H{"type": kind, "data": data})
+	return s.Event(harness.RunEvent{RunID: s.runID, Type: kind, Data: data})
+}
+
+func (s *runStream) Event(event harness.RunEvent) error {
+	if event.RunID != s.runID {
+		return harness.ErrDenied
+	}
+	var payload any = event
+	name := event.Type
+	if s.includeSteps == nil {
+		name = ""
+		payload = gin.H{"type": event.Type, "data": event.Data}
+	}
+	frame, err := response.SSEFrame(name, payload)
 	if err != nil {
 		return err
 	}
-	return s.write("data: " + string(b) + "\n\n")
+	return s.write(frame)
 }
 
 func (s *runStream) Delta(text string) error {

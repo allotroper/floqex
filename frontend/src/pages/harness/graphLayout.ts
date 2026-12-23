@@ -74,6 +74,10 @@ export function disconnectedNodes(draft: HarnessDraft) {
   ]
 }
 
+export function graphNodes(draft: HarnessDraft) {
+  return topology(draft).nodes
+}
+
 function topology(draft: HarnessDraft) {
   const nodes: GraphNode[] = []
   const routes: Route[] = []

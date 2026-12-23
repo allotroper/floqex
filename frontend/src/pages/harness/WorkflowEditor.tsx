@@ -3,6 +3,7 @@ import { ArrowDownToLine, ArrowUpFromLine, RefreshCw, Settings2, SlidersHorizont
 import type { Delegation, HarnessDraft, NodeStage, PendingWorkflow, Role, WorkflowBinding, WorkflowField, WorkflowInput, WorkflowStage } from '@/api/harness'
 import Checkbox from '@/components/Checkbox'
 import ManualAccessFields from './ManualAccessFields'
+import NodeFields, { nodeIDs } from './NodeFields'
 import { canRunManuallyAlone, linkedManual, manualForNode } from './manualAccess'
 import Select from '@/components/Select'
 import {
@@ -136,6 +137,10 @@ export function BindingForm({ draft, role, catalog, edit, close, save, position,
   function submit() {
     if (loading || catalogError) return
     if (!binding || !spec || !plan) return setError('请选择有效的工作流版本')
+    if (nodeIDs(draft).error(binding)) {
+      panel.current?.querySelector<HTMLInputElement>('#he-node-id')?.focus()
+      return
+    }
     setSubmitted(true)
     if (edit.stage === 'manual' && !enabled) {
       if ((draft.pending_workflows ?? []).reduce((n, p) => n + p.workflows.length, 0) >= 256)
@@ -212,6 +217,7 @@ export function BindingForm({ draft, role, catalog, edit, close, save, position,
   return <WorkflowForm title={titles[stage] + ' · ' + (role?.name || 'Harness')} submit={submit}
     close={close} action={inline ? '应用节点' : '应用绑定'} inline={inline} error={error}>
     <div className="hw-binding" ref={panel}>
+      {binding && <NodeFields node={binding} draft={draft} placeholder={workflowName} onChange={update} />}
       <div className="hw-field hw-workflow-choice hw-app-choice">
         {edit.binding ? <>
           <span>工作流</span>
@@ -288,8 +294,6 @@ export function BindingForm({ draft, role, catalog, edit, close, save, position,
                 {handoff && !gate && <small>{binding.mode === 'replace' ? '将本节点返回的正文传给下一步。'
                   : binding.mode === 'context' ? '保留当前正文，向下游角色补充本节点的返回内容。' : '保留当前正文，后续节点可引用本节点的输出。'}</small>}
               </div>}
-              <label className="hw-field">显示名称<input value={binding.name ?? ''} maxLength={128} placeholder={spec?.name}
-                onChange={e => update({ name: e.target.value })} /></label>
               {stage === 'tools' && <label className="hw-field">调用说明
                 <textarea value={binding.description ?? ''} maxLength={4096} rows={2} onChange={e => update({ description: e.target.value })} /></label>}
               {gate && <div className="hw-field">

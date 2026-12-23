@@ -68,6 +68,11 @@ test('节点面板直接显示绑定表单、插入位置和结构化输出，�
   assert.doesNotMatch(add, /<dialog|移除工作流节点/)
   const html = panel({ stage: 'pre', bindingId: 'b' })
   assert.match(html, /位置 2 \/ 3/)
+  assert.match(html, /显示名称.*节点 ID.*id="he-node-id"[^>]*value="b".*输入映射/s)
+  assert.equal(html.match(/显示名称/g)?.length, 1)
+  const custom = fixture()
+  custom.workflows!.pre![1].node_id = 'verify'
+  assert.match(panel({ stage: 'pre', bindingId: 'b' }, custom), /id="he-node-id"[^>]*value="verify"/)
   assert.match(html, /移除工作流节点.*输入映射.*返回内容.*passed.*payload.*取消.*应用节点/s)
   assert.match(panel({ stage: 'manual', bindingId: 'menu' }), /允许用户切换处理方式.*复用上游结果/s)
   assert.match(panel({ stage: 'tools', bindingId: 'tool' }), /允许调用的角色.*root.*worker/s)

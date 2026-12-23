@@ -29,6 +29,7 @@ export interface WorkflowInput {
 }
 export interface WorkflowBinding {
   id: string
+  node_id?: string
   app_id: string
   version_id?: string
   follow_latest?: boolean
@@ -70,6 +71,7 @@ export interface RoleModelParams {
 
 export interface Role {
   id: string
+  node_id?: string
   name: string
   prompt: string
   provider_id: string
@@ -226,6 +228,9 @@ export function harnessApi(workspace: string, app: string) {
     draft: () => api.get<ApiResponse<HarnessDraft>>(draft, options),
     save: (body: HarnessDraft) => api.put<ApiResponse<HarnessDraft>>(draft, {
       ...body, include_steps: body.include_steps === true,
+      // Linked manual entries inherit the source card's public ID on the server.
+      ...(body.workflows?.manual && { workflows: { ...body.workflows, manual: body.workflows.manual.map(row =>
+        row.source_binding_id ? { ...row, node_id: undefined } : row) } }),
       root_role: roleForSave(body.root_role), roles: body.roles.map(roleForSave),
     }, options),
     release: (draft_revision: number) =>

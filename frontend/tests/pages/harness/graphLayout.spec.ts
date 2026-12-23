@@ -312,6 +312,23 @@ test('嵌套的自动分支逐级返回直接上游，结束保持在主路径�
   assertPlacement(graph)
 })
 
+test('画布卡片展示角色公开 ID、工作流自定义 ID 和起止节点 ID，不改写内部连线', () => {
+  const data = mixed()
+  data.roles[0].node_id = 'fact_check'
+  data.workflows!.pre![0].node_id = 'normalize'
+  data.roles[0].name = '审校'
+  const graph = graphLayout(data)
+  for (const [key, id] of [
+    ['start', 'start'], ['end', 'end'], ['role:root', 'root'],
+    ['role:worker', 'fact_check'], ['binding:one', 'normalize'], ['binding:shared', 'shared'],
+  ]) {
+    const node = graph.nodes.find(n => n.key === key)!
+    const html = renderToStaticMarkup(createElement(GraphNodeCard, { node, draft: data, specs: [] }))
+    assert.ok(html.includes(`<code title="${id}">${id}</code>`), key)
+  }
+  assert.deepEqual(data.delegations, [{ from: 'root', to: 'worker' }])
+})
+
 test('节点展示版本及输入输出字段，隐藏阶段术语和映射数据', () => {
   const data = mixed()
   data.workflows!.pre![0].inputs = { invoice: { source: 'constant', value: 'private data' } }
@@ -328,12 +345,12 @@ test('工具卡片只显示需智能体填写的参数名，按需调用与固�
   const data = mixed()
   data.roles[0].workflows!.tools![0].inputs = {
     test: { source: 'argument', required: true, description: '订单编号' },
-    text: { source: 'current' }, internal: { source: 'constant', value: 'private' },
+    text: { source: 'current' }, internal: { source: 'constant', value: 'hidden-constant' },
   }
   const node = graphLayout(data).nodes.find(n => n.key === 'binding:private')!
   const html = renderToStaticMarkup(createElement(GraphNodeCard, { draft: data, node, specs: [] }))
   assert.match(html, /按需.*工具调用 · worker.*智能体传参 test/s)
-  assert.doesNotMatch(html, /必需|订单编号|internal|private|\btext\b/)
+  assert.doesNotMatch(html, /必需|订单编号|internal|hidden-constant|\btext\b/)
 })
 
 test('未连线角色和工作流独立呈现，连了一端的片段没有隐式补线', () => {

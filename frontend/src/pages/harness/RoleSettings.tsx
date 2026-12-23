@@ -39,6 +39,7 @@ export function invalidField(panel?: RolePanel) {
 
 export function sameSettings(role: Role, saved?: Role) {
   if (!saved || (role.timeout_seconds ?? 0) !== (saved.timeout_seconds ?? 0)) return false
+  if ((role.node_id || role.id) !== (saved.node_id || saved.id)) return false
   if (role.model_params?.enable_thinking !== saved.model_params?.enable_thinking) return false
   if (!!role.allow_skill_drafts !== !!saved.allow_skill_drafts) return false
   const skills = role.skill_bindings ?? []

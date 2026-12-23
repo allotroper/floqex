@@ -157,7 +157,7 @@
 }
 .rg-board .rg-start { --tint:var(--color-success); }
 .rg-board .rg-end { --tint:var(--color-error); }
-.rg-board .rg-role { --tint:var(--rg-blue); }
+.rg-board .rg-role { --tint:var(--rg-blue); padding-block:9px; }
 .he-editor .rg-board .rg-node[data-draggable=true]:enabled { touch-action:none; cursor:grab; }
 .he-editor .rg-board .rg-node[data-draggable=true]:active { cursor:grabbing; z-index:2; }
 .rg-node strong { display:block; font-size:14px; font-weight:650; }
@@ -170,8 +170,11 @@
   background:color-mix(in srgb,var(--tint) 11%,var(--color-surface));
   color:var(--tint);
 }
-.rg-name { min-width:0; }
-.rg-name small { display:block; margin-top:3px; }
+.rg-name { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; flex:1; gap:3px; }
+.rg-name strong { line-height:19px; }
+.rg-name small { line-height:16px; overflow:hidden; text-overflow:ellipsis; }
+.rg-board :is(.rg-start,.rg-end) { padding-block:2px; }
+.rg-board :is(.rg-start,.rg-end) .rg-name:has(small) { gap:0; }
 .rg-name .rg-missing { color:var(--color-error); }
 .rg-node:hover:enabled { border-color:var(--tint); box-shadow:var(--shadow-md); }
 .rg-node[aria-pressed=true] {
@@ -180,7 +183,8 @@
   box-shadow:0 0 0 3px color-mix(in srgb,var(--tint) 17%,transparent),var(--shadow-md);
 }
 .rg-role[aria-pressed=true]:not([data-state]) .rg-icon { background:var(--rg-blue); color:var(--color-surface); }
-.rg-board .rg-workflow { flex-direction:column; gap:8px; padding:10px 12px; }
+.rg-board .rg-workflow { flex-direction:column; justify-content:center; gap:4px; padding:6px 12px; }
+.rg-workflow > .he-node-id { width:100%; }
 .rg-node-title, .rg-summary, .rg-data { display:flex; gap:7px; align-items:center; width:100%; }
 .rg-node-title .rg-icon { flex-basis:29px; height:29px; border-radius:8px; }
 .rg-require, .rg-state {
@@ -196,7 +200,7 @@
 .rg-summary, .rg-data { color:var(--color-text-muted); font-size:12px; line-height:18px; }
 .rg-summary > span:first-child { flex-shrink:0; max-width:62%; color:var(--rg-violet); }
 .rg-version { margin-left:auto; }
-.rg-data { padding-top:7px; border-top:1px solid var(--color-border); }
+.rg-data { padding-top:4px; border-top:1px solid var(--color-border); }
 .rg-data > span { flex:1; }
 .rg-data i { margin-right:5px; color:var(--color-text-secondary); font-weight:600; font-style:normal; }
 .rg-zoom {

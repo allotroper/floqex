@@ -2,6 +2,7 @@ import { Bot, CircleStop, Link2, Play, ShieldCheck, UserRound, Workflow } from '
 import type { HarnessDraft, HarnessRun, WorkflowSpec } from '@/api/harness'
 import type { GraphNode } from './graphLayout'
 import { graphRun, graphStatusLabels } from './graphRun'
+import NodeID from './NodeID'
 import { linkTrigger, lookup, modes } from './workflowBindings'
 
 export function nodeName(n: GraphNode) {
@@ -40,6 +41,7 @@ export function GraphNodeCard({ node, draft, specs, run }: {
   if (node.target.kind === 'start' || node.target.kind === 'end') {
     return <>{icon}<span className="rg-name">
       <strong>{title}</strong>
+      <NodeID id={node.key} />
       {info && <small>{graphStatusLabels[info.status]}</small>}
       {!info && node.key === 'end' && draft.end_detached && <small className="rg-missing">待连接</small>}
     </span></>
@@ -53,6 +55,7 @@ export function GraphNodeCard({ node, draft, specs, run }: {
       : node.key === 'start' ? '用户输入' : '交付结果'
     return <>{icon}<span className="rg-name">
       <strong>{title}</strong>
+      {role && <NodeID id={role.node_id || role.id} />}
       <small className={detached ? 'rg-missing' : ''}>{handoff && !detached && !run ? '输出后自动流转' : detail}</small>
     </span>{execution}</>
   }
@@ -77,6 +80,7 @@ export function GraphNodeCard({ node, draft, specs, run }: {
         {target.manualBindingId && ' · 手动'}
       </span>}
     </span>
+    <NodeID id={binding.node_id || binding.id} />
     <span className="rg-summary" title={[label, mode, version].filter(Boolean).join(' · ')}>
       <span>{label}</span>
       {summaryMode && <span>{summaryMode}</span>}

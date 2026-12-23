@@ -14,7 +14,9 @@ import PublishMenu from '@/components/PublishMenu'
 import ApiResponseMode from '@/components/ApiResponseMode'
 import Select from '@/components/Select'
 import RoleSettings, { invalidField, sameSettings, type RolePanel } from './harness/RoleSettings'
+import NodeFields, { nodeIDs } from './harness/NodeFields'
 import RoleGraph from './harness/RoleGraph'
+import NodeID from './harness/NodeID'
 import { cleanLayout } from './harness/boardActions'
 import { nodeRemoval } from './harness/nodeRemoval'
 import { bindingKey, disconnectedNodes, roleKey, type Point } from './harness/graphLayout'
@@ -243,11 +245,11 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
 
   function add(preset?: Pick<Role, 'name' | 'prompt'>, point?: Point) {
     if (data.roles.length >= 16) return
-    let number = 1
-    while (roles.some(r => r.id === `role_${number}`)) number++
+    const number = nodeIDs(data).nextRoleNumber()
     // A role ID can be reused after a deletion in the same unsaved draft.
-    // Explicit empty lists revoke any prior grants for that ID on save.
-    const child = { id: `role_${number}`, name: `子智能体 ${number}`, prompt: '', required: true, provider_id: '', model_id: '',
+    // Reset any previous public ID and grants for that slot on save.
+    const id = `role_${number}`
+    const child = { id, node_id: id, name: `子智能体 ${number}`, prompt: '', required: true, provider_id: '', model_id: '',
       mcp_bindings: [], skill_bindings: [], workflows: { pre: [], tools: [], post: [] }, ...preset }
     edit({ ...data, roles: [...data.roles, child], layout: point ? { ...data.layout, [child.id]: point } : data.layout })
     setNodeEdit(undefined)
@@ -324,7 +326,16 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
 
   async function apply(action: '保存' | '发布' | '调试') {
     if (pending) return
-    for (const item of roles) {
+    const ids = nodeIDs(data)
+    // If two IDs collide, keep focus on the role the user is editing.
+    for (const item of [role, ...roles.filter(r => r.id !== role.id)]) {
+      const idError = ids.error(item)
+      if (idError) {
+        select(item.id)
+        setError(`请检查「${item.name || '未命名角色'}」的节点 ID。${idError}`)
+        requestAnimationFrame(() => inspector.current?.querySelector<HTMLInputElement>('#he-node-id')?.focus())
+        return
+      }
       const state = rolePanels.get(item.id)
       const field = invalidField(state)
       if (!field) continue
@@ -335,11 +346,21 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
       requestAnimationFrame(() => inspector.current?.querySelector<HTMLInputElement>('#he-' + field)?.focus())
       return
     }
+    for (const { binding, target, pending } of ids.nodes) {
+      if (!binding) continue
+      const issue = ids.error(binding)
+      if (!issue) continue
+      setNodeEdit({ stage: target.stage ?? 'handoff', pending, bindingId: binding.id, roleId: target.roleId, from: target.from })
+      setPanel('node')
+      setError(`请检查「${binding.name || binding.id}」的节点 ID。${issue}`)
+      requestAnimationFrame(() => inspector.current?.querySelector<HTMLInputElement>('#he-node-id')?.focus())
+      return
+    }
     const unnamed = roles.find(item => !item.name.trim())
     if (unnamed) {
       select(unnamed.id)
       setError('请为每个角色填写名称')
-      requestAnimationFrame(() => inspector.current?.querySelector<HTMLInputElement>('#he-role-name')?.focus())
+      requestAnimationFrame(() => inspector.current?.querySelector<HTMLInputElement>('#he-node-name')?.focus())
       return
     }
     const message = validate(data, action !== '保存') || brokenReference(data)
@@ -372,7 +393,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
           throw new Error('画布位置保存结果不一致，请重新加载后核对')
         const saved = [current.root_role, ...current.roles]
         if (roles.some(item => !sameSettings(item, saved.find(r => r.id === item.id)))) {
-          throw new Error('保存结果与角色设置不一致，请重新加载草稿后核对参数、工具和技能')
+          throw new Error('保存结果与角色设置不一致，请重新加载草稿后核对节点 ID、参数、工具和技能')
         }
         setDraft(current)
         setRolePanels(previous => new Map([...previous].map(([id, state]) => [id, { expanded: state.expanded }])))
@@ -446,7 +467,11 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
           <div className="he-list">
             {roles.map(r => <button key={r.id} aria-pressed={panel === 'role' && r.id === selected} onClick={() => switchView(() => select(r.id))}>
               {r.id === 'root' ? <Bot size={18} /> : <GitFork size={17} />}
-              <span>{r.name || '未命名'}</span><ChevronRight size={14} />
+              <span className="he-role-summary">
+                <span>{r.name || '未命名'}</span>
+                <NodeID id={r.node_id || r.id} />
+              </span>
+              <ChevronRight size={14} />
             </button>)}
           </div>
           <button className="he-add" onClick={() => switchView(() => add())} disabled={disabled || data.roles.length >= 16}>
@@ -545,7 +570,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
               />
             </div>
           </fieldset> : <fieldset className="he-fields" disabled={disabled}>
-            <label>角色名称<input id="he-role-name" type="text" maxLength={128} value={role.name} onChange={e => update({ name: e.target.value })} /></label>
+            <NodeFields node={role} draft={data} onChange={update} />
             {!root && <div className="he-select-field">
               <label htmlFor="he-role-source">角色来源</label>
               <Select id="he-role-source" aria-label="角色来源" disabled={disabled}

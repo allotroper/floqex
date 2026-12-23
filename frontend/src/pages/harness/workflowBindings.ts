@@ -27,7 +27,7 @@ export function lookup(specs: WorkflowSpec[], binding: WorkflowBinding) {
 
 export function newBinding(stage: NodeStage, spec: WorkflowSpec, shared?: WorkflowBinding): WorkflowBinding {
   const id = 'wf_' + Array.from(crypto.getRandomValues(new Uint8Array(10)), b => b.toString(16).padStart(2, '0')).join('')
-  if (stage === 'tools' && shared) return { ...shared, id, role_ids: undefined }
+  if (stage === 'tools' && shared) return { ...shared, id, node_id: undefined, role_ids: undefined }
   const checks = stage === 'handoff' && spec.outputs?.some(f => f.type === 'bool')
   return {
     id, app_id: spec.app_id, follow_latest: true, name: spec.name, description: spec.description,
@@ -129,7 +129,8 @@ export function brokenReference(draft: HarnessDraft) {
 
 function comparableRows(rows: WorkflowBinding[] = []) {
   return rows.map(row => ({
-    ...row, follow_latest: !!row.follow_latest, optional: !!row.optional, allow_switch: !!row.allow_switch,
+    ...row, node_id: row.source_binding_id ? undefined : row.node_id || row.id,
+    follow_latest: !!row.follow_latest, optional: !!row.optional, allow_switch: !!row.allow_switch,
     role_ids: [...(row.role_ids ?? [])].sort(), inputs: row.inputs ?? {},
     name: row.name || '', description: row.description || '', mode: row.mode || '',
     passed_field: row.passed_field || '', reason_field: row.reason_field || '', reuse_from: row.reuse_from || '', source_binding_id: row.source_binding_id || '',

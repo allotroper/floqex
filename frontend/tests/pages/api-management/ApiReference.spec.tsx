@@ -274,6 +274,7 @@ test('错误码区分 Harness 会话不可访问、上轮未结束与重复请�
   assert.match(html, /403<\/dt><dd>[^<]*管理员/)
   assert.match(html, /409<\/dt><dd>[^<]*运行记录/)
   assert.match(html, /422<\/dt><dd>[^<]*expected_revision/)
+  assert.match(html, /422 提示 MCP 工具不可用.*同步工具.*重新绑定工具并发布智能体/)
   assert.match(html, /approval_rejected/)
   assert.match(html, /approval_expired/)
 })

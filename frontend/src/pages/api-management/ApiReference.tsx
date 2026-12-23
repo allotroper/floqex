@@ -327,7 +327,7 @@ export function Documentation({ operation, base }: { operation: Operation; base:
       <ApprovalGuide id={id} />
       <MCPErrorGuide />
       <h3>使用限制</h3>
-      <p>Harness 可按发布配置运行内部工作流、引用同一工作空间已发布的 Harness，并使用服务账号的 MCP 工具。新发起的工具调用自动采用最新策略。请求只能指定入口智能体，不能直接指定内部工作流、工具或角色。</p>
+      <p>Harness 可按发布配置运行内部工作流、引用同一工作空间已发布的 Harness，并使用服务账号的 MCP 工具。同一工具 ID 下，新调用自动采用最新策略。请求只能指定入口智能体，不能直接指定内部工作流、工具或角色。</p>
       <p>Harness 暂不支持使用个人凭据的 MCP 工具、技能脚本或创建技能草稿。直接调用工作流时，需要开始节点和消息输出节点，暂不支持「会话读取」和「消息写入」节点。</p>
     </> : id === 'list' ? <>
       <p>{notes.list}</p>
@@ -400,6 +400,7 @@ export function ErrorCodes() {
     <h3>错误码与排查</h3>
     <p>先检查 HTTP 状态码和响应头。SSE 建立前的错误也会返回 JSON，顶层 <code>status</code> 非零，<code>message</code> 包含说明。SSE 建立后收到 <code>run.failed</code> 时，<code>data.error_code</code> 为 timeout 表示超时，run_failed 表示执行失败。</p>
     <dl className="api-facts">{errors.map(([code, desc]) => <div key={code}><dt>{code}</dt><dd>{desc}</dd></div>)}</dl>
+    <p>若 HTTP 422 提示 MCP 工具不可用，请检查服务和工具是否启用、调用策略是否允许执行。更换服务地址或认证配置后，请同步工具，在角色中移除失效绑定，重新绑定工具并发布智能体。同名工具的 ID 也可能变化。</p>
     <p>运行记录中的 <code>data.error_code</code> 为 <code>approval_rejected</code> 表示审批被拒绝，<code>approval_expired</code> 表示审批已过期。原任务已终止。</p>
     <p>若浏览器无法获取响应，请检查服务地址、证书和跨域设置。跨域调用需允许当前前台来源及 Authorization、Content-Type 请求头。</p>
     <MCPErrorGuide />

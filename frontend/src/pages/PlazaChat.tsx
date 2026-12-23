@@ -55,9 +55,11 @@ function mergeStartFieldsFromSavedInputs(base: StartInputField[], inputs: unknow
 }
 
 function mapPlazaHistoryToChat(rows: PlazaChatMessage[], conversation: string, harness: boolean): ChatMessage[] {
-  if (rows.some(row => row.conversation_id && row.conversation_id !== conversation)) throw new Error('会话不匹配')
+  if (rows.some(row => (row.conversation_id && row.conversation_id !== conversation) ||
+    (harness && row.include_steps !== undefined && typeof row.include_steps !== 'boolean'))) throw new Error('会话不匹配')
   return rows.map((m) => ({
     runId: harness && typeof m.run_id === 'string' ? m.run_id : undefined,
+    includeSteps: m.include_steps,
     id: m.id,
     role: m.role === 'assistant' ? 'assistant' : 'user',
     content: harness && m.role === 'assistant' ? publicText(m.content) : m.content ?? '',
@@ -66,8 +68,8 @@ function mapPlazaHistoryToChat(rows: PlazaChatMessage[], conversation: string, h
 }
 
 // Keep a single user/assistant pair while the authenticated history catches up.
-// Streaming role text lives exclusively inside the run transcript.
-function withTurn(rows: ChatMessage[], runId: string, query: string, answer: string, fromServer = false) {
+// Only an explicitly public answer can become a chat bubble.
+function withTurn(rows: ChatMessage[], runId: string, query: string, answer: string, includeSteps?: boolean, fromServer = false) {
   const next = [...rows]
   let user = next.findIndex(row => row.runId === runId && row.role === 'user')
   if (user < 0 && fromServer) {
@@ -76,13 +78,13 @@ function withTurn(rows: ChatMessage[], runId: string, query: string, answer: str
     const row = next[index]
     if (row?.role === 'user' && !row.runId && row.content === query &&
       (!next[index + 1] || next[index + 1].content === answer)) {
-      next[index] = { ...row, runId }
+      next[index] = { ...row, runId, includeSteps }
       user = index
     } else if (answer && next.length) return rows
   }
   if (user < 0) {
     user = next.length
-    next.push({ id: runId + '-user', role: 'user', content: query, runId })
+    next.push({ id: runId + '-user', role: 'user', content: query, runId, includeSteps })
   }
   const reply = next[user + 1]
   if (answer && !(reply?.role === 'assistant' && (reply.runId === runId || (!reply.runId && reply.content === answer)))) {
@@ -180,7 +182,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
   const [away, setAway] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLElement>(null)
-  const showMessages = !opening && (messages.length > 0 || task.active || !!task.run || !!task.error)
+  const showMessages = !opening && (messages.length > 0 || task.active || !!task.run || !!task.error || !!task.submitting)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const followLatest = useRef(true)
   const prependSnap = useRef<{ height: number; top: number } | null>(null)
@@ -191,6 +193,11 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
   const runConversation = task.run?.conversation_id
   const finished = task.run && !isActive(task.run)
   const runQuery = task.run?.query
+  const includeSteps = task.run?.include_steps
+  const preview = task.active && task.run?.stream && includeSteps === false ? publicText(task.run.answer) : ''
+  const visibleMessages: ChatMessage[] = task.submitting ? [
+    ...messages, { id: 'submitting', role: 'user', content: task.submitting }, { id: 'waiting', role: 'assistant', content: '' },
+  ] : preview && runId && runQuery ? withTurn(messages, runId, runQuery, preview, includeSteps) : messages
   const finalAnswer = task.run?.status === 'succeeded' ? publicText(task.run.answer) : ''
   const deny = task.deny
   useEffect(() => {
@@ -198,7 +205,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     let ignore = false
     setConversationId(runConversation)
     setHistoryRevision(n => n + 1)
-    setMessages(prev => withTurn(prev, runId, runQuery, finalAnswer))
+    setMessages(prev => withTurn(prev, runId, runQuery, finalAnswer, includeSteps))
     workspaceApi.getPlazaConversation(workspaceId, appId, runConversation, { per_page: PLAZA_MESSAGES_PER_PAGE })
       .then(({ data }) => {
         if (ignore) return
@@ -209,7 +216,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
         setTitle(conversation.title || runQuery)
         // History can commit slightly ahead of the terminal stream frame.
         const visible = finished ? rows : rows.filter(m => m.runId !== runId || m.role === 'user')
-        const turn = withTurn(visible, runId, runQuery, finalAnswer, true)
+        const turn = withTurn(visible, runId, runQuery, finalAnswer, includeSteps, true)
         setMessages(previous => {
           const first = previous.findIndex(m => m.id === turn[0]?.id)
           return first > 0 ? [...previous.slice(0, first), ...turn] : turn
@@ -223,7 +230,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
         setError('暂时无法同步历史消息，请稍后重新打开此对话。')
       })
     return () => { ignore = true }
-  }, [workspaceId, appId, runId, runConversation, finished, runQuery, finalAnswer, deny])
+  }, [workspaceId, appId, runId, runConversation, finished, runQuery, finalAnswer, includeSteps, deny])
 
   useEffect(() => {
     const resize = () => {
@@ -258,7 +265,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     } else if (followLatest.current) {
       goToLatest()
     }
-  }, [messages, opening, task.run])
+  }, [messages, opening, task.run, task.submitting])
 
   // 图片加载、输入框增高或窗口缩放时，仅在用户正阅读最新消息时跟随底部。
   useLayoutEffect(() => {
@@ -371,12 +378,12 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
       setError('')
       followLatest.current = true
       if (slash != null || blocked) return
-      const result = await task.submit(text, {
+      await task.submit(text, {
         conversation: conversationId, workflow: workflow.choice,
         skills: direct ? { skip_personal_skills: true } : personal.choices,
         onConflict: () => { personal.reload(); menu.retry() },
+        onAccepted: () => { setInput(''); personal.reset(); workflow.reset() },
       })
-      if (result) { setInput(''); personal.reset(); workflow.reset() }
       return
     }
     runningRef.current = true
@@ -497,10 +504,11 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
                   {loadingOlder ? '加载更早消息…' : olderError ? '加载失败，点击重试' : '查看更早消息'}
                 </button>
               )}
-              <PlazaChatMessages messages={messages} userName={userName || '我'} appName={appName} running={streaming}
-                renderRun={id => id === runId && conversationId === runConversation
+              <PlazaChatMessages messages={visibleMessages} userName={userName || '我'} appName={appName}
+                running={streaming || !!task.submitting || !!preview}
+                renderRun={(id, steps) => id === runId && conversationId === runConversation
                   ? <RunProgress task={task} />
-                  : <HistoricalRun key={conversationId + ':' + id} workspace={workspaceId} app={appId}
+                  : steps === false ? null : <HistoricalRun key={conversationId + ':' + id} workspace={workspaceId} app={appId}
                     conversation={conversationId} id={id} />} />
               {harness && !task.run && <RunProgress task={task} />}
             </section>
@@ -522,7 +530,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
               className="plaza-chat-input"
               aria-label="输入消息"
               placeholder={!harness ? '输入消息…' : menu.items.length ? '输入消息，或输入 / 选择工作流或技能' : '输入消息，或输入 / 选择技能'}
-              value={input}
+              value={task.submitting ? '' : input}
               onChange={(event) => setInput(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return

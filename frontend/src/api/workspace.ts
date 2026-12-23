@@ -46,6 +46,7 @@ export interface PlazaChatConversation {
 export interface PlazaChatMessage {
   id: string
   run_id?: string
+  include_steps?: boolean
   conversation_id?: string
   role: string
   content: string

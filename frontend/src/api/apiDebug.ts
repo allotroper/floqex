@@ -363,7 +363,7 @@ async function readRunStream(
   const interrupted = () => ({ ...snapshot('failed', '响应流中断或格式异常，未收到匹配的最终结果。'), interrupted: true })
   if (!response.body) return interrupted()
   try {
-    for await (const event of streamEvents<StreamFrame>(response.body)) {
+    for await (const { event } of streamEvents<StreamFrame>(response.body)) {
       signal.throwIfAborted()
       const { type, data } = event
       if (type === 'run.failed' || type === 'error') {

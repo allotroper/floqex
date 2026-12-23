@@ -57,7 +57,7 @@ test('主角色和子角色保存时统一请求最新 MCP 策略，不改动技
   await harnessApi('10', '20').save(draft)
   assert.deepEqual(draft, before)
   assert.deepEqual(saved, {
-    ...before, root_role: { ...before.root_role, mcp_bindings: [latest] },
+    ...before, include_steps: false, root_role: { ...before.root_role, mcp_bindings: [latest] },
     roles: [{ ...before.roles[0], mcp_bindings: [latest] }, before.roles[1]],
   })
 })

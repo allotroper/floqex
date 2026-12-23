@@ -16,19 +16,36 @@ function run(...steps: HarnessStep[]): HarnessRun {
 
 function turn(position: number, role = 'root', task = 'root', parent = ''): HarnessStep {
   return {
-    position, role_id: role, role_name: '同名角色', task_id: task, parent_id: parent,
+    position, node_id: role, role_name: '同名角色', task_id: task, parent_id: parent,
     status: 'succeeded', kind: 'agent.turn', text: 'private text', thinking: 'private thinking',
     argument_keys: ['private key'], assignment: 'private assignment',
   }
 }
 
 function workflow(step: HarnessStep, phase: NonNullable<HarnessStep['workflow']>['phase'], id = 'check'): HarnessStep {
-  return { ...step, kind: 'workflow', workflow: { name: '审查', phase, binding_id: id, version_id: '901', duration_ms: 0 } }
+  return { ...step, kind: 'workflow', node_role_id: step.node_role_id ?? step.node_id, node_id: 'review_' + id,
+    workflow: { name: '审查', phase, binding_id: id, version_id: '901', duration_ms: 0 } }
 }
 
 function render(data: HarnessRun, target: RunTarget) {
   return renderToStaticMarkup(createElement(NodeRunDetails, { run: data, target, name: '审查', close() {} }))
 }
+
+test('自定义节点 ID 不改变调试画布的角色、引用、委派和工作流匹配', () => {
+  const main = { ...turn(0, 'coordinator'), node_role_id: 'root' }
+  const child = { ...turn(1, 'editor', 'child', 'root'), node_role_id: 'role_1' }
+  const nested = { ...turn(2, 'editor.helper', 'inner', 'child'), node_role_id: 'role_1.role_2' }
+  const tool = workflow({ ...child, position: 3 }, 'tool')
+  const data = run(main, child, nested, tool)
+  assert.equal(delegationRan(data, 'root', 'role_1'), true)
+  assert.equal(delegationRan(data, 'coordinator', 'editor'), false)
+  assert.deepEqual(graphRun(data, { kind: 'role', roleId: 'role_1', from: 'root' }).steps, [child])
+  assert.deepEqual(graphRun(data, { kind: 'role', roleId: 'role_1', reference: true }).steps, [child, nested, tool])
+  const target: RunTarget = { kind: 'workflow', stage: 'tools', bindingId: 'check', roleIds: ['role_1'] }
+  assert.deepEqual(graphRun(data, target).steps, [tool])
+  assert.deepEqual(graphRun(data, { ...target, bindingId: tool.node_id }).steps, [])
+  assert.match(render(data, target), /review_check/)
+})
 
 test('节点用绑定、所属范围和阶段定位，手动直出不点亮主模型', () => {
   const data = run(workflow(turn(0), 'harness_pre'), workflow(turn(1), 'role_pre'),

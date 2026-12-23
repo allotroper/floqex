@@ -84,6 +84,8 @@
 .he-fields label { font-size:13px; color:var(--color-text-secondary); font-weight:550; }
 .he-select-field .tf-select { margin-top:7px; }
 .he-select-field .tf-select-trigger { padding:10px 11px; font-size:14px; line-height:1.6; border-radius:9px; }
+.he-response-steps { margin-top:14px; }
+.he-response-steps small { display:block; margin-top:5px; line-height:1.55; white-space:normal; }
 .he-fields :is(input:not([type=checkbox]),textarea) {
   display:block;
   margin-top:7px;

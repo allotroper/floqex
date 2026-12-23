@@ -87,6 +87,7 @@ export default function NodeRunDetails({ run, target, name, close }: Props) {
             <strong>第 {step.position + 1} 步 · {stepLabel(step)}</strong>
             <span data-state={state}>{label}</span>
           </div>
+          <div>节点 ID <code>{step.node_id}</code></div>
           <div>{step.role_name}{step.parent_id && ' · 子任务 ' + tasks.get(step.task_id)}
             {duration != null && ' · ' + duration + ' 毫秒'}</div>
           {flow && <div>{flow.name} · 版本 {flow.version_id}{flow.reused && ' · 已复用上游结果'}</div>}

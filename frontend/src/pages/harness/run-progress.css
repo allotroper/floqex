@@ -45,6 +45,7 @@
 .hr-toggle[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
 .hr-actions [role=status], .hr-state { font-size: 12px; color: var(--color-text-muted); }
 .hr-controls { margin-left: auto; }
+.hr-approval { margin: 0 16px 16px; overflow-wrap: anywhere; }
 .hr-controls button { border: 1px solid var(--color-border); padding: 5px 9px; border-radius: 8px; }
 .hr-controls button:hover { background: var(--color-surface-hover); }
 .hr-progress p { margin: 8px 16px 12px; overflow-wrap: anywhere; }

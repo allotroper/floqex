@@ -4,6 +4,7 @@ export async function* streamEvents<T>(body: ReadableStream<Uint8Array>, onChunk
   const decoder = new TextDecoder('utf-8', { fatal: true })
   let buffer = ''
   let lines: string[] = []
+  let name = ''
   try {
     while (true) {
       const { done, value } = await reader.read()
@@ -13,9 +14,13 @@ export async function* streamEvents<T>(body: ReadableStream<Uint8Array>, onChunk
       buffer = done ? '' : parts.pop() ?? ''
       for (const line of parts) {
         if (line.startsWith('data:')) lines.push(line.slice(5).trimStart())
-        if (!line.trim() && lines.length) {
-          yield JSON.parse(lines.join('\n')) as T
-          lines = []
+        if (line.startsWith('event:')) name = line.slice(6).trim()
+        if (!line.trim()) {
+          if (lines.length) {
+            yield { name, event: JSON.parse(lines.join('\n')) as T }
+            lines = []
+          }
+          name = ''
         }
       }
       if (done) return

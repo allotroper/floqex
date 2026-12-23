@@ -20,22 +20,29 @@ export const graphStatusLabels = {
 
 type Status = keyof typeof graphStatusLabels
 
+// A workflow's node_id identifies the workflow, not its owning role.
+// Debug snapshots include the canvas role key whenever those IDs differ.
+function nodeRoleID(step: HarnessStep) {
+  return step.node_role_id ?? step.node_id
+}
+
 function matches(step: HarnessStep, target: RunTarget) {
   const { roleId, bindingId, stage } = target
+  const id = nodeRoleID(step)
   if (target.kind === 'role') {
     if (!roleId) return false
     // A published team has no editable internal nodes on the caller's canvas.
     // Its children are namespaced by the complete alias and a dot.
-    if (target.reference) return step.role_id === roleId && step.workflow?.phase !== 'handoff' ||
-      step.role_id?.startsWith(roleId + '.')
+    if (target.reference) return id === roleId && step.workflow?.phase !== 'handoff' ||
+      id?.startsWith(roleId + '.')
     // Manual direct delivery may include role hooks without a single model call.
-    return step.role_id === roleId && !step.workflow && step.kind !== 'workflow'
+    return id === roleId && !step.workflow && step.kind !== 'workflow'
   }
   const flow = step.workflow
   if (!flow || !bindingId || flow.binding_id !== bindingId) return false
-  if (roleId && roleId !== step.role_id) return false
+  if (roleId && roleId !== id) return false
   if (stage === 'handoff') return !!roleId && !!target.from && flow.phase === 'handoff'
-  if (stage === 'tools') return flow.phase === 'tool' && (!target.roleIds || target.roleIds.includes(step.role_id))
+  if (stage === 'tools') return flow.phase === 'tool' && (!target.roleIds || target.roleIds.includes(id))
   if (stage === 'manual') return !roleId && flow.phase === 'manual' && !step.parent_id
   if (stage !== 'pre' && stage !== 'post') return false
   return roleId ? flow.phase === 'role_' + stage : flow.phase === 'harness_' + stage && !step.parent_id
@@ -63,7 +70,7 @@ export function graphRun(run: HarnessRun, target: RunTarget, scope: 'node' | 'co
   }
   // Several edges may reach the same role. Only the invocation of this
   // particular parent can light the final segment into the target.
-  const parents = target.from && new Set(run.steps.filter(s => s.role_id === target.from).map(s => s.task_id))
+  const parents = target.from && new Set(run.steps.filter(s => nodeRoleID(s) === target.from).map(s => s.task_id))
   // A chat invocation belongs to the source card, but never traverses its
   // role or workflow connections. It runs outside the source's parent task.
   const manualId = scope === 'node' && target.kind === 'workflow' && target.manualBindingId
@@ -80,7 +87,7 @@ export function graphRun(run: HarnessRun, target: RunTarget, scope: 'node' | 'co
 export function delegationRan(run: HarnessRun, from: string, to: string) {
   // parent_id is an invocation ID. A matching pair of role names, or even
   // two roles appearing in the same run, does not establish delegation.
-  const parents = new Set(run.steps.filter(step => step.role_id === from).map(step => step.task_id))
-  return run.steps.some(child => child.role_id === to && child.parent_id && parents.has(child.parent_id) &&
+  const parents = new Set(run.steps.filter(step => nodeRoleID(step) === from).map(step => step.task_id))
+  return run.steps.some(child => nodeRoleID(child) === to && child.parent_id && parents.has(child.parent_id) &&
     child.workflow?.phase !== 'handoff')
 }

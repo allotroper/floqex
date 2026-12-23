@@ -9,6 +9,7 @@ interface PublishMenuProps {
   disabled: boolean
   publishing: boolean
   responseSettings?: ApiResponseSettings
+  includeSteps?: boolean
   dirty: boolean
   onPublish: () => Promise<AppReleaseInfo | undefined>
 }
@@ -19,7 +20,7 @@ function formatTime(raw?: string) {
   return Number.isNaN(date.getTime()) ? '时间暂不可用' : date.toLocaleString('zh-CN', { hour12: false })
 }
 
-export default function PublishMenu({ workspaceId, appId, disabled, publishing, responseSettings, dirty, onPublish }: PublishMenuProps) {
+export default function PublishMenu({ workspaceId, appId, disabled, publishing, responseSettings, includeSteps, dirty, onPublish }: PublishMenuProps) {
   const id = useId()
   const wrap = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -95,8 +96,11 @@ export default function PublishMenu({ workspaceId, appId, disabled, publishing, 
             <span className="wf-publish-popover-time" aria-live="polite">{time}</span>
           </div>
           <div className="wf-publish-popover-row">
-            <span className="wf-publish-popover-label">API 响应方式</span>
+            <span className="wf-publish-popover-label">{includeSteps === undefined ? 'API 响应方式' : '响应方式'}</span>
             <span className="wf-publish-popover-time">{apiResponseMode(responseSettings).label}</span>
+            {includeSteps !== undefined && <span className="wf-publish-popover-time">
+              {includeSteps ? '广场用户和授权的 API 调用方可查看步骤正文及模型提供的思考内容。' : '广场和 API 仅输出最终结果。'}
+            </span>}
             {dirty && <span className="wf-publish-popover-label">发布前会先保存当前编排。</span>}
           </div>
           <button

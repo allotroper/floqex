@@ -1,10 +1,18 @@
-import { harnessFailure, type harnessApi, type HarnessRun, type FailurePolicy, type SkillChoices, type WorkflowChoice } from '@/api/harness'
+import { harnessFailure, type harnessApi, type HarnessRun, type HarnessStep, type FailurePolicy, type SkillChoices, type WorkflowChoice } from '@/api/harness'
 import { canonical } from '@/api/workflowValue'
 import { streamEvents } from '@/api/sse'
 
+const stepSource = ['node_id', 'role_name', 'kind'] as const
+type StepSource = Pick<HarnessStep, typeof stepSource[number] | 'is_main_role'>
 type RunEvent =
-  | { run_id: string; type: 'run.snapshot'; data: HarnessRun }
-  | { run_id: string; type: 'step.delta' | 'step.thinking'; data: { position: number; text: string } }
+  | { run_id: string; type: 'run.started'; data: Pick<HarnessRun, 'run_id' | 'conversation_id' | 'include_steps'> }
+  | { run_id: string; type: 'run.snapshot' | 'run.completed' | 'run.failed' | 'run.waiting_approval'
+      | 'run.paused' | 'run.canceled' | 'run.needs_reconciliation'; data: HarnessRun }
+  | { run_id: string; type: 'message.delta'; data: { text: string } }
+  | { run_id: string; type: 'step.delta' | 'step.thinking'; data: Partial<StepSource> & { position: number; text: string } }
+  | { run_id: string; type: 'step.completed'; data: StepSource & {
+      position: number; status: 'succeeded'; is_role_result: boolean; text?: string
+    } }
 
 const states = ['queued', 'running', 'paused', 'waiting_approval', 'canceled', 'succeeded', 'failed', 'needs_reconciliation']
 export class InvalidRun extends Error {}
@@ -16,15 +24,30 @@ export function submissionSignature(query: string, revision?: number, conversati
   return JSON.stringify([query, revision, conversation, policy, skills, canonical(workflow)])
 }
 
-export function checkRun(run: HarnessRun, origin: HarnessRun['origin'] | null, id?: string, conversation?: string) {
+// Draft debugging and releases predating include_steps keep the original transcript.
+export function streamRun(run: HarnessRun) {
+  return run.origin === 'debug' || run.include_steps === undefined || run.stream === true
+}
+
+export function showSteps(run: HarnessRun) {
+  return run.origin === 'debug' || run.include_steps === undefined || (run.include_steps && (run.stream || !isActive(run)))
+}
+
+export function checkRun(run: HarnessRun, origin: HarnessRun['origin'] | null, id?: string, conversation?: string, preview?: string) {
   if (!origin || typeof run?.run_id !== 'string' || !run.run_id || (id && run.run_id !== id) || run.origin !== origin ||
     (origin === 'plaza' && (typeof run.conversation_id !== 'string' || !run.conversation_id)) ||
     (conversation && run.conversation_id !== conversation) || (origin === 'debug' && run.conversation_id) ||
     typeof run.query !== 'string' || (run.answer != null && typeof run.answer !== 'string') ||
     (run.workflow_reason != null && typeof run.workflow_reason !== 'string') ||
+    [run.include_steps, run.stream, run.async].some(flag => flag !== undefined && typeof flag !== 'boolean') ||
+    (run.stream && run.async) ||
     (run.previews_hidden != null && typeof run.previews_hidden !== 'boolean') ||
     !states.includes(run.status) || !Number.isSafeInteger(run.revision) || !Number.isSafeInteger(run.last_seq) ||
     !Array.isArray(run.steps) || run.steps.some(step => !Number.isSafeInteger(step?.position) || step.position < 0 ||
+      typeof step.node_id !== 'string' || !step.node_id.trim() ||
+      (step.is_role_result !== undefined && typeof step.is_role_result !== 'boolean') ||
+      (step.is_main_role !== undefined && typeof step.is_main_role !== 'boolean') ||
+      (step.node_role_id !== undefined && (origin !== 'debug' || typeof step.node_role_id !== 'string' || !step.node_role_id)) ||
       (step.approval_revision != null && !Number.isSafeInteger(step.approval_revision)) ||
       (step.duration_ms != null && (!Number.isSafeInteger(step.duration_ms) || step.duration_ms < 0)) ||
       (step.kind === 'workflow' && !step.workflow) ||
@@ -38,12 +61,22 @@ export function checkRun(run: HarnessRun, origin: HarnessRun['origin'] | null, i
       (step.can_approve != null && typeof step.can_approve !== 'boolean') ||
       (step.loaded_skills != null && (!Array.isArray(step.loaded_skills) || step.loaded_skills.some(name => typeof name !== 'string'))) ||
       (step.argument_keys != null && (!Array.isArray(step.argument_keys) || step.argument_keys.some(key => typeof key !== 'string'))) ||
-      [step.skill_path, step.skill_name, step.skill_scope, step.skill_version_id, step.draft_id, step.text, step.thinking, step.assignment, step.role_name, step.role_id, step.task_id, step.parent_id, step.status, step.kind,
+      [step.skill_path, step.skill_name, step.skill_scope, step.skill_version_id, step.draft_id, step.text, step.thinking, step.assignment, step.role_name, step.task_id, step.parent_id, step.status, step.kind,
         step.connection_name, step.auth_mode, step.tool_name, step.policy, step.effect, step.approval_id, step.approval_status, step.operation_id, step.argument_digest]
         .some(value => value != null && typeof value !== 'string'))) {
     throw new InvalidRun('运行记录与当前会话不匹配，请重新打开智能体')
   }
-  if (!hidePreviews(run)) return run
+  const hidden = hidePreviews(run)
+  if (!showSteps(run)) {
+    // Waiting for a decision is actionable even when the transcript is private.
+    const approvals = isWaiting(run) ? run.steps.filter(step =>
+      (step.kind === 'mcp.call' || step.kind === 'run_skill_script') && step.status === 'waiting_approval' &&
+      (!step.approval_status || step.approval_status === 'pending')) : []
+    const live = run.stream && !hidden && (run.status === 'queued' || run.status === 'running')
+    return { ...run, answer: run.status === 'succeeded' ? run.answer : live ? preview ?? '' : '',
+      steps: approvals.map(step => ({ ...step, assignment: undefined, text: undefined, thinking: undefined })) }
+  }
+  if (!hidden) return run
   // A postprocessor owns delivery for the whole team. Never render a stale
   // assignment or draft answer from a restored or historical snapshot.
   return { ...run, previews_hidden: true, answer: run.status === 'succeeded' ? run.answer : '',
@@ -71,11 +104,11 @@ export function publicText(text?: string) {
   return text.replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
 }
 
-// Each connection must start with an authoritative snapshot. No delta is
-// replayed across connections or applied to a different turn.
+// A new connection resets previews. Answer-only streams have no step
+// snapshot, so bind their metadata to the authenticated submission or GET.
 export async function followRun(
   client: ReturnType<typeof harnessApi>, id: string, signal: AbortSignal,
-  accept: (next: HarnessRun) => boolean,
+  accept: (next: HarnessRun, preview?: string) => boolean, initial?: HarnessRun | null,
 ) {
   const connection = new AbortController()
   let idle: number | undefined
@@ -93,22 +126,57 @@ export async function followRun(
       return
     }
     let current: HarnessRun | undefined
-    for await (const event of streamEvents<RunEvent>(res.body, heartbeat)) {
+    let preview = ''
+    for await (const { name, event } of streamEvents<RunEvent>(res.body, heartbeat)) {
       if (signal.aborted || connection.signal.aborted) return
       if (event?.run_id !== id) throw new InvalidRun('运行记录与当前任务不匹配')
-      if (event.type === 'run.snapshot') {
-        current = event.data
-      } else if ((event.type === 'step.delta' || event.type === 'step.thinking') && current) {
-        const { position, text } = event.data
+      if (name && name !== event.type) return
+      if (event.type === 'run.started') {
+        if (event.data?.run_id !== id || initial?.run_id !== id || initial.origin !== 'plaza' ||
+          !initial.stream || event.data.conversation_id !== initial.conversation_id ||
+          typeof event.data.include_steps !== 'boolean' || event.data.include_steps !== initial.include_steps) {
+          throw new InvalidRun('运行记录与当前任务不匹配')
+        }
+        preview = ''
+        current = event.data.include_steps ? undefined : initial
+        if (!current) continue
+      } else if (event.type === 'message.delta') {
+        if (!current || current.origin !== 'plaza' || current.include_steps !== false || !current.stream ||
+          typeof event.data?.text !== 'string') return
+        // A postprocessor may deliver a final delta just before run.completed.
+        // Skip the preview but keep listening for the confirmed answer.
+        if (hidePreviews(current)) continue
+        preview += event.data.text
+      } else if (event.type === 'step.delta' || event.type === 'step.thinking' || event.type === 'step.completed') {
+        if (!current || !showSteps(current) || !event.data) return
+        const data = event.data
+        const { position, text } = data
         const index = current.steps.findIndex(step => step.position === position)
-        if (index < 0 || hidePreviews(current) || current.steps[index].kind === 'workflow' ||
-          current.steps[index].status !== 'running' || typeof text !== 'string') return
+        const step = current.steps[index]
+        if (!step || data.is_main_role !== step.is_main_role) return
+        // A position-only delta can arrive during a rolling server update.
+        if ((event.type === 'step.completed' || stepSource.some(key => data[key] !== undefined)) &&
+          !stepSource.every(key => typeof data[key] === 'string' && data[key] === step[key])) return
+        if (event.type === 'step.completed') {
+          // The preceding snapshot already contains the committed step.
+          if (!current.include_steps || step.status !== 'succeeded' || event.data.status !== step.status ||
+            typeof event.data.is_role_result !== 'boolean' || event.data.is_role_result !== step.is_role_result ||
+            text !== step.text) return
+          continue
+        }
+        if (hidePreviews(current) || step.kind !== 'agent.turn' || step.status !== 'running' || typeof text !== 'string') return
         const steps = [...current.steps]
         const field = event.type === 'step.thinking' ? 'thinking' : 'text'
         steps[index] = { ...steps[index], [field]: (steps[index][field] ?? '') + text }
         current = { ...current, steps }
+      } else if (event.type === 'run.snapshot' || event.type === 'run.completed' ||
+        event.type === 'run.failed' || event.type === 'run.waiting_approval' || event.type === 'run.paused' ||
+        event.type === 'run.canceled' || event.type === 'run.needs_reconciliation') {
+        if (event.data?.run_id !== id) throw new InvalidRun('运行记录与当前任务不匹配')
+        current = event.data
+        preview = ''
       } else return
-      if (!accept(current) || !isActive(current) || isWaiting(current)) return
+      if (!accept(current, preview) || !isActive(current) || isWaiting(current)) return
     }
   } finally {
     window.clearTimeout(idle)

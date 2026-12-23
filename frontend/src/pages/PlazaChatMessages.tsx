@@ -8,6 +8,7 @@ import { showToast } from '@/utils/toast'
 export type ChatMessage = {
   id: string
   runId?: string
+  includeSteps?: boolean
   role: 'assistant' | 'user'
   content: string
   /** ISO 8601，来自服务端 created_at 或本地发送时刻 */
@@ -209,7 +210,7 @@ interface Props {
   appName: string
   userName: string
   running: boolean
-  renderRun?: (runId: string) => ReactNode
+  renderRun?: (runId: string, includeSteps?: boolean) => ReactNode
 }
 
 export default function PlazaChatMessages({ messages, appName, userName, running, renderRun }: Props) {
@@ -227,7 +228,7 @@ export default function PlazaChatMessages({ messages, appName, userName, running
           name={message.role === 'user' ? userName : appName}
           generating={running && index === messages.length - 1}
         />
-        {message.role === 'user' && message.runId && renderRun?.(message.runId)}
+        {message.role === 'user' && message.runId && renderRun?.(message.runId, message.includeSteps)}
       </Fragment>
     )
   })

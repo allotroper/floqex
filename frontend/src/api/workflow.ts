@@ -274,7 +274,7 @@ export async function consumeWorkflowStream(response: Response, handlers: Stream
   let nodes: WorkflowRunNode[] = []
   let result: RunResult = { status: 'failed', message: '响应中断，未收到完整运行结果，请重试' }
   try {
-    for await (const event of streamEvents<WorkflowEvent>(response.body)) {
+    for await (const { event } of streamEvents<WorkflowEvent>(response.body)) {
       const data = event.data
       if (event.event === 'workflow_finished') {
         const detail = typeof data?.error === 'string' ? data.error.trim() : ''

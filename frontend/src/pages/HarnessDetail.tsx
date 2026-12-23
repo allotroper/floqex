@@ -188,6 +188,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     <Link to="/apps">返回智能体</Link>
   </div>
   const data = draft
+  const saveBeforePublish = dirty || data.include_steps === undefined
   const roles = [data.root_role, ...data.roles]
   const role = roles.find(r => r.id === selected) ?? data.root_role
   const root = role.id === 'root'
@@ -358,12 +359,14 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     setError('')
     try {
       let current = data
-      if (dirty) {
+      if (dirty || (action === '发布' && saveBeforePublish)) {
         const res = await api.save(data)
         if (!mounted.current) return
         current = res.data.data
         if (!current?.root_role || current.revision <= data.revision) throw new Error('草稿版本未更新，请重新加载')
-        if (!sameResponseMode(current, data)) throw new Error('API 响应方式未保存，请重新加载后重试')
+        if (!sameResponseMode(current, data) || current.include_steps !== (data.include_steps === true)) {
+          throw new Error('响应方式或过程输出设置未保存，请重新加载后重试')
+        }
         if (!sameWorkflowBindings(data, current)) throw new Error('工作流绑定保存结果不一致，请重新加载后核对版本、顺序和输入映射')
         if (Object.entries(data.layout ?? {}).some(([key, p]) => current.layout?.[key]?.x !== p.x || current.layout?.[key]?.y !== p.y))
           throw new Error('画布位置保存结果不一致，请重新加载后核对')
@@ -424,7 +427,8 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
           <button className="btn btn-secondary" disabled={!dirty || nodeDirty || disabled} onClick={() => void apply('保存')}><Save size={15} />{pending === '保存' ? '保存中…' : '保存'}</button>
           <button className="btn btn-secondary" aria-pressed={debug} onClick={() => switchView(() => setPanel(debug ? 'role' : 'debug'))}><Play size={15} />调试</button>
           <PublishMenu key={reload} workspaceId={workspace} appId={app} disabled={disabled || nodeDirty}
-            responseSettings={data} dirty={dirty} publishing={pending === '发布'} onPublish={() => apply('发布')} />
+            responseSettings={data} includeSteps={data.include_steps === true} dirty={saveBeforePublish}
+            publishing={pending === '发布'} onPublish={() => apply('发布')} />
         </div>
       </header>
       {error && <div className="he-notice" role="alert">{error}</div>}
@@ -521,7 +525,8 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
             {task.run?.answer && !task.active && <div className="he-answer"><h3>{task.run.status === 'succeeded' ? '运行结果' : '部分结果'}</h3>{publicText(task.run.answer)}</div>}
           </div> : panel === 'limits' ? <fieldset className="he-fields" disabled={disabled}>
             <div className="he-select-field">
-              <ApiResponseMode settings={data} disabled={disabled} onChange={flags => edit({ ...data, ...flags })} />
+              <ApiResponseMode settings={data} disabled={disabled} onChange={flags => edit({ ...data, ...flags })}
+                steps={{ checked: data.include_steps === true, onChange: include_steps => edit({ ...data, include_steps }) }} />
             </div>
             {limits.map(([key, label, max]) => <label key={key}>{label} <small>1–{max}</small>
               <input type="number" min={1} max={max} value={data.limits[key] || ''} onChange={e => edit({

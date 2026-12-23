@@ -28,6 +28,7 @@
       "tests/pages/harness/graphRun.spec.ts",
       "tests/pages/harness/WorkflowNodeInspector.spec.tsx",
       "tests/pages/harness/McpBindings.spec.tsx",
+      "tests/pages/harness/ResponseSettings.spec.tsx",
       "tests/pages/harness/runStream.spec.ts",
       "tests/pages/harness/skillChoices.spec.ts",
       "tests/pages/skills/skills.spec.ts"

@@ -7,7 +7,7 @@ import { policyLabels } from '@/api/mcp'
 import { ApprovalActions, ArgumentSummary, ScriptSummary } from '../mcp/Approval'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { showToast } from '@/utils/toast'
-import { checkRun, publicText } from './runStream'
+import { checkRun, isWaiting, publicText, showSteps } from './runStream'
 import type { useHarnessRun } from './useHarnessRun'
 import './run-progress.css'
 
@@ -26,7 +26,7 @@ const errors: Record<string, string> = {
   invalid_action: '模型返回了无效操作', access_denied: '当前用户无权执行该操作',
   timeout: '模型调用超时，请检查角色时限或稍后重试', invalid_input: '请检查输入内容', step_error: '任务步骤执行失败',
   approval_rejected: '工具调用已被拒绝', approval_expired: '工具调用审批已过期',
-  mcp_unavailable: 'MCP 工具不可用，请检查服务、授权和绑定版本', mcp_credentials_required: '需要设置个人 MCP 凭据',
+  mcp_unavailable: 'MCP 工具不可用，请检查服务、授权和工具策略', mcp_credentials_required: '需要设置个人 MCP 凭据',
   mcp_error: 'MCP 工具调用失败', write_unconfirmed: '写入结果尚未核实。请联系服务方核对原操作，避免重复执行。',
 }
 
@@ -136,7 +136,7 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
   const colors = new Map<string, number>()
   for (const step of steps) {
     if (!tasks.has(step.task_id)) tasks.set(step.task_id, step)
-    if (step.parent_id && !colors.has(step.role_id)) colors.set(step.role_id, colors.size % 3)
+    if (step.parent_id && !colors.has(step.node_id)) colors.set(step.node_id, colors.size % 3)
   }
   return <ol className="hr-transcript">
     {steps.map((step, index) => {
@@ -157,7 +157,7 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
       const liveLabel = tool || flow ? '调用中' : step.skill_name ? '处理中' : '生成中'
       const label = !flow && final && steps.length > 1 ? '已汇总' : states[status] || '处理中'
       return (
-        <li key={step.position} data-state={rejected ? 'failed' : step.status} data-tone={colors.get(step.role_id)}>
+        <li key={step.position} data-state={rejected ? 'failed' : step.status} data-tone={colors.get(step.node_id)}>
           <span className="hr-avatar" aria-hidden>{step.parent_id ? <UserRound size={15} /> : <Bot size={16} />}</span>
           <div className="hr-content">
             <div className="hr-byline">
@@ -195,16 +195,21 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
 function RunPanel({ run, task, children }: { run: HarnessRun; task?: LiveTask; children?: ReactNode }) {
   const id = useId()
   const [expanded, setExpanded] = useState(true)
-  const count = run.steps.length
+  const detail = showSteps(run)
+  const count = detail ? run.steps.length : 0
+  const waiting = !detail && (run.status === 'queued' || run.status === 'running')
+  if (!detail && run.status === 'succeeded') return <>{children}</>
   return <section className="hr-progress" aria-label="任务进度">
     <div className="hr-actions">
-      <button type="button" className="hr-toggle" aria-expanded={expanded} aria-controls={id}
+      {detail && <button type="button" className="hr-toggle" aria-expanded={expanded} aria-controls={id}
         onClick={() => setExpanded(value => !value)}>
         <GitFork size={16} aria-hidden />协作记录
         <ChevronDown size={14} aria-hidden />
-      </button>
-      <span role="status">{states[run.status]}{count > 0 && ' · ' + count + ' 步'}</span>
-      {expanded && run.status === 'running' && run.steps.map(step => step.status === 'running' && (step.text || step.thinking)
+      </button>}
+      <span role="status">{waiting && !run.stream
+        ? run.async ? <>已受理 · 运行 ID <code>{run.run_id}</code></> : '正在等待结果…'
+        : states[run.status]}{count > 0 && ' · ' + count + ' 步'}</span>
+      {detail && expanded && run.status === 'running' && run.steps.map(step => step.status === 'running' && (step.text || step.thinking)
         ? <LocateStep key={step.position} panel={id} step={step} /> : null)}
       {task && <Controls task={task} />}
     </div>
@@ -214,10 +219,13 @@ function RunPanel({ run, task, children }: { run: HarnessRun; task?: LiveTask; c
       {run.error_code === 'mcp_credentials_required' && <> · <Link to="/mcp" target="_blank" rel="noopener noreferrer">设置我的凭据</Link></>}
     </p>}
     {run.status === 'needs_reconciliation' && <p>{errors[run.error_code] || '操作结果尚未确认，请联系管理员核对后再继续。'}</p>}
-    <div id={id} hidden={!expanded}>
+    {!detail && task && isWaiting(run) && run.steps.map(step => <div className="hr-approval" key={step.position}>
+      <ToolCall step={step} task={task} />
+    </div>)}
+    {detail && <div id={id} hidden={!expanded}>
       {expanded && run.previews_hidden && <p>已隐藏中间内容，仅展示最终结果。</p>}
       {expanded && count > 0 && <Transcript run={run} panel={id} task={task} />}
-    </div>
+    </div>}
   </section>
 }
 
@@ -243,7 +251,9 @@ export function HistoricalRun({ workspace, app, conversation, id }: {
     return () => controller.abort()
   }, [workspace, app, conversation, id, load])
 
-  if (run && run.conversation_id === conversation && run.run_id === id) return <RunPanel run={run} />
+  if (run && run.conversation_id === conversation && run.run_id === id) {
+    return run.include_steps === false ? null : <RunPanel run={run} />
+  }
   return <button type="button" className="hr-history" disabled={load} onClick={() => setLoad(true)}>
     {load ? <LoaderCircle className="hr-spin" size={15} /> : <GitFork size={15} />}
     {load ? '正在读取协作记录…' : error ? '读取失败，重试' : '查看协作记录'}<ChevronDown size={14} />

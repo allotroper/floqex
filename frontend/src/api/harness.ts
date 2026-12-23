@@ -107,6 +107,7 @@ export interface PendingWorkflow {
 
 export interface HarnessDraft extends ApiResponseSettings {
   revision: number
+  include_steps?: boolean
   workflows?: WorkflowSet
   root_role: Role
   roles: Role[]
@@ -144,8 +145,11 @@ export interface HarnessStep {
   position: number
   kind: string
   status: string
-  role_id: string
+  node_id: string
   role_name: string
+  is_main_role?: boolean
+  node_role_id?: string
+  is_role_result?: boolean
   task_id: string
   parent_id: string
   text?: string
@@ -167,7 +171,9 @@ export interface HarnessStep {
   argument_digest?: string
 }
 
-export interface HarnessRun {
+export interface HarnessRun extends ApiResponseSettings {
+  // Absent on releases that predate the plaza output controls.
+  include_steps?: boolean
   run_id: string
   origin: 'debug' | 'plaza'
   conversation_id: string
@@ -219,7 +225,8 @@ export function harnessApi(workspace: string, app: string) {
       api.get<ApiResponse<{ items: ManualWorkflow[] }>>('/v1/plaza' + path + '/workflows', { ...options, signal }),
     draft: () => api.get<ApiResponse<HarnessDraft>>(draft, options),
     save: (body: HarnessDraft) => api.put<ApiResponse<HarnessDraft>>(draft, {
-      ...body, root_role: roleForSave(body.root_role), roles: body.roles.map(roleForSave),
+      ...body, include_steps: body.include_steps === true,
+      root_role: roleForSave(body.root_role), roles: body.roles.map(roleForSave),
     }, options),
     release: (draft_revision: number) =>
       api.post<ApiResponse<{ release_id: string; version_id: string }>>(base + '/release', { draft_revision }, options),
@@ -238,7 +245,8 @@ export function harnessApi(workspace: string, app: string) {
     },
     revokeGrant: (id: string) => api.delete(base + '/skill-grants', { ...options, params: { id } }),
     submit: (query: string, request_id: string, conversation_id?: string, failure_policy?: FailurePolicy, skills?: SkillChoices, workflow?: WorkflowChoice) =>
-      api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy, ...skills, workflow }, options),
+      api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy, ...skills, workflow },
+        { ...options, timeout: 310_000 }),
     run: (id: string, signal: AbortSignal) => api.get<ApiResponse<HarnessRun>>(url(id), { ...options, signal }),
     events: (id: string, signal: AbortSignal) => postStream(url(id) + '/events', { stream: true }, signal),
     submission: (id: string, signal: AbortSignal) =>

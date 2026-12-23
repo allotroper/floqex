@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getApiErrorMessage } from '@/api/client'
 import { harnessApi, harnessFailure, type SkillChoices, type FailurePolicy, type HarnessRun, type RunAction, type WorkflowChoice } from '@/api/harness'
 import { useAuth } from '@/contexts/AuthContext'
-import { checkRun, followRun, InvalidRun, isActive, isWaiting, submissionSignature } from './runStream'
+import { checkRun, followRun, InvalidRun, isActive, isWaiting, streamRun, submissionSignature } from './runStream'
 
 function nonce() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('')
@@ -41,22 +41,27 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
   const [run, setRun] = useState<HarnessRun | null>(null)
   const current = useRef<HarnessRun | null>(null)
   const watch = useRef<AbortController>()
+  useEffect(() => () => watch.current?.abort(), [])
   const [policy, setPolicy] = useState<FailurePolicy>()
   const [refresh, setRefresh] = useState(0)
   const [error, setError] = useState('')
   const [offline, setOffline] = useState(false)
   const [denied, setDenied] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [submitting, setSubmitting] = useState('')
   const locked = useRef(false)
   const request = useRef({ signature: '', id: '' })
+  const recovery = useRef<{ query: string; conversation?: string; onAccepted?: () => void }>()
   const command = useRef({ signature: '', id: '' })
   const active = !!bookmark && (!run || isActive(run))
   const retry = useCallback(() => setRefresh(n => n + 1), [])
 
-  const accept = useCallback((next: HarnessRun, expected?: string, conversation?: string) => {
+  const accept = useCallback((next: HarnessRun, expected?: string, conversation?: string, preview?: string) => {
     const prev = expected && current.current?.run_id === expected ? current.current : null
-    next = checkRun(next, mode, expected, conversation || prev?.conversation_id)
+    next = checkRun(next, mode, expected, conversation || prev?.conversation_id, preview)
     if (prev && prev.query !== next.query) throw new InvalidRun()
+    if (prev?.origin === 'plaza' && (prev.include_steps !== next.include_steps ||
+      (prev.include_steps !== undefined && (!!prev.stream !== !!next.stream || !!prev.async !== !!next.async)))) throw new InvalidRun()
     if (prev && (prev.revision > next.revision ||
       (prev.revision === next.revision && prev.last_seq > next.last_seq))) return false
     if (prev?.previews_hidden && !next.previews_hidden) throw new InvalidRun()
@@ -69,6 +74,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
   const forget = useCallback((mark: string, message: string, lostAccess = false) => {
     watch.current?.abort()
     current.current = null
+    recovery.current = undefined
     saveBookmark(key, '', mark)
     setBookmark('')
     setRun(null)
@@ -93,9 +99,11 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
 
     async function sync() {
       try {
-        if (!pending && !isWaiting(current.current)) {
+        // On restoration, read the original release's mode before opening SSE.
+        const previous = current.current
+        if (!pending && !isWaiting(previous) && (mode === 'debug' || (previous && streamRun(previous)))) {
           try {
-            await followRun(client, id, signal, snapshot => accept(snapshot, id))
+            await followRun(client, id, signal, (snapshot, preview) => accept(snapshot, id, undefined, preview), previous)
           } catch (e) {
             if (e instanceof InvalidRun) throw e
             // A transport error (including an idle connection) is not a run failure.
@@ -107,12 +115,19 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
 
         const { data } = pending ? await client.submission(pending, signal) : await client.run(id, signal)
         if (signal.aborted) return
-        if (!accept(data.data, id || undefined)) return schedule(1300)
+        const original = pending ? recovery.current : undefined
+        if (original && data.data?.query !== original.query) throw new InvalidRun()
+        if (!accept(data.data, id || undefined, original?.conversation)) return schedule(1300)
         if (pending) {
           saveBookmark(key, data.data.run_id, bookmark)
           setBookmark(data.data.run_id)
+          setError('')
+          setPolicy(undefined)
+          request.current.signature = ''
+          recovery.current = undefined
+          original?.onAccepted?.()
         } else if (isActive(data.data)) {
-          schedule(isWaiting(data.data) ? 3500 : 1300)
+          schedule(isWaiting(data.data) ? 3500 : !previous && streamRun(data.data) ? 0 : 1300)
         }
       } catch (e) {
         if (signal.aborted) return
@@ -139,7 +154,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
       window.clearTimeout(timer)
       window.removeEventListener('online', retry)
     }
-  }, [client, id, active, busy, bookmark, pending, key, refresh, retry, accept, forget])
+  }, [client, id, active, busy, bookmark, pending, key, refresh, retry, accept, forget, mode])
 
   function clear() {
     forget(bookmark, '')
@@ -147,12 +162,14 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
     request.current.signature = ''
   }
 
-  async function submit(query: string, { revision, conversation, skills, workflow, onConflict }: {
-    revision?: number; conversation?: string; skills?: SkillChoices; workflow?: WorkflowChoice; onConflict?: () => void
+  async function submit(query: string, { revision, conversation, skills, workflow, onConflict, onAccepted }: {
+    revision?: number; conversation?: string; skills?: SkillChoices; workflow?: WorkflowChoice
+    onConflict?: () => void; onAccepted?: () => void
   }) {
     if (!query.trim() || !key || locked.current || active || (mode === 'debug' && revision === undefined)) return
     locked.current = true
     setBusy(true)
+    if (mode === 'plaza') setSubmitting(query)
     setError('')
     const signature = submissionSignature(query, revision, conversation, policy, skills, workflow)
     if (request.current.signature !== signature) request.current = { signature, id: nonce() }
@@ -169,6 +186,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
       setPolicy(undefined)
       saveBookmark(key, next.run_id, marker)
       setBookmark(next.run_id)
+      onAccepted?.()
       return next
     } catch (e) {
       const status = harnessFailure(e)
@@ -177,7 +195,14 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
         ? getApiErrorMessage(e, '提交失败，请重试')
         : '未收到提交确认。可刷新查看任务，或使用相同内容重试。'
       if (e instanceof InvalidRun || [401, 403, 404].includes(status)) forget(marker, '无法访问此任务', true)
-      else {
+      else if (mode === 'plaza' && (!status || status === 408 || status >= 500)) {
+        // The synchronous POST may have committed before a proxy timed out.
+        // Recover by request ID, never by replaying the submission.
+        current.current = null
+        recovery.current = { query, conversation, onAccepted }
+        setRun(null)
+        setBookmark(marker)
+      } else {
         // Network errors and 5xx are ambiguous. Keep the marker for refresh
         // and reuse the nonce when the same input is retried in this tab.
         if (status >= 400 && status < 500 && status !== 408) saveBookmark(key, bookmark, marker)
@@ -186,6 +211,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
     } finally {
       locked.current = false
       setBusy(false)
+      setSubmitting('')
     }
   }
 
@@ -196,10 +222,20 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
     setError('')
     // Stop incoming deltas synchronously, before awaiting the command receipt.
     watch.current?.abort()
-    const signature = [id, action, run.revision].join(':')
-    if (command.current.signature !== signature) command.current = { signature, id: nonce() }
     try {
-      const { data } = await client.command(id, action, command.current.id, run.revision)
+      let revision = run.revision
+      // Answer-only streams intentionally omit intermediate revisions.
+      // Recheck before issuing a new command, never replay a stale decision.
+      if (run.stream && run.include_steps === false && !isWaiting(run)) {
+        const read = new AbortController()
+        watch.current = read
+        const fresh = (await client.run(id, read.signal)).data.data
+        if (read.signal.aborted || current.current?.run_id !== id || !accept(fresh, id) || !isActive(fresh) || isWaiting(fresh)) return
+        revision = fresh.revision
+      }
+      const signature = [id, action, revision].join(':')
+      if (command.current.signature !== signature) command.current = { signature, id: nonce() }
+      const { data } = await client.command(id, action, command.current.id, revision)
       if (current.current?.run_id !== id) return
       accept(data.data, id)
       retry()
@@ -215,5 +251,5 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
       setBusy(false)
     }
   }
-  return { workspace, run, active, busy, error, offline, control, retry, submit, clear, deny, policy, setPolicy, denied, recovering: !!pending }
+  return { workspace, run, active, busy, submitting, error, offline, control, retry, submit, clear, deny, policy, setPolicy, denied, recovering: !!pending }
 }

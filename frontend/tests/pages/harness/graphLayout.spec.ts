@@ -92,7 +92,7 @@ test('手动直出点亮来源卡，不点亮按需工具、委派或主角色�
       run: {
         run_id: '1', origin: 'debug', conversation_id: '', version_id: 'draft-1', status: 'succeeded',
         query: '', answer: '', error_code: '', revision: 1, last_seq: 1,
-        steps: [{ position: 0, kind: 'workflow', status: 'succeeded', task_id: 'root', parent_id: '', role_id: 'root', role_name: 'root',
+        steps: [{ position: 0, kind: 'workflow', status: 'succeeded', task_id: 'root', parent_id: '', node_id: 'source', node_role_id: 'root', role_name: 'root',
           workflow: { phase: 'manual', binding_id: 'chat', name: '资料处理', version_id: '305' } }],
       },
     }))

@@ -67,21 +67,30 @@ const responses = {
         { name: 'limit', type: 'int', required: false, has_default: true },
       ],
     },
-    { id: '2100000000000000003', name: '会议纪要', mode: 'harness', async: true, stream: false },
+    { id: '2100000000000000003', name: '会议纪要', mode: 'harness', async: true, stream: false, include_steps: true },
     { id: '2100000000000000006', name: '客服问答', mode: 'workflow', async: false, stream: false },
   ] },
 }
 
+const exampleSource = { position: 0, node_id: 'root', role_name: '主智能体', is_main_role: true, kind: 'agent.turn' }
+const exampleStep = { ...exampleSource, status: 'running', is_role_result: false }
+const completedStep = { ...exampleSource, status: 'succeeded', is_role_result: true, text: exampleAnswer.answer }
+const finalStep = { ...completedStep, thinking: '先梳理可用的资料。' }
+
 function streamExample() {
   const result = responses.result
   const { run_id, conversation_id, answer } = result
-  const started = { run_id, conversation_id }
+  const started = { run_id, conversation_id, include_steps: true }
+  const snapshot = { ...started, origin: 'api', status: 'running', revision: 1, steps: [exampleStep] }
   return [
     { type: 'run.started', data: started },
-    { type: 'run.progress', data: { run_id, completed_steps: 2 } },
-    { type: 'message.delta', data: { text: answer } },
-    { type: 'run.completed', data: result },
-  ].map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('')
+    { type: 'run.snapshot', data: snapshot },
+    { type: 'step.thinking', data: { ...exampleSource, text: finalStep.thinking } },
+    { type: 'step.delta', data: { ...exampleSource, text: answer } },
+    { type: 'run.snapshot', data: { ...snapshot, revision: 2, status: 'succeeded', answer, steps: [finalStep] } },
+    { type: 'step.completed', data: completedStep },
+    { type: 'run.completed', data: { ...result, include_steps: true } },
+  ].map(event => 'event: ' + event.type + '\ndata: ' + JSON.stringify({ run_id, ...event }) + '\n\n').join('')
 }
 
 function jsonExample(data: unknown) {
@@ -89,9 +98,10 @@ function jsonExample(data: unknown) {
 }
 
 const notes = {
-  result: <>使用原 Key 和智能体查询运行记录。工作流仅支持回查异步运行，Harness 支持回查所有响应方式。结果包含 <code>data.conversation_id</code>，旧记录可能缺少会话 ID。核对 <code>data.run_id</code> 和 <code>data.status</code>。queued 或 running 表示尚未结束，可稍后再次查询。succeeded 时读取 <code>data.answer</code>，failed 时检查 <code>data.error_code</code>。</>,
+  result: <>使用原 Key 和智能体查询运行记录。工作流仅支持回查异步运行，Harness 支持回查所有响应方式。通过 <code>data.conversation_id</code> 确认所属会话，核对 <code>data.run_id</code> 和 <code>data.status</code>。queued 或 running 表示尚未结束，可稍后再次查询。succeeded 时读取 <code>data.answer</code>，failed 时检查 <code>data.error_code</code>。</>,
   decide: <>HTTP 200 且顶层 <code>status</code> 为 0 表示已记录决定。核对 <code>data.run_id</code> 和 <code>data.approval_id</code>。<code>data.status</code> 为 <code>approved</code> 表示允许执行该次调用，<code>rejected</code> 表示已拒绝。收到批准回执后可用原运行 ID 查询最终结果，需 <code>runs:read</code> 权限。</>,
   list: <>从 <code>data.agents</code> 读取智能体列表。<code>id</code> 用作 app_id，<code>mode</code> 表示工作流或 Harness。<code>stream</code> 为 true 表示流式 SSE，<code>async</code> 为 true 表示异步 JSON。两项互斥，都为 false 或缺省时返回同步 JSON。
+    Harness 的 <code>include_steps</code> 表示是否输出过程节点内容。<code>true</code> 表示开启，<code>false</code> 表示关闭。
     工作流的 <code>input_fields</code> 列出开始节点的自定义参数。按 <code>name</code> 和 <code>type</code> 构造请求中的 <code>inputs</code> 对象。
     <code>required</code> 表示是否必填，<code>has_default</code> 为 true 表示已配置默认值，具体值不会返回。</>,
 }
@@ -124,24 +134,57 @@ function ResumeGuide({ id }: { id: 'result' | 'decide' }) {
     {id === 'decide'
       ? <p>批准后，直接在本次 POST 响应中接收原运行的事件。原 Key 对该智能体只需 <code>agents:run</code> 和 <code>runs:approve</code> 权限，无需 <code>request_id</code> 或轮询。连接中断时，可用同一 <code>command_id</code> 原样重试，已生效的决定不会重复执行。</p>
       : <p>流式连接中断或已在其他入口完成审批时，用原 Key、智能体和运行 ID 发起 GET 即可重新接收事件。只需 <code>runs:read</code> 权限，无需重新提交问题或审批决定。</p>}
-    <p>收到 <code>run.started</code> 后，核对原 <code>data.run_id</code> 和 <code>data.conversation_id</code>。重连时清空旧预览，从头接收本次可见的 <code>message.delta</code>。服务端可能一次发回完整回答，不保证逐个 token 推送。</p>
+    <p>收到 <code>run.started</code> 后，核对原 <code>data.run_id</code> 和 <code>data.conversation_id</code>。重连时清空旧预览，按新快照重建步骤，或从头接收 <code>message.delta</code>。服务端可能一次发回完整回答，不保证逐个 token 推送。</p>
     <ProgressGuide />
     <p>收到 <code>run.completed</code> 且 <code>data.status</code> 为 succeeded 时，以 <code>data.answer</code> 为准。遇到 <code>run.waiting_approval</code>，请停止等待，核对 <code>data.approvals</code> 后逐项处理。遇到 <code>run.failed</code>，查看 <code>data.error_code</code> 和可选的 <code>data.error_message</code>。</p>
     <CodeBlock title="恢复 SSE 示例 · HTTP 200" label="恢复 SSE 示例" text={streamExample()} />
   </>
 }
 
+const filterExample = `// event 为每条 data: 后解析出的 JSON
+function pickResult(event, { main = false, nodeId } = {}) {
+  const { type, data } = event
+  if (data?.status !== "succeeded") return
+  if (!main && nodeId === undefined) {
+    if (type === "run.completed") return data.answer
+    return
+  }
+  if (type !== "step.completed" || !data.is_role_result) return
+  if (main ? data.is_main_role : data.node_id === nodeId) return data.text
+}
+// pickResult(event)                         最终回答
+// pickResult(event, { main: true })         主智能体的角色结果
+// pickResult(event, { nodeId: "reviewer" }) 审校角色的结果
+
+// 查看指定工作流节点的执行状态
+function workflowStatus({ type, data }, nodeId) {
+  if (type === "run.snapshot") {
+    return data.steps.filter(step =>
+      step.kind === "workflow" && step.node_id === nodeId
+    ).map(step => ({ position: step.position, status: step.status }))
+  }
+}`
+
 function ProgressGuide() {
   return <>
-    <p>请求步骤进度后，多步 Harness 任务可能先发出 <code>run.progress</code>，再发出回答片段。进度只包含运行 ID 和累计完成的步骤数 <code>data.completed_steps</code>，不含内部角色的消息或推理内容。直接回答或快速完成的任务可能没有进度事件。</p>
-    <p>调试页默认保留回答，展开「查看 SSE 事件」可检查脱敏后的原始事件。</p>
+    <p>Harness 的 SSE 事件名（<code>event:</code>）与 <code>data:</code> 中 JSON 的 <code>type</code> 一致。可按任一字段筛选。</p>
+    <p><strong>只取最终回答</strong>&emsp;筛选 <code>run.completed</code> 中 <code>data.status</code> 为 succeeded 的事件，读取 <code>data.answer</code>。最终回答可能经过工作流处理。</p>
+    <p><strong>查看节点 ID</strong>&emsp;在 Harness 编排画布上查看节点 ID。主智能体的角色名称和节点 ID 只读，默认分别为「主智能体」和 <code>root</code>。</p>
+    <p><strong>配置节点 ID</strong>&emsp;选中子角色或工作流，在右侧设置节点 ID（<code>node_id</code>）。可用 1–64 个英文字母、数字、下划线或短横线，区分大小写。同一编排内的 ID 不能重复，<code>start</code>、<code>end</code> 和 <code>root</code> 为保留值。发布后，新运行使用新 ID，已有运行和审批续流保留原 ID。</p>
+    <p>在「运行策略」勾选「输出过程节点内容」并发布，<code>include_steps</code> 为 true 时即可在调试结果的「过程节点」中核对 ID。引用团队中的节点带有引用前缀，如 <code>team.reviewer</code>。临时角色的节点 ID（如 <code>temp:3</code>）仅在本次运行内有效。</p>
+    <p><strong>只取角色结果</strong>&emsp;筛选 <code>step.completed</code> 中 <code>data.is_role_result</code> 为 true 的事件。只取主智能体时，再检查 <code>data.is_main_role</code> 为 true。指定子角色时，匹配 <code>data.node_id</code>。读取 <code>data.text</code> 即可得到本次角色结果。</p>
+    <p><strong>跟踪工作流</strong>&emsp;工作流步骤的 <code>data.kind</code> 为 <code>workflow</code>，<code>data.node_id</code> 对应工作流节点自身。快照中的 <code>steps</code> 可用于查看执行状态，接口不返回工作流的内部输入和输出。</p>
+    <CodeBlock title="按节点筛选 · JavaScript" label="筛选示例" text={filterExample} />
+    <p><strong>定位单次执行</strong>&emsp;同一节点可以执行多次。使用事件顶层的 <code>run_id</code> 和 <code>data.position</code> 定位单步并在重连时去重。例如第三步的 <code>position</code> 为 2。</p>
+    <p><strong>实时预览</strong>&emsp;用 <code>run.snapshot</code> 的 <code>data.steps</code> 整体替换步骤列表。筛选 <code>step.delta</code> 的 <code>data.node_id</code> 和 <code>data.kind</code>，把 <code>data.text</code> 追加到对应步骤。主智能体的片段也可能是调用工具前的过渡语。<code>step.thinking</code> 单独展示。步骤完成事件中的正文已包含在快照里，无需重复追加。</p>
+    <p>关闭过程输出时，通过 <code>message.delta</code> 接收回答片段。调试页展开「查看 SSE 事件」可检查脱敏后的事件。</p>
   </>
 }
 
 function MCPErrorGuide() {
   return <>
     <h3>MCP 服务端错误</h3>
-    <p>工具执行失败时，先检查 <code>data.error_code</code>。若有可显示的服务端响应，<code>data.error_message</code> 包含脱敏后的错误内容，<code>data.tool_name</code> 标识出错的工具。历史记录可能缺少这些字段。</p>
+    <p>工具执行失败时，先检查 <code>data.error_code</code>。若有可显示的服务端响应，<code>data.error_message</code> 包含脱敏后的错误内容，<code>data.tool_name</code> 标识出错的工具。</p>
     <p><code>data.mcp_http_status</code> 和 <code>data.mcp_rpc_code</code> 分别表示 MCP 服务端的 HTTP 状态码和 JSON-RPC 错误码，均可省略。上游 HTTP 200 也可能包含工具错误。</p>
     <p>若 <code>data.status</code> 为 <code>needs_reconciliation</code>，写入结果尚未确认。请先核对外部系统，避免重复写入。</p>
   </>
@@ -157,8 +200,8 @@ function RequestFields({ id }: { id: DebugEndpoint }) {
           <td>使用 <code>{'Bearer <API_KEY>'}</code>，密钥需具备上述权限。</td></tr>
         {(id === 'run' || id === 'decide') && <tr><td><code>Content-Type</code><small>请求头 · 必填</small></td><td><code>application/json</code></td></tr>}
         {id !== 'list' && <tr><td><code>Accept</code><small>请求头 · 选填</small></td>
-          <td>{id !== 'run' && <>恢复原流式 Harness 时传入 <code>text/event-stream, application/json</code>。{id === 'decide' ? '仅批准时生效，拒绝时始终返回 JSON。' : '普通查询默认返回 JSON。'}</>}
-            如需接收 Harness 的步骤进度，使用 <code>text/event-stream; progress=steps, application/json</code>。此请求头不会把同步或异步 JSON 改为 SSE。</td></tr>}
+          <td><code>text/event-stream, application/json</code>。{id === 'run' ? '响应方式由发布配置决定。' : id === 'decide' ? '仅批准时生效，拒绝时始终返回 JSON。' : '恢复原流式 Harness 时传入，普通查询默认返回 JSON。'}
+            是否输出过程节点内容由 Harness 的「运行策略」决定。</td></tr>}
         {id !== 'list' && <tr><td><code>app_id</code><small>路径 · 必填</small></td>
           <td>已发布智能体的 ID。密钥须对该智能体拥有上述权限。拥有 <code>agents:read</code> 权限时，可通过「列出智能体」获取 ID。</td></tr>}
         {id !== 'list' && id !== 'run' && <tr><td><code>run_id</code><small>路径 · 必填</small></td>
@@ -241,6 +284,10 @@ export function Documentation({ operation, base }: { operation: Operation; base:
     {(id === 'decide' || id === 'result') && <p>响应方式以原运行的发布快照为准。{id === 'decide' ? '调试页在选择批准时自动请求 SSE。' : '调试时勾选「恢复 SSE」即可请求事件流。'}未明确请求 SSE、原运行为非流式或建流前出错时均返回 JSON。请按实际响应头 <code>Content-Type</code> 选择解析方式。</p>}
     <RequestFields id={id} />
     <h3>响应说明</h3>
+    {(id === 'run' || id === 'result') && <>
+      <p>Harness 开启过程节点后，同步 JSON 和运行记录会附带 <code>data.steps</code>。异步提交仍只返回受理回执，请查询原运行记录查看步骤。</p>
+      <p>每步包含从 0 开始的 <code>position</code>、类型 <code>kind</code>、状态 <code>status</code>、节点 ID <code>node_id</code> 和所属角色名称 <code>role_name</code>。工作流步骤使用工作流节点的 ID，其他步骤使用所属角色的节点 ID。<code>is_main_role</code> 表示该步骤是否属于主智能体。<code>is_role_result</code> 为 true 时，<code>text</code> 是该角色本次执行的完整结果。若 <code>previews_hidden</code> 为 true，隐藏中间内容。</p>
+    </>}
     {id === 'run' ? <>
       <p>按 HTTP 状态码和响应头 <code>Content-Type</code> 选择解析方式。三种响应都返回 <code>data.conversation_id</code>。同步和流式请求最长等待 5 分钟。</p>
       <p>两类智能体的响应字段相同。<code>data.run_id</code> 标识单次运行，Harness 和异步工作流返回正整数字符串，工作流的同步和流式调用返回 UUID。续聊时复用会话 ID，每轮都会生成新的运行 ID。</p>
@@ -265,8 +312,10 @@ export function Documentation({ operation, base }: { operation: Operation; base:
           <thead><tr><th>事件类型</th><th>处理方式</th></tr></thead>
           <tbody>
             <tr><td><code>run.started</code></td><td>记录 <code>data.run_id</code> 和 <code>data.conversation_id</code>，等待回答。</td></tr>
-            <tr><td><code>run.progress</code><small>Harness · 可选</small></td><td>核对 <code>data.run_id</code> 后，用 <code>data.completed_steps</code> 更新已完成的步骤数。不要累加或拼入回答。</td></tr>
-            <tr><td><code>message.delta</code></td><td>依次追加 <code>data.text</code>，用于实时预览。</td></tr>
+            <tr><td><code>run.snapshot</code></td><td>步骤全量快照。核对 <code>data.origin</code> 为 api、运行和会话 ID 一致，<code>data.revision</code> 为正整数。快照中的回答仅供预览。</td></tr>
+            <tr><td><code>step.delta</code><br /><code>step.thinking</code></td><td>步骤正文和思考增量。第一条快照前和步骤停止运行后不接受增量。</td></tr>
+            <tr><td><code>step.completed</code></td><td>单步成功。按 <code>data.kind</code> 区分模型调用（agent.turn）、工具调用（mcp.call）和工作流（workflow）。仅在有可见正文时返回 <code>data.text</code>，工具回执不公开。</td></tr>
+            <tr><td><code>message.delta</code></td><td>工作流及未开启过程内容的 Harness 依次追加 <code>data.text</code>，用于实时预览。</td></tr>
             <tr><td><code>run.waiting_approval</code></td><td>工具正在等待审批。有权限的 Key 可直接从事件读取 <code>data.approvals</code>。保留运行 ID，提交批准时可直接恢复 SSE。</td></tr>
             <tr><td><code>run.completed</code></td><td>核对运行 ID 和 <code>data.status</code>。状态为 succeeded 时，用 <code>data.answer</code> 替换预览。</td></tr>
             <tr><td><code>run.failed</code></td><td>本次运行失败。检查 <code>data.error_code</code>。MCP 调用失败时可从 <code>data.error_message</code> 读取服务端错误内容。</td></tr>
@@ -278,8 +327,8 @@ export function Documentation({ operation, base }: { operation: Operation; base:
       <ApprovalGuide id={id} />
       <MCPErrorGuide />
       <h3>使用限制</h3>
-      <p>Harness 可按发布配置运行内部工作流、引用同一工作空间已发布的 Harness，并使用服务账号的 MCP 工具。请求只能指定入口智能体，不能直接指定内部工作流、工具或角色。</p>
-      <p>Harness 暂不支持使用个人凭据的 MCP 工具、技能脚本或创建技能草稿。直接调用工作流时，需要开始节点和消息输出节点，暂不支持旧版会话读取和消息写入节点。</p>
+      <p>Harness 可按发布配置运行内部工作流、引用同一工作空间已发布的 Harness，并使用服务账号的 MCP 工具。新发起的工具调用自动采用最新策略。请求只能指定入口智能体，不能直接指定内部工作流、工具或角色。</p>
+      <p>Harness 暂不支持使用个人凭据的 MCP 工具、技能脚本或创建技能草稿。直接调用工作流时，需要开始节点和消息输出节点，暂不支持「会话读取」和「消息写入」节点。</p>
     </> : id === 'list' ? <>
       <p>{notes.list}</p>
       <CodeBlock title="JSON 响应示例 · HTTP 200" label="响应示例" text={jsonExample(responses.list)} />
@@ -287,7 +336,8 @@ export function Documentation({ operation, base }: { operation: Operation; base:
       <section className="api-response-format">
         <h4 ref={syncHeading} tabIndex={-1}>{id === 'decide' ? '审批回执' : '运行记录'} · JSON</h4>
         <p>{notes[id]}</p>
-        <CodeBlock title="JSON 响应示例 · HTTP 200" label="响应示例" text={jsonExample(responses[id])} />
+        <CodeBlock title="JSON 响应示例 · HTTP 200" label="响应示例" text={jsonExample(id === 'result'
+          ? { ...responses.result, include_steps: true, steps: [finalStep] } : responses.decide)} />
       </section>
       <section className="api-response-format">
         <h4 ref={sseHeading} tabIndex={-1}>恢复原运行 · SSE</h4>
@@ -317,7 +367,7 @@ export function Examples({ id, base, params }: { id: DebugEndpoint; base: string
       : id === 'decide' ? <p>在参数区选择「批准本次调用」可查看直接接收 SSE 的示例。</p>
       : id === 'result' && params.mode === 'harness' && <p>勾选「恢复 SSE」可查看重连示例。</p>}
     {id === 'run' && <p>cURL 显示响应头{(params.stream || accept) && <>，并用 <code>-N</code> 关闭输出缓冲</>}。Node.js 按实际 <code>Content-Type</code> 处理同步 JSON、异步 JSON 或 SSE。收到异步回执后，使用同一 Key 自动查询结果，需 <code>runs:read</code> 权限。遇到待审批状态时停止等待，打印运行 ID 和可见的审批明细。</p>}
-    {accept && params.mode === 'harness' && <p>示例通过 <code>progress=steps</code> 请求可选的步骤进度。非流式运行仍返回 JSON。收到 SSE 时，Node.js 将进度写入标准错误流，按顺序显示回答片段，最终回答以 <code>run.completed</code> 的 <code>data.answer</code> 为准。</p>}
+    {accept && params.mode === 'harness' && <p>开启「输出过程节点内容」时，Node.js 示例将步骤单独写入标准错误流。最终回答以 <code>data.answer</code> 为准。</p>}
     {id === 'run' && <p>仅原样重试时复用 <code>request_id</code>。追问时传入上次返回的 <code>conversation_id</code>，请求标识请换新或留空。</p>}
     {id === 'run' && !!params.inputFields?.length && !params.query.trim() && !params.inputs &&
       <p>当前 <code>inputs</code> 使用各类型的示例值。点击「填入示例」可在请求区编辑这些参数。</p>}
@@ -353,6 +403,6 @@ export function ErrorCodes() {
     <p>运行记录中的 <code>data.error_code</code> 为 <code>approval_rejected</code> 表示审批被拒绝，<code>approval_expired</code> 表示审批已过期。原任务已终止。</p>
     <p>若浏览器无法获取响应，请检查服务地址、证书和跨域设置。跨域调用需允许当前前台来源及 Authorization、Content-Type 请求头。</p>
     <MCPErrorGuide />
-    <p><code>mcp_error</code> 表示参数校验或工具调用失败。<code>mcp_unavailable</code> 表示工具当前不可用，请检查授权、连接和工具版本。<code>write_unconfirmed</code> 表示外部写入结果待核对。</p>
+    <p><code>mcp_error</code> 表示参数校验或工具调用失败。<code>mcp_unavailable</code> 表示工具当前不可用，请检查授权、连接和工具策略。<code>write_unconfirmed</code> 表示外部写入结果待核对。</p>
   </>
 }

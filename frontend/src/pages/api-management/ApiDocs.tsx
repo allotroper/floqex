@@ -13,6 +13,7 @@ import { agentsFor, emptyParams, followUpParams, operations, paramsForAgent, sam
 import ApiDirectory from './ApiDirectory'
 import DebugIdentity, { debugKeyOptions } from './DebugIdentity'
 import WorkflowInputs from './WorkflowInputs'
+import RunSteps from './RunSteps'
 import { ApprovalItems, DecisionFields, decisionParams } from './ApprovalDebug'
 import '../plaza-chat.css'
 import './api-docs.css'
@@ -177,7 +178,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
     if (!canApprove || !item.can_approve || !response?.runId) return
     resetResult()
     setDrafts({ ...drafts, decide: {
-      ...emptyParams, appId: params.appId, mode: params.mode, runId: response.runId,
+      ...emptyParams, appId: params.appId, mode: params.mode, include_steps: params.include_steps, runId: response.runId,
       conversationId: response.conversationId ?? '', ...decisionParams(item),
     } })
     setSelected('decide')
@@ -220,6 +221,8 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
             {missing && !unavailable && <small>当前空间暂无可用的{operation.scope === 'runs:approve' ? ' Harness ' : ''}智能体，<Link to="/apps">去发布</Link>。</small>}
             {id === 'run' && !missing && <small className="api-published-mode">
               <span>当前发布 · {params.mode === 'harness' ? 'Harness' : '工作流'}<strong>{apiResponseMode(params).label}</strong></span>
+              {params.mode === 'harness' && params.include_steps !== undefined &&
+                <span>过程节点内容 · {params.include_steps ? '已开启' : '已关闭'}</span>}
               <span>在{params.mode === 'harness' ? ' Harness 编排的「运行策略」' : '工作流编排的「开始」节点'}中设置，发布后生效。</span>
               {params.async && (canRead
                 ? <span>受理后，用同一 Key 和运行 ID 查询结果，需 runs:read 权限。</span>
@@ -296,7 +299,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
           continueChat={canRun ? continueChat : undefined}
           chooseApproval={canApprove ? chooseApproval : undefined}
           queryRun={canRead && (!response?.stream || params.mode === 'harness') ? (runId, conversationId = '', resumeStream = false) => submit('result', {
-            ...emptyParams, appId: params.appId, mode: params.mode, runId, conversationId, resumeStream,
+            ...emptyParams, appId: params.appId, mode: params.mode, include_steps: params.include_steps, runId, conversationId, resumeStream,
           }) : undefined} />}
       </article>
     </section>
@@ -361,7 +364,7 @@ export function CallResult({ id, response, failure, busy, canReplay, continueCha
   if (busy && !response) return <div className="api-result-placeholder" role="status"><LoaderCircle size={24} />正在等待响应…</div>
   if (!response) return <div className="api-result-placeholder"><Braces size={26} />发起调用后，在这里查看响应内容。</div>
   const { httpStatus, elapsedMs, text, outcome, runId, conversationId, stream, mcpError, answer, events, completedSteps } = response
-  const display = stream ? busy ? text : outcome === 'success' ? answer : undefined : undefined
+  const display = stream && busy ? response.steps ? undefined : text : outcome === 'success' ? answer : undefined
   const accepted = id === 'run' && httpStatus === 202 && outcome === 'pending' && !!runId
   const pending = !busy && id === 'result' && outcome === 'pending'
   const approval = outcome === 'pending' && response.status === 'waiting_approval'
@@ -420,13 +423,14 @@ export function CallResult({ id, response, failure, busy, canReplay, continueCha
         </button>
       </> : !directApproval && <p role="alert">请为此 Key 添加 runs:read 权限，再用同一 Key 和运行 ID 查询结果。</p>}
     </div>}
-    {display !== undefined && runId && <p>运行 ID <code>{runId}</code></p>}
+    {(display !== undefined || (busy && response.steps)) && runId && <p>运行 ID <code>{runId}</code></p>}
+    {response.steps && <RunSteps steps={response.steps} hidden={response.previewsHidden} busy={busy} />}
     {display !== undefined && <StreamingAnswer text={display} busy={busy} />}
     {!busy && continueChat && conversationId && outcome === 'success' &&
       <button className="btn btn-secondary" type="button" onClick={() => continueChat(conversationId)}>沿用会话追问</button>}
     {!busy && (display !== undefined ? <details className="api-stream-events">
-      <summary>查看 SSE 事件</summary>
-      <CodeBlock title="SSE 事件（已脱敏）" text={events ?? text} label="SSE 事件" />
+      <summary>{stream ? '查看 SSE 事件' : '查看 JSON 响应'}</summary>
+      <CodeBlock title={stream ? 'SSE 事件（已脱敏）' : 'JSON 响应（已脱敏）'} text={events ?? text} label={stream ? 'SSE 事件' : 'JSON 响应'} />
     </details> : <CodeBlock title={stream ? approval ? 'SSE 待审批事件' : 'SSE 最终响应' : '响应正文'}
       text={text || '（空响应）'} label="调用结果" />)}
   </>

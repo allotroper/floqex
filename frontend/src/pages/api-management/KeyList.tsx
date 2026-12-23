@@ -95,7 +95,7 @@ export default function KeyList({ catalog, createButton, query, page: requestedP
                     disabled={!!reading} onClick={() => readKey(row, 'copy')}><Copy size={14} /></button>
                 </>}
               </div>
-              {row.issuer_valid && !row.has_secret && <small>旧版密钥未保留原值，无法查看或复制。</small>}
+              {row.issuer_valid && !row.has_secret && <small>未保存完整密钥，无法查看或复制。</small>}
               {row.issuer_valid && row.has_secret && !row.can_reveal && <small>仅创建者可查看或复制。</small>}
               {!row.issuer_valid && <small>签发人的凭据或权限已变化，请删除并重建。</small>}
             </div></td>

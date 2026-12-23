@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { DebugResponse } from '@/api/apiDebug'
 import { CallResult } from '@/pages/api-management/ApiDocs'
@@ -7,6 +8,15 @@ import { Documentation, ErrorCodes, Examples } from '@/pages/api-management/ApiR
 import { emptyParams, operations, paramsForAgent } from '@/pages/api-management/operations'
 
 const base = 'https://gateway.example.com/api/v1/external'
+
+function readEvents(example: string) {
+  return example.trim().split('\n\n').map(block => {
+    const [name, line] = block.split('\n')
+    const event = JSON.parse(line.slice('data: '.length))
+    assert.equal(name, 'event: ' + event.type)
+    return event
+  })
+}
 
 test('接口信息将请求方法和可复制的完整地址放在同一行', () => {
   const paths = {
@@ -65,7 +75,7 @@ test('调用智能体共用一篇接口文档，区分两类参数并给出三�
   assert.match(headings[2], /流式响应/)
 
   const examples = [...html.matchAll(/<pre[^>]*>(.*?)<\/pre>/gs)].map(m => m[1].replace(/&quot;/g, '"'))
-  assert.equal(examples.length, 4)
+  assert.equal(examples.length, 5)
   const { status, data } = JSON.parse(examples[0])
   assert.equal(status, 0)
   assert.equal(data.status, 'succeeded')
@@ -76,29 +86,64 @@ test('调用智能体共用一篇接口文档，区分两类参数并给出三�
   assert.equal(accepted.data.status, 'queued')
   assert.equal(accepted.data.conversation_id, data.conversation_id)
   assert.equal('answer' in accepted.data, false)
-  const events = examples[2].trim().split('\n\n').map(line => JSON.parse(line.slice('data: '.length)))
+  const events = readEvents(examples[3])
   assert.equal(events[0].type, 'run.started')
   const run_id = events[0].data.run_id
   assert.match(run_id, /^[1-9]\d*$/)
   assert.equal(events[0].data.conversation_id, data.conversation_id)
-  assert.deepEqual(events.find(e => e.type === 'run.progress')?.data, { run_id, completed_steps: 2 })
-  assert.match(html, /progress=steps/)
+  assert.ok(events.every(e => e.run_id === run_id))
+  assert.deepEqual(events.map(e => e.type), ['run.started', 'run.snapshot', 'step.thinking', 'step.delta', 'run.snapshot', 'step.completed', 'run.completed'])
+  assert.equal(events[1].data.include_steps, true)
+  assert.equal(events[1].data.origin, 'api')
+  assert.equal(events[4].data.steps[0].thinking, events[2].data.text)
+  assert.equal(events[4].data.steps[0].text, events[3].data.text)
+  for (const index of [2, 3, 5]) {
+    assert.equal(events[index].data.node_id, 'root')
+    assert.equal(events[index].data.role_name, '主智能体')
+    assert.equal(events[index].data.is_main_role, true)
+    assert.equal(events[index].data.kind, 'agent.turn')
+    assert.equal(events[index].data.position, 0)
+  }
+  assert.equal(events[5].data.is_role_result, true)
+  assert.equal(events[5].data.thinking, undefined)
+  const { pickResult: pick, workflowStatus } = runInNewContext(
+    examples[2].replace(/&amp;/g, '&').replace(/&gt;/g, '>') + '\n({ pickResult, workflowStatus })')
+  const reviewer = { ...events[5], data: { ...events[5].data, position: 1, node_id: 'reviewer', role_name: '审校员', is_main_role: false, text: '复核结果' } }
+  const interim = { ...reviewer, data: { ...reviewer.data, is_role_result: false, text: '过渡语' } }
+  const selected = (filter?: { main?: boolean; nodeId?: string }) =>
+    [...events, reviewer, interim].map(ev => pick(ev, filter)).filter(Boolean)
+  assert.deepEqual(selected(), [data.answer])
+  assert.deepEqual(selected({ main: true }), [events[5].data.text])
+  assert.deepEqual(selected({ nodeId: 'reviewer' }), ['复核结果'])
+  assert.deepEqual(selected({ nodeId: 'root' }), [events[5].data.text])
+  assert.deepEqual(selected({ nodeId: 'unknown' }), [])
+  const workflow = { node_id: 'review_copy', kind: 'workflow', position: 1, status: 'succeeded' }
+  const replay = { type: 'run.snapshot', data: { steps: [reviewer.data, workflow, { ...workflow, position: 3, status: 'running' }] } }
+  assert.deepEqual(JSON.parse(JSON.stringify(workflowStatus(replay, 'review_copy'))), [
+    { position: 1, status: 'succeeded' }, { position: 3, status: 'running' },
+  ])
+  assert.equal(workflowStatus(replay, 'reviewer').length, 0)
+  assert.match(html, /编排画布.*节点 ID.*主智能体的角色名称和节点 ID 只读.*root/s)
+  assert.match(html, /子角色.*工作流.*node_id.*start.*end/s)
+  assert.match(html, /工作流.*data\.kind.*workflow.*data\.node_id.*不返回工作流/s)
+  assert.doesNotMatch(html, /\brole_id\b|角色 ID/)
+  assert.match(html, /include_steps.*message\.delta/s)
   assert.match(html, /查看 SSE 事件/)
-  assert.equal(events.filter(e => e.type === 'message.delta').map(e => e.data.text).join(''), data.answer)
-  assert.deepEqual(events[events.length - 1], { type: 'run.completed', data: { ...data, run_id } })
+  assert.equal(events.filter(e => e.type === 'step.delta').map(e => e.data.text).join(''), data.answer)
+  assert.deepEqual(events[events.length - 1], { type: 'run.completed', run_id, data: { ...data, run_id, include_steps: true } })
 })
 
 test('文档独立于当前发布配置，运行记录与审批接口说明如何继续接收 SSE', () => {
   for (const operation of operations) {
     const html = renderToStaticMarkup(<Documentation operation={operation} base={base} />)
-    assert.doesNotMatch(html, /当前发布/)
+    assert.doesNotMatch(html, /当前发布|旧版|新版|旧发布|旧记录|run\.progress|progress=steps|completed_steps/)
     assert.equal(html.includes('text/event-stream'), operation.id !== 'list')
     assert.equal(html.includes('run.completed'), operation.id !== 'list')
     assert.equal(html.includes('HTTP 202'), operation.id === 'run')
     if (operation.id !== 'decide' && operation.id !== 'result') continue
-    assert.match(html, /Accept<\/code><small>请求头 · 选填.*text\/event-stream; progress=steps, application\/json/)
+    assert.match(html, /Accept<\/code><small>请求头 · 选填.*text\/event-stream, application\/json/)
     assert.match(html, /原运行的发布快照.*非流式.*JSON.*Content-Type/)
-    assert.match(html, /重连时清空旧预览.*message\.delta.*run\.completed.*data\.answer.*run\.waiting_approval.*run\.failed/)
+    assert.match(html, /重连时清空旧预览.*message\.delta.*run\.completed.*data\.answer.*run\.waiting_approval.*run\.failed/s)
     if (operation.id === 'decide') {
       assert.match(html, /拒绝时始终返回 JSON/)
       assert.match(html, /本次 POST 响应.*agents:run.*runs:approve.*无需.*request_id.*轮询.*command_id.*不会重复执行/)
@@ -107,10 +152,11 @@ test('文档独立于当前发布配置，运行记录与审批接口说明如�
       assert.match(html, /发起 GET.*只需.*runs:read/)
     }
     const example = html.match(/恢复 SSE 示例 · HTTP 200.*?<pre[^>]*>(.*?)<\/pre>/s)![1].replace(/&quot;/g, '"')
-    const events = example.trim().split('\n\n').map(line => JSON.parse(line.slice('data: '.length)))
+    const events = readEvents(example)
     assert.equal(events[0].type, 'run.started')
     assert.match(events[0].data.run_id, /^[1-9]\d*$/)
-    assert.deepEqual(events.find(e => e.type === 'run.progress')?.data, { run_id: events[0].data.run_id, completed_steps: 2 })
+    assert.equal(events.find(e => e.type === 'run.snapshot')?.data.run_id, events[0].data.run_id)
+    assert.match(html, /过程节点内容.*run\.snapshot.*step\.delta.*step\.thinking/s)
     const last = events[events.length - 1]
     assert.equal(last.type, 'run.completed')
     assert.equal(last.data.run_id, events[0].data.run_id)
@@ -119,7 +165,7 @@ test('文档独立于当前发布配置，运行记录与审批接口说明如�
   }
 })
 
-test('两类智能体的异步示例都支持续聊与查询，历史记录可能缺省会话 ID', () => {
+test('两类智能体的异步示例都支持续聊与查询，运行记录说明会话 ID', () => {
   for (const mode of ['workflow', 'harness'] as const) {
     const params = { ...paramsForAgent({ id: '123', name: '助手', mode, async: true }), conversationId: '789', requestId: 'retry-1' }
     const code = renderToStaticMarkup(<Examples id="run" base={base} params={params} />)
@@ -130,7 +176,7 @@ test('两类智能体的异步示例都支持续聊与查询，历史记录可�
   }
   const result = operations.find(op => op.id === 'result')!
   const html = renderToStaticMarkup(<Documentation operation={result} base={base} />)
-  assert.match(html, /旧记录可能缺少会话 ID/)
+  assert.match(html, /data\.conversation_id/)
   assert.match(html, /waiting_approval/)
   assert.match(html, /data\.approvals/)
   const response = JSON.parse(html.match(/<pre[^>]*>(.*?)<\/pre>/s)![1].replace(/&quot;/g, '"'))
@@ -213,9 +259,10 @@ test('MCP 审批示例提示替换运行和审批标识，未选择决定时展�
   assert.doesNotMatch(approved, /RUN_ID|APPROVAL_ID|示例使用/)
   const params = { ...emptyParams, appId: '12', mode: 'harness' as const, stream: true }
   const run = renderToStaticMarkup(<Examples id="run" base={base} params={params} />)
-  assert.match(run, /cURL · 恢复 SSE.*Accept: text\/event-stream; progress=steps, application\/json/s)
+  assert.match(run, /cURL · 恢复 SSE.*Accept: text\/event-stream, application\/json/s)
   const resumed = renderToStaticMarkup(<Examples id="result" base={base} params={{ ...params, resumeStream: true }} />)
-  assert.match(resumed, /Content-Type.*Accept: text\/event-stream; progress=steps, application\/json/s)
+  assert.match(resumed, /Content-Type.*Accept: text\/event-stream, application\/json/s)
+  assert.doesNotMatch([run, resumed, approved, list, decide].join(''), /旧版|新版|旧发布|run\.progress|progress=steps|completed_steps/)
   for (const json of [list, decide]) assert.doesNotMatch(json, /Accept: text\/event-stream/)
 })
 
@@ -369,4 +416,31 @@ test('仅有效异步受理允许带入查询，缺权限提醒，未完成可�
   assert.match(render({ ...result, outcome: 'success' }), /沿用会话追问/)
   assert.doesNotMatch(render({ ...result, outcome: 'success', conversationId: undefined }), /沿用会话追问/)
   assert.doesNotMatch(render({ ...result, outcome: 'failed' }), /再次查询|调用成功|沿用会话追问/)
+})
+
+test('调试结果分别展示步骤正文、思考和最终回答，过程中的不可信内容只作为文本，等待审批时仍可继续', () => {
+  const step = { position: 0, node_id: 'root', role_name: '分析助手', kind: 'agent.turn', status: 'running',
+    thinking: '核对 <img src="https://example.invalid">', text: '中间草稿 <script>danger()</script>' }
+  const data: DebugResponse = { runId: '123', conversationId: '456', httpStatus: 200, elapsedMs: 2, stream: true,
+    outcome: 'pending', text: '', steps: [step] }
+  const render = (patch: Partial<DebugResponse>, busy = false) => renderToStaticMarkup(
+    <CallResult id="run" busy={busy} failure="" response={{ ...data, ...patch }} queryRun={() => {}} />)
+  const live = render({}, true)
+  assert.match(live, /过程节点.*分析助手.*思考过程.*核对.*中间草稿/s)
+  assert.match(live, /主智能体.*node_id=root.*agent\.turn.*position=0/s)
+  const main = { ...step, node_id: 'coordinator', is_main_role: true, is_role_result: true, status: 'succeeded' }
+  assert.match(render({ steps: [main] }), /主智能体.*node_id=coordinator.*角色结果/s)
+  const child = render({ steps: [{ ...main, node_id: 'reviewer', is_main_role: false }] })
+  assert.match(child, /node_id=reviewer.*角色结果/s)
+  assert.doesNotMatch(child, /主智能体/)
+  const workflow = render({ steps: [{ ...main, node_id: 'check_copy', kind: 'workflow', is_role_result: false }] })
+  assert.match(workflow, /工作流.*分析助手.*node_id=check_copy/s)
+  assert.doesNotMatch(workflow, /核对|中间草稿|角色结果|role_id=/)
+  assert.doesNotMatch(live, /<img|<script>|智能体回答|调用成功/)
+  assert.doesNotMatch(render({ previewsHidden: true }, true), /核对|中间草稿/)
+  const done = { outcome: 'success' as const, status: 'succeeded', answer: '最终回答' }
+  assert.match(render(done), /过程节点.*智能体回答.*最终回答.*查看 SSE 事件/s)
+  assert.match(render({ ...done, stream: false }), /过程节点.*智能体回答.*最终回答.*查看 JSON 响应/s)
+  assert.match(render({ status: 'waiting_approval' }), /等待审批.*恢复 SSE.*过程节点/s)
+  assert.doesNotMatch(render({ steps: undefined, ...done }), /过程节点/)
 })

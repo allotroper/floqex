@@ -522,7 +522,7 @@ test('Harness 调试按运行 ID 显示已完成步骤，进度不替代预览�
   })
   const updates: DebugResponse[] = []
   const reply = await sendDebug(base, 'run', harness, key, signal, e => updates.push(e))
-  assert.equal(headers[0], 'text/event-stream; progress=steps, application/json')
+  assert.equal(headers[0], 'text/event-stream, application/json')
   assert.deepEqual(updates.map(e => [e.completedSteps, e.text]), [[undefined, ''], [2, ''], [2, '预览'], [9, '预览']])
   assert.ok(updates.every(e => e.outcome === 'pending' && e.answer === undefined))
   assert.equal(reply.answer, '完整正文')
@@ -726,7 +726,7 @@ test('批准后同一次 POST 接收原任务 SSE，再次审批、增量和最�
   for (const [index, { url, init }] of requests.entries()) {
     assert.equal(url, base + runPath + '/' + input.runId + '/approvals/' + (index ? '13' : '12'))
     assert.equal(init.method, 'POST')
-    assert.equal(new Headers(init.headers).get('accept'), 'text/event-stream; progress=steps, application/json')
+    assert.equal(new Headers(init.headers).get('accept'), 'text/event-stream, application/json')
     assert.deepEqual(JSON.parse(String(init.body)), {
       decision: 'approve', command_id: index ? 'second' : 'first', expected_revision: index ? 3 : 1,
     })
@@ -775,7 +775,7 @@ test('GET 恢复 SSE 仅按显式选择发送 Accept，非流式任务和拒绝�
   }
   response = stream()
   assert.equal((await sendDebug(base, 'decide', { ...input, decision: 'reject' }, key, signal)).outcome, 'failed')
-  const accept = 'text/event-stream; progress=steps, application/json'
+  const accept = 'text/event-stream, application/json'
   assert.deepEqual(headers, [null, accept, accept, null, accept, null])
 })
 
@@ -812,4 +812,167 @@ test('审批续流与恢复 SSE 校验原运行、会话及结束事件，失败
     await assert.rejects(sendDebug(base, endpoint, input, key, controller.signal, () => controller.abort(key)), { name: 'AbortError' })
     assert.equal(calls.mock.callCount(), before + 1)
   }
+})
+
+const harnessIds = { run_id: params.runId, conversation_id: params.conversationId }
+const stepSource = { position: 0, kind: 'agent.turn', node_id: 'reviewer', role_name: '资料助手', is_main_role: false }
+const runningStep = { ...stepSource, status: 'running', is_role_result: false }
+const runningView = { ...harnessIds, include_steps: true, origin: 'api', revision: 2, status: 'running', steps: [runningStep] }
+const event = (type: string, data: object, run_id = params.runId) => 'event: ' + type + '\ndata: ' + JSON.stringify({ type, run_id, data }) + '\n\n'
+const startSteps = event('run.started', { ...harnessIds, include_steps: true })
+const firstView = event('run.snapshot', runningView)
+const finalAnswer = { ...harnessIds, status: 'succeeded', answer: '最终回答' }
+const endSteps = event('run.completed', finalAnswer)
+
+test('新发布 Harness 以原运行快照决定过程，调试、审批和恢复分别追加思考和正文，替换旧步骤且隐藏跨片密钥', async t => {
+  const harness: DebugParams = { ...params, mode: 'harness', include_steps: false, resumeStream: true, decision: 'approve',
+    approvalId: '12', commandId: 'once', revision: '1' }
+  const delta = (type: string, text: string) => event(type, { ...stepSource, text })
+  const completed = { ...stepSource, status: 'succeeded', text: '已提交', is_role_result: true }
+  const final = { ...completed, thinking: '完成' }
+  const stream = startSteps + firstView + delta('step.thinking', '先核对') + delta('step.delta', '草稿') +
+    event('run.snapshot', { ...runningView, steps: [{ ...runningStep, text: '重置' + key.slice(0, 20) }] }) +
+    delta('step.thinking', '思考' + key.slice(0, 30)) + delta('step.delta', key.slice(20)) +
+    delta('step.thinking', key.slice(30)) + event('run.snapshot', { ...runningView, ...finalAnswer, revision: 3, steps: [final] }) +
+    event('step.completed', { ...completed, assignment: '私有任务' }) + endSteps
+  const calls: string[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    calls.push(init.method!)
+    assert.equal(new Headers(init.headers).get('accept'), 'text/event-stream, application/json')
+    assert.doesNotMatch(String(init.body), /include_steps|progress=steps/)
+    return sse(stream, 11)
+  })
+  for (const endpoint of ['run', 'decide', 'result'] as const) {
+    const updates: DebugResponse[] = []
+    const result = await sendDebug(base, endpoint, harness, key, signal, step => updates.push(step))
+    assert.equal(result.outcome, 'success')
+    assert.ok(updates.every(e => e.text === '' && !e.answer && e.outcome === 'pending'))
+    assert.deepEqual(updates[3].steps, [{ ...runningStep, thinking: '先核对', text: '草稿' }])
+    assert.deepEqual(updates[4].steps, [{ ...runningStep, text: '重置' }])
+    assert.deepEqual(updates[7].steps, [{ ...runningStep, text: '重置[已隐藏 API Key]', thinking: '思考[已隐藏 API Key]' }])
+    assert.deepEqual(result.steps, [final])
+    assert.equal(result.answer, finalAnswer.answer)
+    assert.match(result.events!, /run\.snapshot.*step\.thinking.*step\.delta.*step\.completed.*run\.completed/s)
+    const committed = result.events!.split('\n\n').find(block => block.startsWith('event: step.completed\n'))!
+    assert.deepEqual(JSON.parse(committed.split('data: ')[1]).data, completed)
+    assert.doesNotMatch(result.events!, /私有任务/)
+    assert.ok(!JSON.stringify([result, updates]).includes(key.slice(0, 14)))
+  }
+  assert.deepEqual(calls, ['POST', 'POST', 'GET'])
+})
+
+test('缺失或错序、串运行、隐藏预览、非法步骤和提前断流不能成为有效的过程响应', async t => {
+  const input: DebugParams = { ...params, mode: 'harness', include_steps: true }
+  let stream = ''
+  t.mock.method(globalThis, 'fetch', async () => sse(stream))
+  const delta = event('step.delta', { ...stepSource, text: '内容' })
+  const completed = { ...runningStep, status: 'succeeded', is_role_result: true, text: '内容' }
+  const completedView = event('run.snapshot', { ...runningView, steps: [completed] })
+  const disabled = event('run.started', { ...harnessIds, include_steps: false })
+  for (const invalid of [
+    startSteps, startSteps + delta, disabled + firstView, startSteps + firstView + frame('step.delta', { position: 0, text: '片段' }),
+    startSteps + event('run.snapshot', runningView, '12'), startSteps + firstView + event('step.thinking', { position: 0, text: '思考' }, '12'),
+    startSteps + firstView + event('step.delta', { position: 1, text: '越界' }),
+    startSteps + firstView + event('step.delta', { position: 0, text: 22 }),
+    startSteps + firstView + delta.replace('event: step.delta', 'event: run.completed'),
+    startSteps + firstView + event('step.delta', { ...stepSource, node_id: 'root', text: '串角色' }),
+    startSteps + firstView + event('step.delta', { ...stepSource, is_main_role: true, text: '串角色' }),
+    startSteps + firstView + event('step.thinking', { ...stepSource, kind: 'mcp.call', text: '串节点' }),
+    startSteps + firstView + event('step.completed', completed),
+    startSteps + completedView + event('step.completed', { ...completed, node_id: 'root' }),
+    startSteps + completedView + event('step.completed', { ...completed, is_main_role: true }),
+    startSteps + completedView + event('step.completed', { ...completed, text: '伪造正文' }),
+    startSteps + completedView + event('step.completed', { ...completed, is_role_result: false }),
+    startSteps + event('run.snapshot', { ...runningView, steps: [{ ...runningStep, is_role_result: true }] }),
+    startSteps + event('run.snapshot', { ...runningView, steps: [{ ...runningStep, node_id: 12 }] }),
+    startSteps + event('run.snapshot', { ...runningView, steps: [{ ...runningStep, is_main_role: 'false' }] }),
+    startSteps + firstView + event('run.progress', { ...harnessIds, completed_steps: 1 }),
+    startSteps + firstView + event('message.delta', { text: '混用' }),
+    startSteps + firstView + event('run.snapshot', { ...runningView, revision: 1 }),
+    startSteps + event('run.snapshot', { ...runningView, previews_hidden: true }) + delta,
+    startSteps + event('run.snapshot', { ...runningView, steps: [{ ...runningStep, status: 'succeeded' }] }) + delta,
+    ...[{ origin: 'plaza' }, { include_steps: false }, { run_id: '12' }, { conversation_id: '23' }, { revision: 0 },
+      { steps: [runningStep, runningStep] }, { steps: [{ ...runningStep, thinking: 1 }] }, { steps: [null] },
+    ].map(patch => startSteps + event('run.snapshot', { ...runningView, ...patch })),
+  ]) {
+    stream = invalid + endSteps
+    const reply = await sendDebug(base, 'run', input, key, signal)
+    assert.equal(reply.interrupted, true, invalid)
+    assert.equal(reply.answer, undefined)
+  }
+  stream = startSteps + firstView
+  assert.equal((await sendDebug(base, 'run', input, key, signal)).interrupted, true)
+  stream = disabled + event('message.delta', { text: '合法降级' }) + endSteps
+  const result = await sendDebug(base, 'run', input, key, signal)
+  assert.equal(result.answer, finalAnswer.answer)
+  assert.equal(result.steps, undefined)
+  for (const is_main_role of [true, undefined]) {
+    const source = { ...stepSource, node_id: 'coordinator', is_main_role }
+    stream = startSteps + event('run.snapshot', { ...runningView, steps: [{ ...runningStep, ...source }] }) +
+      event('step.delta', { ...source, text: '正文' }) + endSteps
+    const reply = await sendDebug(base, 'run', input, key, signal)
+    assert.equal(reply.outcome, 'success')
+    assert.equal(reply.steps?.[0].is_main_role, is_main_role)
+    assert.equal(reply.steps?.[0].node_id, source.node_id)
+    assert.equal(reply.steps?.[0].text, '正文')
+  }
+  stream = startSteps + event('run.snapshot', { ...runningView, previews_hidden: true,
+    steps: [{ ...runningStep, text: '隐藏正文', thinking: '隐藏思考', assignment: '内部任务' }] }) + endSteps
+  const hidden = await sendDebug(base, 'run', input, key, signal)
+  assert.equal(hidden.previewsHidden, true)
+  assert.doesNotMatch(JSON.stringify(hidden), /隐藏正文|隐藏思考|内部任务/)
+})
+
+test('工作流步骤按节点 ID 核对快照和完成事件，公开内容不含工作流参数或所属角色的内部 ID', async t => {
+  const input: DebugParams = { ...params, mode: 'harness', include_steps: true }
+  const step = { ...runningStep, status: 'succeeded', node_id: 'team.review_copy', kind: 'workflow' }
+  const snapshot = { ...runningView, ...finalAnswer, steps: [{ ...step, node_role_id: 'internal-role',
+    workflow: { binding_id: 'private' }, text: '内部参数', thinking: '内部返回值' }] }
+  const finish = (node_id: string) => sse(startSteps + event('run.snapshot', snapshot) +
+    event('step.completed', { ...step, node_id }) + endSteps)
+  let response: Response
+  t.mock.method(globalThis, 'fetch', async () => response)
+  for (response of [finish(step.node_id), Response.json({ status: 0, data: snapshot })]) {
+    const result = await sendDebug(base, 'run', input, key, signal)
+    assert.equal(result.outcome, 'success')
+    assert.deepEqual(result.steps, [step])
+    assert.doesNotMatch(JSON.stringify(result), /internal-role|private|内部参数|内部返回值/)
+  }
+  response = finish('reviewer')
+  assert.equal((await sendDebug(base, 'run', input, key, signal)).interrupted, true)
+})
+
+test('过程快照保留待审批和失败终态，JSON 查询和同步结果按运行校验，异步提交仅为回执', async t => {
+  const input: DebugParams = { ...params, mode: 'harness', include_steps: true }
+  const step = { ...runningStep, status: 'succeeded', thinking: '思考' + key, text: '正文', assignment: '私有委派' }
+  const fail = { ...harnessIds, status: 'failed', error_code: 'mcp_error', error_message: '工具异常' }
+  const waiting = { ...harnessIds, status: 'waiting_approval' }
+  let response: Response
+  t.mock.method(globalThis, 'fetch', async () => response)
+  const read = (id: 'run' | 'result' = 'run') => sendDebug(base, id, input, key, signal)
+  response = sse(startSteps + firstView + event('run.waiting_approval', waiting))
+  const pause = await read()
+  assert.equal(pause.status, 'waiting_approval')
+  assert.deepEqual(pause.steps, [runningStep])
+  response = sse(startSteps + firstView + event('run.failed', fail))
+  assert.equal((await read()).mcpError?.message, fail.error_message)
+  const body = { ...finalAnswer, include_steps: true, steps: [step] }
+  for (const id of ['run', 'result'] as const) {
+    response = Response.json({ status: 0, data: body })
+    const reply = await read(id)
+    assert.equal(reply.answer, finalAnswer.answer)
+    assert.equal(reply.steps?.[0].thinking, '思考[已隐藏 API Key]')
+    assert.ok(!JSON.stringify(reply).includes(key))
+    assert.doesNotMatch(reply.text, /私有委派/)
+  }
+  for (const invalid of [{ run_id: '23' }, { include_steps: false }, { steps: 'bad' }]) {
+    response = Response.json({ status: 0, data: { ...body, ...invalid } })
+    const reply = await read('result')
+    assert.equal(reply.outcome, 'failed')
+    assert.equal(reply.steps, undefined)
+  }
+  response = Response.json({ status: 0, data: { ...harnessIds, status: 'queued', steps: [step] } }, { status: 202 })
+  assert.equal((await read()).outcome, 'failed')
+  response = Response.json({ status: 0, data: { ...harnessIds, status: 'queued' } }, { status: 202 })
+  assert.equal((await read()).outcome, 'pending')
 })

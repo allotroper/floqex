@@ -43,6 +43,7 @@ export interface ReleasedAgent extends ApiResponseSettings {
   id: string
   name: string
   mode: 'workflow' | 'harness'
+  include_steps?: boolean
   input_fields?: WorkflowInputField[]
 }
 
@@ -127,6 +128,10 @@ function checkedAgent(app: ReleasedAgent): ReleasedAgent {
     agent[flag] = app[flag]
   }
   if (agent.stream && agent.async) throw new Error(mismatch)
+  if (app.include_steps !== undefined) {
+    if (app.mode !== 'harness' || typeof app.include_steps !== 'boolean') throw new Error(mismatch)
+    agent.include_steps = app.include_steps
+  }
   if (app.input_fields === undefined) return agent
   if (!Array.isArray(app.input_fields) || (app.mode !== 'workflow' && app.input_fields.length)) throw new Error(mismatch)
   const names = new Set(['text', 'conversation_id'])

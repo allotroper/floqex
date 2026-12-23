@@ -14,7 +14,7 @@ const grant: ApiKey = {
   revision: 2, created_at: '', app_ids: [apps[0].id], scopes: ['agents:run', 'runs:read'],
 }
 const base = 'https://gateway.example.com:8443/gateway/api/v1/external'
-const progressAccept = 'text/event-stream; progress=steps, application/json'
+const streamAccept = 'text/event-stream, application/json'
 
 test('按 Key 的权限筛选，工作流重新发布后仍可回查旧异步记录，失效或下架时不扩大授权', () => {
   const available = (key?: ApiKey) => operationsFor(apps, key).map(op => op.id)
@@ -117,8 +117,9 @@ test('调试参数缺失或运行 ID 不是数字时，代码示例只使用安�
   assert.ok(!curl.includes('bad/path') && !node.includes('bad/path'))
 })
 
-function eventStream(events: unknown[]) {
-  const text = events.map(event => 'data: ' + JSON.stringify(event) + '\r\n\r\n').join('')
+function eventStream(events: unknown[], named = false) {
+  const text = events.map(event => (named ? 'event: ' + (event as { type: string }).type + '\r\n' : '') +
+    'data: ' + JSON.stringify(event) + '\r\n\r\n').join('')
   const bytes = new TextEncoder().encode(': keepalive\n\n' + text)
   return new Response(new ReadableStream({
     start(controller) {
@@ -184,31 +185,22 @@ test('统一调用按发布配置生成流式示例，跨字节显示增量并�
   }
 })
 
-test('Harness 示例请求可选进度，单独输出已完成步骤，不把进度当作回答或成功', async () => {
+test('Harness 关闭过程时示例只拼接回答片段，并以完成事件为准', async () => {
   const params = { ...paramsForAgent(apps[1]), query: '总结' }
   const { curl, node } = exampleCode(base, 'run', params)
-  assert.ok(curl.includes("-H 'Accept: " + progressAccept + "'"))
-  assert.ok(node.includes('Accept: "' + progressAccept + '"'))
+  assert.ok(curl.includes("-H 'Accept: " + streamAccept + "'"))
+  assert.ok(node.includes('Accept: "' + streamAccept + '"'))
   assert.equal(exampleCode(base, 'run', { ...params, stream: undefined }).node, node)
-  const ids = { run_id: '123', conversation_id: '789' }
-  const start = { type: 'run.started', data: ids }
-  const step = { type: 'run.progress', data: { run_id: ids.run_id, completed_steps: 2 } }
-  const delta = { type: 'message.delta', data: { text: '预览' } }
-  const end = { type: 'run.completed', data: { ...ids, status: 'succeeded', answer: '最终内容' } }
-  const progress: string[] = []
-  const result = await runStreamExample(node, eventStream([start, step, delta, end]), progress)
-  assert.deepEqual(progress, ['已完成 2 步'])
+  const ids = { run_id: '123', conversation_id: '789', include_steps: false }
+  const start = { type: 'run.started', run_id: ids.run_id, data: ids }
+  const delta = { type: 'message.delta', run_id: ids.run_id, data: { text: '预览' } }
+  const end = { type: 'run.completed', run_id: ids.run_id, data: { ...ids, status: 'succeeded', answer: '最终内容' } }
+  const steps: string[] = []
+  const result = await runStreamExample(node, eventStream([start, delta, end]), steps)
+  assert.deepEqual(steps, [])
   assert.deepEqual(result, { preview: '预览', answer: '最终内容', conversationId: ids.conversation_id, body: { query: params.query } })
-  await assert.rejects(runStreamExample(node, eventStream([start, step])), /响应流中断/)
-  await assert.rejects(runStreamExample(node, eventStream([step, start, end])), /运行 ID 不匹配/)
-  await assert.rejects(runStreamExample(node, eventStream([
-    start, { ...step, data: { ...step.data, run_id: '456' } }, end,
-  ])), /运行 ID 不匹配/)
-  for (const completed_steps of [0, 1, 2.5, '3']) {
-    await assert.rejects(runStreamExample(node, eventStream([
-      start, step, { ...step, data: { ...step.data, completed_steps } }, end,
-    ])), /无效的步骤数/)
-  }
+  await assert.rejects(runStreamExample(node, eventStream([start, delta])), /响应流中断/)
+  await assert.rejects(runStreamExample(node, eventStream([start, { ...delta, run_id: '456' }, end])), /运行 ID 不匹配/)
 })
 
 test('Node.js 流式示例拒绝失败事件、运行 ID 不匹配、提前断流和 HTTP 错误', async () => {
@@ -291,7 +283,7 @@ test('Node.js 示例只在实际 HTTP 202 后使用原 Key 查询，重放也以
         if (calls.length === 1) {
           assert.equal(target, url)
           assert.equal(init.method, 'POST')
-          assert.equal(new Headers(init.headers).get('accept'), progressAccept)
+          assert.equal(new Headers(init.headers).get('accept'), streamAccept)
           return Response.json({ status: 0, data: { run_id: runId, conversation_id: conversationId, status } }, { status: 202 })
         }
         assert.equal(target, url + '/' + runId)
@@ -472,7 +464,7 @@ test('批准和恢复 GET 的可执行示例只读本次响应，支持 SSE、�
     ...paramsForAgent(apps[1]), runId: '123', approvalId: '456', decision: 'approve' as const,
     revision: '2', commandId: 'approve-once', conversationId: '789', requestId: 'old-request',
   }
-  const accept = progressAccept
+  const accept = streamAccept
   const ids = { run_id: '123', conversation_id: '789' }
   const started = { type: 'run.started', data: ids }
   const preview = { type: 'message.delta', data: { text: '预览' } }
@@ -516,9 +508,8 @@ test('批准和恢复 GET 的可执行示例只读本次响应，支持 SSE、�
       assert.equal(requests, 1)
       return output.join(' ')
     }
-    const step = { type: 'run.progress', data: { run_id: ids.run_id, completed_steps: 3 } }
-    assert.match(await run(eventStream([started, step, preview, completed])), /已完成 3 步.*预览.*会话 ID 789.*最终回答 完整回答/s)
-    await assert.rejects(run(eventStream([started, { ...step, data: { ...step.data, run_id: '555' } }, completed])), /运行 ID 不匹配/)
+    assert.match(await run(eventStream([started, preview, completed])), /预览.*会话 ID 789.*最终回答 完整回答/s)
+    await assert.rejects(run(eventStream([started, { ...preview, run_id: '555' }, completed])), /运行 ID 不匹配/)
     assert.match(await run(eventStream([started, completed])), /最终回答 完整回答/)
     assert.match(await run(eventStream([started, waiting])), /等待审批.*审批 ID 457.*核对后提交审批决定/)
     await assert.rejects(run(eventStream([started, failed])), /mcp_error.*上游失败/)
@@ -544,4 +535,70 @@ test('批准和恢复 GET 的可执行示例只读本次响应，支持 SSE、�
   ]) {
     assert.doesNotMatch(curl + node, /text\/event-stream|TextDecoderStream| -N /)
   }
+})
+
+test('Harness 示例使用通用 Accept，按快照增量显示过程，思考不写入回答，JSON 保留步骤', async () => {
+  const params = { ...paramsForAgent({ ...apps[1], stream: true, include_steps: true }), query: '整理' }
+  assert.equal(params.include_steps, true)
+  assert.equal(paramsForAgent({ ...apps[1], include_steps: false }).include_steps, false)
+  assert.equal(paramsForAgent(apps[1]).include_steps, undefined)
+  assert.equal(paramsForAgent(apps[0]).include_steps, undefined)
+  for (const include_steps of [undefined, true, false]) {
+    for (const id of ['run', 'result', 'decide'] as const) {
+      const code = exampleCode(base, id, { ...params, include_steps, runId: '12', approvalId: '34', commandId: 'once',
+        decision: 'approve', resumeStream: true })
+      assert.match(code.curl, /Accept: text\/event-stream, application\/json/)
+      assert.doesNotMatch(code.curl, /include_steps/)
+      assert.doesNotMatch(code.curl + code.node, /progress=steps|run\.progress|completed_steps/)
+      assert.match(code.node, /run\.snapshot.*step\.thinking.*step\.delta/s)
+    }
+  }
+  const { node } = exampleCode(base, 'run', params)
+  const ids = { run_id: '12', conversation_id: '34' }
+  const start = { type: 'run.started', run_id: '12', data: { ...ids, include_steps: true } }
+  const source = { position: 0, role_name: '助手', node_id: 'coordinator', is_main_role: true, kind: 'agent.turn' }
+  const step = { ...source, status: 'running', is_role_result: false }
+  const snapshot = { type: 'run.snapshot', run_id: '12', data: { ...start.data, origin: 'api', revision: 1, status: 'running', steps: [step] } }
+  const thought = { type: 'step.thinking', run_id: '12', data: { ...source, text: '核对' } }
+  const delta = { type: 'step.delta', run_id: '12', data: { ...source, text: '草稿' } }
+  const final = { ...source, text: '复核结果', is_role_result: true, status: 'succeeded' }
+  const committed = { ...snapshot, data: { ...snapshot.data, revision: 2, steps: [final] } }
+  const completion = { type: 'step.completed', run_id: '12', data: final }
+  const done = { type: 'run.completed', run_id: '12', data: { ...ids, status: 'succeeded', answer: '正式结果' } }
+  const log: string[] = []
+  const reply = await runStreamExample(node, eventStream([start, snapshot, thought, delta, snapshot, delta, committed, completion, done], true), log)
+  assert.equal(reply.preview, '')
+  assert.equal(reply.answer, '正式结果')
+  const steps = log.map(line => JSON.parse(line))
+  assert.deepEqual(steps[2], { ...step, thinking: '核对', text: '草稿' })
+  assert.deepEqual(steps[4], { ...step, text: '草稿' })
+  assert.deepEqual(steps.slice(5), [final])
+  assert.deepEqual(reply.body, { query: params.query })
+  await assert.rejects(runStreamExample(node, eventStream([start, thought, done])), /步骤增量不匹配/)
+  await assert.rejects(runStreamExample(node, eventStream([start, snapshot, { ...delta, run_id: '789' }, done])), /运行 ID 不匹配/)
+  await assert.rejects(runStreamExample(node, eventStream([start, snapshot, { ...delta,
+    data: { ...delta.data, node_id: 'root' } }, done])), /步骤增量不匹配/)
+  await assert.rejects(runStreamExample(node, eventStream([start, committed, { ...completion,
+    data: { ...final, node_id: 'root' } }, done])), /步骤结果不匹配/)
+  await assert.rejects(runStreamExample(node, eventStream([start, snapshot, { ...delta,
+    data: { ...delta.data, is_main_role: false } }, done])), /步骤增量不匹配/)
+  await assert.rejects(runStreamExample(node, eventStream([start, committed, { ...completion,
+    data: { ...final, is_main_role: false } }, done])), /步骤结果不匹配/)
+  await assert.rejects(runStreamExample(node, eventStream([start, { ...snapshot,
+    data: { ...snapshot.data, steps: [{ ...step, is_main_role: 'true' }] } }, done])), /步骤格式错误/)
+  const flow = { ...step, node_id: 'audit', kind: 'workflow', status: 'succeeded' }
+  const workflow = { ...snapshot, data: { ...snapshot.data, steps: [{ ...flow, text: '内部输入', thinking: '内部返回值' }] } }
+  const flowLog: string[] = []
+  await runStreamExample(node, eventStream([start, workflow, { ...completion, data: flow }, done]), flowLog)
+  assert.deepEqual(flowLog.map(line => JSON.parse(line)), [flow])
+  await assert.rejects(runStreamExample(node, eventStream([start, workflow, { ...completion,
+    data: { ...flow, node_id: source.node_id } }, done])), /步骤结果不匹配/)
+  await assert.rejects(runStreamExample(node, eventStream([start, { ...snapshot,
+    data: { ...snapshot.data, steps: [{ ...flow, is_role_result: true, text: '内部输入' }] } }, done])), /步骤格式错误/)
+  await assert.rejects(runStreamExample(node, eventStream([start, snapshot, delta])), /响应流中断/)
+  const json = Response.json({ status: 0, data: { ...done.data, include_steps: true, steps: [{ ...step, status: 'succeeded', text: '过程' }] } })
+  const transcript: string[] = []
+  const sync = await runStreamExample(node, json, transcript)
+  assert.equal(sync.answer, '正式结果')
+  assert.equal(JSON.parse(transcript[0]).text, '过程')
 })

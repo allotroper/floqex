@@ -294,11 +294,14 @@ test('发布目录兼容缺省同步与显式 false，拒绝流式异步共存�
   const agents = [
     app, { ...app, id: '2', stream: false, async: false }, { ...app, id: '3', mode: 'harness', stream: true },
     { ...app, id: '4', async: true }, { ...app, id: '5', mode: 'harness', stream: false, async: true },
+    { ...app, id: '6', mode: 'harness', stream: true, include_steps: true },
+    { ...app, id: '7', mode: 'harness', include_steps: false },
   ]
   const data = { can_manage: true, apps: agents, keys: [] }
   t.mock.method(api, 'get', async () => ({ data: { status: 0, data } }))
   assert.deepEqual((await client.list(signal)).apps, agents)
-  for (const flags of [{ stream: 'false' }, { async: null }, { async: 1 }, { async: true, stream: true }]) {
+  for (const flags of [{ stream: 'false' }, { async: null }, { async: 1 }, { async: true, stream: true },
+    { include_steps: true }, { mode: 'harness', include_steps: null }, { mode: 'harness', include_steps: 'false' }]) {
     agents[2] = { ...app, id: '3', ...flags }
     await assert.rejects(client.list(signal), /核对/)
   }

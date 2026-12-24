@@ -104,6 +104,22 @@ export function publicText(text?: string) {
   return text.replace(/<(think|thinking|reasoning|analysis)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
 }
 
+// 开启协作记录时，主角色的公开正文随步骤快照和 step.delta 到达。
+// 这一轮仍可能转为调用工具或委派，只从当前快照派生预览，不修改 run.answer。
+export function plazaReplyPreview(run: HarnessRun | null): { text: string; position?: number } | undefined {
+  if (!run || run.origin !== 'plaza' || !run.stream || hidePreviews(run)) return
+  if (run.include_steps === false && (run.status === 'queued' || run.status === 'running')) {
+    const text = publicText(run.answer)
+    if (text) return { text }
+  }
+  if (run.include_steps !== true || run.status !== 'running') return
+  const step = run.steps.find(row => row.kind === 'agent.turn' && row.status === 'running' &&
+    row.is_main_role === true && row.parent_id === '')
+  if (!step) return
+  const text = publicText(step.text)
+  if (text) return { text, position: step.position }
+}
+
 // A new connection resets previews. Answer-only streams have no step
 // snapshot, so bind their metadata to the authenticated submission or GET.
 export async function followRun(

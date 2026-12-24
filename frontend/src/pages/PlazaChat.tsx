@@ -15,7 +15,7 @@ import PlazaDialog from './PlazaDialog'
 import PlazaChatHistory, { DirectoryHistory, RecentConversations, usePlazaHistory } from './PlazaChatHistory'
 import PlazaChatMessages, { type ChatMessage } from './PlazaChatMessages'
 import { useHarnessRun } from './harness/useHarnessRun'
-import { isActive, publicText } from './harness/runStream'
+import { isActive, plazaReplyPreview, publicText } from './harness/runStream'
 import RunProgress, { HistoricalRun } from './harness/RunProgress'
 import PersonalSkills, { usePersonalSkills } from './harness/PersonalSkills'
 import { useManualWorkflow } from './harness/ManualWorkflow'
@@ -70,11 +70,11 @@ function mapPlazaHistoryToChat(rows: PlazaChatMessage[], conversation: string, h
 }
 
 // Keep a single user/assistant pair while the authenticated history catches up.
-// Only an explicitly public answer can become a chat bubble.
-function withTurn(rows: ChatMessage[], runId: string, query: string, answer: string, includeSteps?: boolean, fromServer = false) {
+function withTurn(rows: ChatMessage[], runId: string, query: string, answer: string, includeSteps?: boolean,
+  source: 'run' | 'history' | 'step' = 'run') {
   const next = [...rows]
   let user = next.findIndex(row => row.runId === runId && row.role === 'user')
-  if (user < 0 && fromServer) {
+  if (user < 0 && source === 'history') {
     // Legacy messages had no run ID. Only associate an exact, trailing turn.
     const index = next.length - (next[next.length - 1]?.role === 'assistant' ? 2 : 1)
     const row = next[index]
@@ -90,7 +90,7 @@ function withTurn(rows: ChatMessage[], runId: string, query: string, answer: str
   }
   const reply = next[user + 1]
   if (answer && !(reply?.role === 'assistant' && (reply.runId === runId || (!reply.runId && reply.content === answer)))) {
-    next.splice(user + 1, 0, { id: runId + '-assistant', role: 'assistant', content: answer, runId })
+    next.splice(user + 1, 0, { id: runId + '-assistant', role: 'assistant', content: answer, runId, stepPreview: source === 'step' })
   }
   return next
 }
@@ -175,18 +175,25 @@ export default function PlazaChat({
   const finished = task.run && !isActive(task.run)
   const runQuery = task.run?.query
   const includeSteps = task.run?.include_steps
-  const preview = task.active && task.run?.stream && includeSteps === false ? publicText(task.run.answer) : ''
+  const preview = task.active && !task.submitting ? plazaReplyPreview(task.run) : undefined
+  const finalAnswer = task.run?.status === 'succeeded' ? publicText(task.run.answer) : ''
+  // 预览只用于本次渲染，步骤变化时自动撤回，不写入消息或触发历史同步。
   const visibleMessages: ChatMessage[] = task.submitting ? [
     ...messages, { id: 'submitting', role: 'user', content: task.submitting }, { id: 'waiting', role: 'assistant', content: '' },
-  ] : preview && runId && runQuery ? withTurn(messages, runId, runQuery, preview, includeSteps) : messages
-  const finalAnswer = task.run?.status === 'succeeded' ? publicText(task.run.answer) : ''
+  ] : preview && runId && runQuery
+    ? withTurn(messages, runId, runQuery, preview.text, includeSteps, preview.position !== undefined ? 'step' : 'run')
+    : messages
+  useLayoutEffect(() => {
+    if (!runId || !runConversation || !runQuery) return
+    setConversationId(runConversation)
+    setMessages(prev => withTurn(prev, runId, runQuery, finalAnswer, includeSteps))
+  }, [runId, runConversation, runQuery, finalAnswer, includeSteps])
+
   const deny = task.deny
   useEffect(() => {
     if (!runId || !runConversation || !runQuery) return
     let ignore = false
-    setConversationId(runConversation)
     setHistoryRevision(n => n + 1)
-    setMessages(prev => withTurn(prev, runId, runQuery, finalAnswer, includeSteps))
     workspaceApi.getPlazaConversation(workspaceId, appId, runConversation, { per_page: PLAZA_MESSAGES_PER_PAGE })
       .then(({ data }) => {
         if (ignore) return
@@ -197,7 +204,7 @@ export default function PlazaChat({
         setTitle(conversation.title || runQuery)
         // History can commit slightly ahead of the terminal stream frame.
         const visible = finished ? rows : rows.filter(m => m.runId !== runId || m.role === 'user')
-        const turn = withTurn(visible, runId, runQuery, finalAnswer, includeSteps, true)
+        const turn = withTurn(visible, runId, runQuery, finalAnswer, includeSteps, 'history')
         setMessages(previous => {
           const first = previous.findIndex(m => m.id === turn[0]?.id)
           return first > 0 ? [...previous.slice(0, first), ...turn] : turn
@@ -512,7 +519,7 @@ export default function PlazaChat({
                   <PlazaChatMessages messages={visibleMessages} userName={userName || '我'} appName={appName}
                     running={streaming || !!task.submitting || !!preview}
                     renderRun={(id, steps) => id === runId && conversationId === runConversation
-                      ? <RunProgress task={task} />
+                      ? <RunProgress task={task} previewPosition={preview?.position} />
                       : steps === false ? null : <HistoricalRun key={conversationId + ':' + id} workspace={workspaceId} app={appId}
                         conversation={conversationId} id={id} />} />
                   {harness && !task.run && <RunProgress task={task} />}

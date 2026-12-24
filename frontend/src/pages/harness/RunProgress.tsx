@@ -130,7 +130,9 @@ function ToolCall({ step, task }: { step: HarnessStep; task?: LiveTask }) {
   </div>
 }
 
-function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task?: LiveTask }) {
+type RunViewProps = { run: HarnessRun; task?: LiveTask; previewPosition?: number }
+
+function Transcript({ run, panel, task, previewPosition }: RunViewProps & { panel: string }) {
   const steps = [...run.steps].sort((a, b) => a.position - b.position)
   const tasks = new Map<string, HarnessStep>()
   const colors = new Map<string, number>()
@@ -181,7 +183,7 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
                 {flow.duration_ms != null && ' · 耗时 ' + flow.duration_ms + ' 毫秒'}</div>
             </div>}
             {thinking && <Thinking text={thinking} writing={writing} hasReply={!!text} />}
-            {text && <div className="hr-output" data-writing={writing}>{text}</div>}
+            {text && step.position !== previewPosition && <div className="hr-output" data-writing={writing}>{text}</div>}
             {writing && !text && !thinking && <span className="hr-dots" aria-hidden><i /><i /><i /></span>}
             {writing && <span id={panel + '-live-' + step.position} className="hr-live-end" aria-hidden />}
             {!known && !tool && !flow && !step.skill_name && <small>历史步骤</small>}
@@ -192,7 +194,7 @@ function Transcript({ run, panel, task }: { run: HarnessRun; panel: string; task
   </ol>
 }
 
-function RunPanel({ run, task, children }: { run: HarnessRun; task?: LiveTask; children?: ReactNode }) {
+function RunPanel({ run, task, children, previewPosition }: RunViewProps & { children?: ReactNode }) {
   const id = useId()
   const [expanded, setExpanded] = useState(true)
   const detail = showSteps(run)
@@ -209,7 +211,8 @@ function RunPanel({ run, task, children }: { run: HarnessRun; task?: LiveTask; c
       <span role="status">{waiting && !run.stream
         ? run.async ? <>已受理 · 运行 ID <code>{run.run_id}</code></> : '正在等待结果…'
         : states[run.status]}{count > 0 && ' · ' + count + ' 步'}</span>
-      {detail && expanded && run.status === 'running' && run.steps.map(step => step.status === 'running' && (step.text || step.thinking)
+      {detail && expanded && run.status === 'running' && run.steps.map(step => step.status === 'running' &&
+        step.position !== previewPosition && (step.text || step.thinking)
         ? <LocateStep key={step.position} panel={id} step={step} /> : null)}
       {task && <Controls task={task} />}
     </div>
@@ -224,7 +227,7 @@ function RunPanel({ run, task, children }: { run: HarnessRun; task?: LiveTask; c
     </div>)}
     {detail && <div id={id} hidden={!expanded}>
       {expanded && run.previews_hidden && <p>已隐藏中间内容，仅展示最终结果。</p>}
-      {expanded && count > 0 && <Transcript run={run} panel={id} task={task} />}
+      {expanded && count > 0 && <Transcript run={run} panel={id} task={task} previewPosition={previewPosition} />}
     </div>}
   </section>
 }
@@ -289,7 +292,7 @@ function Controls({ task }: { task: ReturnType<typeof useHarnessRun> }) {
   </div>
 }
 
-export default function RunProgress({ task }: { task: ReturnType<typeof useHarnessRun> }) {
+export default function RunProgress({ task, previewPosition }: { task: LiveTask; previewPosition?: number }) {
   const { run, active, offline, retry, error } = task
   if (!run && !error && !active) return null
   const feedback = <>
@@ -302,5 +305,5 @@ export default function RunProgress({ task }: { task: ReturnType<typeof useHarne
     </div>}
     {feedback}
   </section>
-  return <RunPanel key={run.run_id} run={run} task={active ? task : undefined}>{feedback}</RunPanel>
+  return <RunPanel key={run.run_id} run={run} task={active ? task : undefined} previewPosition={previewPosition}>{feedback}</RunPanel>
 }

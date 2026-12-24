@@ -2,8 +2,23 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ReleasedApp } from '@/api/workspace'
+import PlazaChatMessages from '@/pages/PlazaChatMessages'
 import PlazaChatHistory, { DirectoryHistory, RecentConversations, type usePlazaHistory } from '@/pages/PlazaChatHistory'
 import { filterReleases, readDirectory, sessionActivity, workspaceReleases } from '@/pages/plazaDirectory'
+
+test('主角色步骤预览展示正文和生成状态，确认回答后才允许复制、链接和加载媒体', () => {
+  const render = (stepPreview: boolean) => renderToStaticMarkup(
+    <PlazaChatMessages appName="助手" userName="用户" running={stepPreview} messages={[
+      { id: 'reply', role: 'assistant', stepPreview, content: '公开正文 [参考](https://example.org) ![图](/example.png)' },
+    ]} />,
+  )
+  const preview = render(true)
+  assert.match(preview, /生成中.*公开正文.*参考/s)
+  assert.doesNotMatch(preview, /复制回复|<img|href=/)
+  const reply = render(false)
+  assert.match(reply, /复制回复.*公开正文.*href=.*<img/s)
+  assert.doesNotMatch(reply, /生成中/)
+})
 
 test('广场只把后台完成的回复标记为未读，切回后清除提醒', () => {
   assert.equal(sessionActivity('running', 'conversation', false), 'unread')

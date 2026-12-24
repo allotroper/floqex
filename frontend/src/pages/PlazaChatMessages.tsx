@@ -9,6 +9,7 @@ export type ChatMessage = {
   id: string
   runId?: string
   includeSteps?: boolean
+  stepPreview?: boolean
   role: 'assistant' | 'user'
   content: string
   /** ISO 8601，来自服务端 created_at 或本地发送时刻 */
@@ -128,7 +129,7 @@ function RunSteps({ nodes, generating, failed }: { nodes: WorkflowRunNode[]; gen
   )
 }
 
-function AssistantBody({ content, thinking, isThinking }: ReturnType<typeof parseRedactedThinking>) {
+function AssistantBody({ content, thinking, isThinking, stepPreview }: ReturnType<typeof parseRedactedThinking> & { stepPreview?: boolean }) {
   return (
     <>
       {thinking && (
@@ -145,6 +146,8 @@ function AssistantBody({ content, thinking, isThinking }: ReturnType<typeof pars
         <div className="plaza-chat-md">
           <ReactMarkdown
             remarkPlugins={[remarkGfm]}
+            disallowedElements={stepPreview ? ['img', 'a'] : undefined}
+            unwrapDisallowed
             components={{
               img: ({ src, alt }) => {
                 if (!src) return null
@@ -182,7 +185,8 @@ const Message = memo(function Message({ message, name, generating }: MessageProp
         <header>
           <strong title={name}>{name}</strong>
           {time && <time dateTime={message.sentAt}>{time}</time>}
-          {!user && !generating && parsed.content.trim() && <CopyReply content={parsed.content} />}
+          {message.stepPreview && <span className="plaza-step-preview" role="status">生成中</span>}
+          {!user && !generating && !message.stepPreview && parsed.content.trim() && <CopyReply content={parsed.content} />}
         </header>
         {user ? (
           <div className="plaza-user-text">{message.content}</div>
@@ -191,7 +195,7 @@ const Message = memo(function Message({ message, name, generating }: MessageProp
             {nodes.length > 0 && (
               <RunSteps nodes={nodes} generating={generating} failed={!!message.runError} />
             )}
-            <AssistantBody {...parsed} isThinking={parsed.isThinking && generating} />
+            <AssistantBody {...parsed} isThinking={parsed.isThinking && generating} stepPreview={message.stepPreview} />
             {generating && !message.content && !nodes.length && (
               <div className="plaza-hint" role="status">
                 <LoaderCircle className="plaza-spin" size={15} aria-hidden />正在生成回复…

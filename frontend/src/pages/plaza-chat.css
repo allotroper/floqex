@@ -189,6 +189,7 @@
 }
 .plaza-copy { height: 26px; width: 26px; padding: 0; }
 .plaza-copy:hover, .plaza-copy .lucide-check { color: var(--color-accent-light); }
+.plaza-step-preview { flex: none; color: var(--color-accent-light); font-size: 12px; }
 
 /* 智能体回复 */
 .plaza-chat-md > :first-child { margin-top: 0; }

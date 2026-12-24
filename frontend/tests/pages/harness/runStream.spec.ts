@@ -4,7 +4,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { harnessApi, type HarnessRun, type HarnessStep } from '@/api/harness'
 import RunProgress from '@/pages/harness/RunProgress'
-import { checkRun, followRun, InvalidRun, isActive, isWaiting } from '@/pages/harness/runStream'
+import { checkRun, followRun, InvalidRun, isActive, isWaiting, plazaReplyPreview } from '@/pages/harness/runStream'
 
 const call: HarnessStep = {
   position: 1, kind: 'mcp.call', status: 'waiting_approval', node_id: 'planner', role_name: '计划员',
@@ -136,6 +136,53 @@ test('广场按步骤核对角色，已完成的步骤只展示快照正文，�
   assert.throws(() => checkRun(invalid, 'plaza'), InvalidRun)
 })
 
+test('广场把主角色的公开增量逐段预览在气泡里，调用工具时撤回，完成时只取正式回答', async () => {
+  const source = { position: 1, kind: 'agent.turn', node_id: 'coordinator', role_name: '主智能体', is_main_role: true }
+  const root = { ...source, task_id: 'r', parent_id: '', status: 'running' }
+  const child = { ...root, position: 0, task_id: 'c', parent_id: 'r', node_id: 'child', role_name: '子角色',
+    is_main_role: false, status: 'succeeded', text: '子角色正文' }
+  const current = { ...run('running'), stream: true, include_steps: true, steps: [child, root] }
+  const snapshot = frame('run.snapshot', current)
+  const delta = (text: string) => frame('step.delta', { ...source, text })
+  const tool = { ...current, steps: [child, { ...root, text: '正在查询', status: 'succeeded' },
+    { ...root, position: 2, kind: 'mcp.call' }] }
+  const seen = await consume(snapshot + frame('step.thinking', { ...source, text: '单独的思考' }) +
+    delta('正在') + delta('查询') + frame('run.snapshot', tool))
+  assert.deepEqual(seen.map(plazaReplyPreview), [undefined, undefined, { text: '正在', position: 1 },
+    { text: '正在查询', position: 1 }, undefined])
+  assert.ok(seen.every(row => row.answer === ''))
+  const render = (row: HarnessRun) => renderToStaticMarkup(createElement(RunProgress, {
+    task: { run: row, active: true } as Parameters<typeof RunProgress>[0]['task'],
+    previewPosition: plazaReplyPreview(row)?.position,
+  }))
+  const live = render(seen[3])
+  assert.match(live, /子角色正文.*单独的思考/s)
+  assert.doesNotMatch(live, /正在查询/)
+  assert.match(render(seen[4]), /正在查询/)
+
+  const done = { ...current, status: 'succeeded', answer: '正式回答', steps: [{ ...root, status: 'succeeded', text: '正式回答' }] }
+  const retried = await consume(snapshot + delta('旧片段') + snapshot + delta('新片段') + frame('run.snapshot', done))
+  assert.deepEqual(retried.map(row => plazaReplyPreview(row)?.text), [undefined, '旧片段', undefined, '新片段', undefined])
+  assert.equal(retried[4].answer, '正式回答')
+})
+
+test('广场步骤预览排除子角色、未确认的主角色、受保护正文和非生成状态', () => {
+  const main = { position: 0, kind: 'agent.turn', status: 'running', node_id: 'root', is_main_role: true,
+    role_name: '主智能体', task_id: 'r', parent_id: '', text: '<think>思考</think>公开片段' }
+  const live = { ...run('running', main), stream: true, include_steps: true }
+  assert.deepEqual(plazaReplyPreview(live), { text: '公开片段', position: 0 })
+  for (const patch of [{ parent_id: 'other' }, { is_main_role: false }, { is_main_role: undefined },
+    { status: 'succeeded' }, { kind: 'workflow' }, { kind: 'mcp.call' }, { text: '<think>尚未结束' }]) {
+    assert.equal(plazaReplyPreview({ ...live, steps: [{ ...main, ...patch }] }), undefined)
+  }
+  for (const patch of [{ origin: 'debug' as const }, { stream: false }, { include_steps: undefined }, { previews_hidden: true }]) {
+    assert.equal(plazaReplyPreview({ ...live, ...patch }), undefined)
+  }
+  for (const status of ['paused', 'waiting_approval', 'failed', 'canceled', 'needs_reconciliation', 'succeeded'] as const) {
+    assert.equal(plazaReplyPreview({ ...live, status }), undefined)
+  }
+})
+
 test('广场关闭过程输出时只接受本次运行的回答片段，结束、重连和失败均以完整快照为准', async () => {
   const current = { ...run('running'), stream: true, include_steps: false, steps: [] }
   const meta = { run_id: 'run', conversation_id: 'conversation', include_steps: false }
@@ -147,6 +194,7 @@ test('广场关闭过程输出时只接受本次运行的回答片段，结束�
   const final = frame('run.completed', { ...current, status: 'succeeded', answer: '完整回答' })
   const rows = await read(start + delta + frame('message.delta', { text: '片段' }) + final + delta)
   assert.deepEqual(rows.map(row => row.answer), ['', '临时', '临时片段', '完整回答'])
+  assert.deepEqual(rows.map(row => plazaReplyPreview(row)?.text), [undefined, '临时', '临时片段', undefined])
   assert.ok(rows.every(row => !row.steps.length))
   assert.equal(rows[rows.length - 1].status, 'succeeded')
   assert.deepEqual(await consume(delta), [])

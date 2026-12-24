@@ -13,6 +13,7 @@
   },
   "frontend": {
     "requiredTests": [
+      "tests/api/chatImages.spec.ts",
       "tests/plugins/provider-form/ModelEditor.spec.tsx",
       "tests/api/apiManagement.spec.ts",
       "tests/api/apiDebug.spec.ts",

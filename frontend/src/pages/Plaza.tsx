@@ -260,6 +260,7 @@ function PlazaWorkspace({ workspace, storageKey, userName }: { workspace: string
         // 有草稿、历史或进行中任务的会话继续留在当前工作空间内，切换时不打断流式回复。
         if (!active && !sessions.has(app.app_id)) return null
         return <PlazaChat key={app.app_id} app={app} userName={userName} active={active} report={report}
+          refresh={refresh} refreshing={loading} refreshVersion={retry} refreshError={error}
           mobile={mobile} collapsed={collapsed} onShowDirectory={showDirectory}
           historyTarget={active ? historyTarget : null} onHideDirectory={() => setDrawer(false)} />
       })}

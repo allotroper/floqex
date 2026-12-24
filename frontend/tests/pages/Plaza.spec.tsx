@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ReleasedApp } from '@/api/workspace'
+import PlazaComposerMenu, { isFileShortcut } from '@/pages/PlazaComposerMenu'
 import PlazaChatMessages from '@/pages/PlazaChatMessages'
 import PlazaChatHistory, { DirectoryHistory, RecentConversations, type usePlazaHistory } from '@/pages/PlazaChatHistory'
-import { filterReleases, readDirectory, sessionActivity, workspaceReleases } from '@/pages/plazaDirectory'
+import { plazaFileAccess, filterReleases, readDirectory, sessionActivity, workspaceReleases } from '@/pages/plazaDirectory'
 
 test('主角色步骤预览展示正文和生成状态，确认回答后才允许复制、链接和加载媒体', () => {
   const render = (stepPreview: boolean) => renderToStaticMarkup(
@@ -114,4 +115,75 @@ test('没有历史时隐藏最近对话，侧栏和抽屉区分空列表、加�
     assert.match(error, /role="alert".*获取失败.*重试/s)
     assert.doesNotMatch(error, /暂无历史对话/)
   }
+})
+
+test('纯图历史按运行区分，图片过期后保留占位，历史渲染不暴露文件标识', async () => {
+  const { withTurn, mapPlazaHistoryToChat } = await import('@/pages/PlazaChat')
+  const image = { type: 'image' as const, file_id: 'file_private', width: 2, height: 1, size_bytes: 7,
+    mime_type: 'image/png', expired: true, expires_at: Date.now() - 10 }
+  const first = mapPlazaHistoryToChat([{ role: 'user', id: '1', run_id: 'a', content: '', attachments: [image] }], 'c', true)
+  const second = withTurn(first, 'b', '', '回复', true, 'history', [{ ...image, file_id: 'file_other' }])
+  assert.equal(second.length, 3)
+  assert.equal(second[0].attachments?.[0].file_id, 'file_private')
+  assert.equal(second[1].attachments?.[0].file_id, 'file_other')
+  assert.deepEqual(withTurn(second, 'b', '', '回复', true, 'history'), second)
+  const html = renderToStaticMarkup(<PlazaChatMessages messages={second} workspace="w" app="a" running={false} userName="用户" appName="助手" />)
+  assert.equal(html.match(/已过期/g)?.length, 2)
+  assert.doesNotMatch(html, /file_private|file_other|<img/)
+})
+
+test('工作空间和当前发布版本共同控制广场文件类型，直接返回不继承主角色能力', () => {
+  const app: ReleasedApp = { id: 'r1', app_id: '1', workspace_id: 'w', name: '助手', mode: 'harness',
+    chat_images_enabled: true, accepts_images: true }
+  const choice = { binding_id: 'b', mode: 'direct' as const, inputs: {} }
+  const entry = { ...choice, inputs: [], name: '提取合同', accepts_documents: true }
+  assert.equal(plazaFileAccess(app).image, '')
+  assert.match(plazaFileAccess(app).document, /当前发布版本未配置接收文档/)
+  assert.match(plazaFileAccess({ ...app, accepts_images: false }).all, /图片或文档/)
+  assert.match(plazaFileAccess(app, undefined, undefined, [entry]).document, /请先选择/)
+  assert.match(plazaFileAccess(app, choice).all, /重新选择/)
+  assert.match(plazaFileAccess(app, choice, entry).image, /所选工作流/)
+  assert.equal(plazaFileAccess(app, choice, entry).document, '')
+  assert.equal(plazaFileAccess(app, { ...choice, mode: 'agent' }, entry).image, '')
+  assert.match(plazaFileAccess({ ...app, chat_images_enabled: false }, choice, entry).all, /工作空间未启用/)
+})
+
+test('文档历史只展示文件名和鉴权下载按钮，到期后去掉按钮，文档不作为媒体嵌入', () => {
+  const file = { type: 'document' as const, file_id: 'private_id', name: '合同.docx', size_bytes: 100,
+    text_bytes: 33, mime_type: 'application/octet-stream', expires_at: Date.now() + 10000, expired: false }
+  const render = (expired: boolean) => renderToStaticMarkup(<PlazaChatMessages appName="助手" userName="我" running={false}
+    workspace="w" app="a" messages={[{ role: 'user', id: '1', content: '', attachments: [{ ...file, expired }] }]} />)
+  const valid = render(false)
+  assert.match(valid, /下载 合同.docx/)
+  assert.doesNotMatch(valid, /private_id|<img|<iframe|href=/)
+  assert.match(render(true), /文件已过期/)
+  assert.doesNotMatch(render(true), /下载|private_id/)
+})
+
+test('广场通过加号展开附件菜单，未开放时仍能查看原因，上传满额或运行中禁止打开', () => {
+  const render = (count: number, disabled = false, unavailable = '') =>
+    renderToStaticMarkup(<PlazaComposerMenu count={count} disabled={disabled} hint="可选择多个文件" formats="图片和文档"
+      unavailable={unavailable} onFiles={assert.fail} onWorkflow={assert.fail} />)
+  const closed = render(0)
+  assert.match(closed, /aria-label="添加文件"/)
+  assert.match(closed, /aria-haspopup="menu" aria-expanded="false"/)
+  assert.match(closed, /lucide-plus/)
+  assert.doesNotMatch(closed, /role="menuitem"|>添加文件<|lucide-paperclip/)
+  assert.doesNotMatch(render(0, false, '工作空间未启用上传'), /disabled=/)
+  assert.doesNotMatch(render(3), /disabled=/)
+  assert.match(render(4), /disabled=/)
+  assert.match(render(0, true), /disabled=/)
+})
+
+test('文件快捷键只响应系统对应的组合键，输入法和普通输入保持原样', () => {
+  const apple = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
+  const press = (options: Record<string, unknown>) => isFileShortcut({
+    key: 'u', ctrlKey: !apple, metaKey: apple, shiftKey: false, altKey: false, nativeEvent: { isComposing: false }, ...options,
+  } as Parameters<typeof isFileShortcut>[0])
+  assert.equal(press({}), true)
+  assert.equal(press({ ctrlKey: false, metaKey: false }), false)
+  assert.equal(press({ ctrlKey: apple, metaKey: !apple }), false)
+  assert.equal(press({ key: 'Enter' }), false)
+  assert.equal(press({ shiftKey: true }), false)
+  assert.equal(press({ nativeEvent: { isComposing: true } }), false)
 })

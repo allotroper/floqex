@@ -1,3 +1,4 @@
+import type { ChatAttachment, AttachmentRef } from './chatAttachments'
 import { api, postStream, type ApiResponse } from './client'
 
 export type AgentMode = 'harness' | 'workflow'
@@ -39,6 +40,9 @@ export interface AppReleaseInfo {
 }
 
 export interface ReleasedApp extends App {
+  chat_images_enabled?: boolean
+  accepts_images?: boolean
+  accepts_documents?: boolean
   app_id: string
   mode: string
   execution_mode?: string
@@ -60,6 +64,7 @@ export interface PlazaChatConversation {
 }
 
 export interface PlazaChatMessage {
+  attachments?: ChatAttachment[]
   id: string
   run_id?: string
   include_steps?: boolean
@@ -243,7 +248,7 @@ export const workspaceApi = {
       },
     ),
 
-  runReleasedApp: (workspaceId: string, appId: string, body: { query: string; conversation_id?: string; inputs?: Record<string, unknown> }, signal?: AbortSignal) =>
+  runReleasedApp: (workspaceId: string, appId: string, body: { query: string; conversation_id?: string; inputs?: Record<string, unknown>; attachments?: AttachmentRef[] }, signal?: AbortSignal) =>
     postStream(`/v1/plaza/workspace/${workspaceId}/apps/${appId}/run`, body, signal),
 
   getDatasets: (workspaceId: string, page = 1, perPage = 10, options?: DatasetListOptions) =>

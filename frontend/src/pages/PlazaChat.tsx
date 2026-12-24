@@ -1,17 +1,21 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  ArrowDown, ArrowUp, Bot, ChevronDown, History, LoaderCircle, PanelLeftOpen,
+  ArrowDown, ArrowUp, Bot, ChevronDown, History, LoaderCircle, PanelLeftOpen, RefreshCw,
   SlidersHorizontal, SquarePen, Workflow, X,
 } from 'lucide-react'
-import { consumeWorkflowStream } from '@/api/workflow'
+import ChatAttachments, { useAttachmentDraft } from '@/components/ChatAttachments'
+import { attachmentTitle, documentExtensions, documentFile, documentHint, fileHint, fileSelectionError,
+  imageFormats, imageHint, maxAttachments, validAttachments, type AttachmentRef, type ChatAttachment } from '@/api/chatAttachments'
+import { consumeWorkflowStream, missingAttachmentInput, type WorkflowGraph } from '@/api/workflow'
 import { workspaceApi, type PlazaChatConversation, type PlazaChatMessage, type ReleasedApp } from '@/api/workspace'
 import { getApiErrorMessage } from '@/api/client'
 import { harnessFailure } from '@/api/harness'
 import { agentModeLabel } from '@/utils/agentModeLabels'
 import { formatTimeAgoLabel } from '@/utils/time'
-import { plazaMode, type SessionState } from './plazaDirectory'
+import { plazaFileAccess, plazaMode, type SessionState } from './plazaDirectory'
 import PlazaDialog from './PlazaDialog'
+import PlazaComposerMenu, { isFileShortcut } from './PlazaComposerMenu'
 import PlazaChatHistory, { DirectoryHistory, RecentConversations, usePlazaHistory } from './PlazaChatHistory'
 import PlazaChatMessages, { type ChatMessage } from './PlazaChatMessages'
 import { useHarnessRun } from './harness/useHarnessRun'
@@ -27,13 +31,12 @@ type StartInputField = {
   name: string
   type: string
   value: string
+  required: boolean
 }
 
 function extractStartInputFields(app: ReleasedApp | null): StartInputField[] {
   if (!app) return []
-  const cfg = app.override_configs as
-    | { workflow?: { graph?: { nodes?: Array<{ slug?: string; inputs?: { data?: Array<{ name?: string; type?: string; value?: unknown }> } }> } } }
-    | undefined
+  const cfg = app.override_configs as { workflow?: { graph?: WorkflowGraph } } | undefined
   const nodes = cfg?.workflow?.graph?.nodes ?? []
   const startNode = nodes.find((n) => n?.slug === 'start')
   const fields = startNode?.inputs?.data ?? []
@@ -43,6 +46,7 @@ function extractStartInputFields(app: ReleasedApp | null): StartInputField[] {
       name: String(f.name),
       type: String(f.type ?? 'string'),
       value: f.value == null ? '' : String(f.value),
+      required: f.required === true,
     }))
 }
 
@@ -56,12 +60,13 @@ function mergeStartFieldsFromSavedInputs(base: StartInputField[], inputs: unknow
   })
 }
 
-function mapPlazaHistoryToChat(rows: PlazaChatMessage[], conversation: string, harness: boolean): ChatMessage[] {
+export function mapPlazaHistoryToChat(rows: PlazaChatMessage[], conversation: string, harness: boolean): ChatMessage[] {
   if (rows.some(row => (row.conversation_id && row.conversation_id !== conversation) ||
-    (harness && row.include_steps !== undefined && typeof row.include_steps !== 'boolean'))) throw new Error('会话不匹配')
+    !validAttachments(row.attachments) || (harness && row.include_steps !== undefined && typeof row.include_steps !== 'boolean'))) throw new Error('会话不匹配')
   return rows.map((m) => ({
     runId: harness && typeof m.run_id === 'string' ? m.run_id : undefined,
     includeSteps: m.include_steps,
+    attachments: m.role === 'user' ? m.attachments : undefined,
     id: m.id,
     role: m.role === 'assistant' ? 'assistant' : 'user',
     content: harness && m.role === 'assistant' ? publicText(m.content) : m.content ?? '',
@@ -70,23 +75,23 @@ function mapPlazaHistoryToChat(rows: PlazaChatMessage[], conversation: string, h
 }
 
 // Keep a single user/assistant pair while the authenticated history catches up.
-function withTurn(rows: ChatMessage[], runId: string, query: string, answer: string, includeSteps?: boolean,
-  source: 'run' | 'history' | 'step' = 'run') {
+export function withTurn(rows: ChatMessage[], runId: string, query: string, answer: string, includeSteps?: boolean,
+  source: 'run' | 'history' | 'step' = 'run', attachments?: ChatAttachment[]) {
   const next = [...rows]
   let user = next.findIndex(row => row.runId === runId && row.role === 'user')
   if (user < 0 && source === 'history') {
     // Legacy messages had no run ID. Only associate an exact, trailing turn.
     const index = next.length - (next[next.length - 1]?.role === 'assistant' ? 2 : 1)
     const row = next[index]
-    if (row?.role === 'user' && !row.runId && row.content === query &&
+    if (query && !attachments?.length && !row?.attachments?.length && row?.role === 'user' && !row.runId && row.content === query &&
       (!next[index + 1] || next[index + 1].content === answer)) {
       next[index] = { ...row, runId, includeSteps }
       user = index
-    } else if (answer && next.length) return rows
+    } else if (answer && next.length && !attachments?.length) return rows
   }
   if (user < 0) {
     user = next.length
-    next.push({ id: runId + '-user', role: 'user', content: query, runId, includeSteps })
+    next.push({ id: runId + '-user', role: 'user', content: query, runId, includeSteps, attachments })
   }
   const reply = next[user + 1]
   if (answer && !(reply?.role === 'assistant' && (reply.runId === runId || (!reply.runId && reply.content === answer)))) {
@@ -109,6 +114,10 @@ interface Props {
   app: ReleasedApp
   userName: string
   active: boolean
+  refresh: () => void
+  refreshing: boolean
+  refreshError: string
+  refreshVersion: number
   mobile: boolean
   collapsed: boolean
   historyTarget: HTMLDivElement | null
@@ -118,7 +127,7 @@ interface Props {
 }
 
 export default function PlazaChat({
-  app, userName, active, mobile, collapsed, historyTarget, onShowDirectory, onHideDirectory, report,
+  app, userName, active, mobile, collapsed, refresh, refreshing, refreshVersion, refreshError, historyTarget, onShowDirectory, onHideDirectory, report,
 }: Props) {
   const { app_id: appId, workspace_id: workspaceId } = app
   const appName = app.name?.trim() || '智能体'
@@ -129,14 +138,23 @@ export default function PlazaChat({
   const Icon = harness ? Bot : Workflow
   const task = useHarnessRun(workspaceId, appId, harness ? 'plaza' : null)
   const [streaming, setRunning] = useState(false)
-  const running = streaming || task.active || task.busy
   const runningRef = useRef(false)
   const [conversationId, setConversationId] = useState('')
   const personal = usePersonalSkills(workspaceId, appId, conversationId, harness && active)
-  const menu = useWorkflows(workspaceId, appId, 'menu', harness && active)
+  const menu = useWorkflows(workspaceId, appId, 'menu', harness && active, refreshVersion)
   const workflow = useManualWorkflow(menu.items)
   const direct = workflow.choice?.mode === 'direct'
-  const blocked = (personal.blocked && !direct) || (!!workflow.choice && !workflow.current)
+  const attachments = useAttachmentDraft(workspaceId, appId, 'plaza', !task.denied, active)
+  const running = streaming || task.active || task.busy || attachments.uploading
+  const fileInput = useRef<HTMLInputElement>(null)
+  const [fileNotice, setFileNotice] = useState<'all' | 'image' | 'document'>()
+  const access = plazaFileAccess(app, workflow.choice, workflow.current, menu.items)
+  const acceptedTypes = access.image ? documentExtensions : access.document ? imageFormats : [...imageFormats, ...documentExtensions]
+  const pickerHint = access.all || (access.image ? documentHint : access.document ? imageHint : fileHint)
+  const kind = (file: File) => documentFile(file) ? 'document' : 'image'
+  const mismatch = attachments.rows.find(row => access[kind(row.file)])
+  const fileReason = mismatch ? access[kind(mismatch.file)] : fileNotice ? access[fileNotice] : ''
+  const canSend = !!input.trim() || attachments.rows.length > 0
   const slash = harness && /^\/[^\s/]*$/.test(input) ? input.slice(1) : undefined
   const [title, setTitle] = useState('')
   const [historyRevision, setHistoryRevision] = useState(0)
@@ -144,6 +162,8 @@ export default function PlazaChat({
   const [drawer, setDrawer] = useState(false)
   const defaultFields = useMemo(() => extractStartInputFields(app), [app])
   const [fields, setFields] = useState(defaultFields)
+  const missingField = !harness && attachments.rows.length > 0 && missingAttachmentInput(fields)
+  const blocked = attachments.blocked || !!mismatch || !!missingField || (personal.blocked && !direct) || (!!workflow.choice && !workflow.current)
   const [editing, setEditing] = useState<StartInputField[] | null>(null)
   const release = `${app.id}:${app.last_release_at ?? ''}`
   const fieldRelease = useRef(release)
@@ -163,7 +183,8 @@ export default function PlazaChat({
   const scrollRef = useRef<HTMLDivElement>(null)
   const savedScroll = useRef(0)
   const listRef = useRef<HTMLElement>(null)
-  const showMessages = !opening && (messages.length > 0 || task.active || !!task.run || !!task.error || !!task.submitting)
+  const submitting = task.submitting !== undefined
+  const showMessages = !opening && (messages.length > 0 || task.active || !!task.run || !!task.error || submitting)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const followLatest = useRef(true)
   const prependSnap = useRef<{ height: number; top: number } | null>(null)
@@ -175,23 +196,24 @@ export default function PlazaChat({
   const finished = task.run && !isActive(task.run)
   const runQuery = task.run?.query
   const includeSteps = task.run?.include_steps
-  const preview = task.active && !task.submitting ? plazaReplyPreview(task.run) : undefined
+  const runImages = task.run?.attachments
+  const preview = task.active && !submitting ? plazaReplyPreview(task.run) : undefined
   const finalAnswer = task.run?.status === 'succeeded' ? publicText(task.run.answer) : ''
   // 预览只用于本次渲染，步骤变化时自动撤回，不写入消息或触发历史同步。
-  const visibleMessages: ChatMessage[] = task.submitting ? [
-    ...messages, { id: 'submitting', role: 'user', content: task.submitting }, { id: 'waiting', role: 'assistant', content: '' },
-  ] : preview && runId && runQuery
-    ? withTurn(messages, runId, runQuery, preview.text, includeSteps, preview.position !== undefined ? 'step' : 'run')
+  const visibleMessages: ChatMessage[] = submitting ? [
+    ...messages, { id: 'submitting', role: 'user', content: task.submitting ?? '', attachments: attachments.receipts }, { id: 'waiting', role: 'assistant', content: '' },
+  ] : preview && runId && runQuery !== undefined
+    ? withTurn(messages, runId, runQuery, preview.text, includeSteps, preview.position !== undefined ? 'step' : 'run', runImages)
     : messages
   useLayoutEffect(() => {
-    if (!runId || !runConversation || !runQuery) return
+    if (!runId || !runConversation || runQuery === undefined) return
     setConversationId(runConversation)
-    setMessages(prev => withTurn(prev, runId, runQuery, finalAnswer, includeSteps))
-  }, [runId, runConversation, runQuery, finalAnswer, includeSteps])
+    setMessages(prev => withTurn(prev, runId, runQuery, finalAnswer, includeSteps, 'run', runImages))
+  }, [runId, runConversation, runQuery, finalAnswer, includeSteps, runImages])
 
   const deny = task.deny
   useEffect(() => {
-    if (!runId || !runConversation || !runQuery) return
+    if (!runId || !runConversation || runQuery === undefined) return
     let ignore = false
     setHistoryRevision(n => n + 1)
     workspaceApi.getPlazaConversation(workspaceId, appId, runConversation, { per_page: PLAZA_MESSAGES_PER_PAGE })
@@ -201,10 +223,10 @@ export default function PlazaChat({
         if (conversation?.id !== runConversation || (conversation.workspace_id && conversation.workspace_id !== workspaceId) ||
           (conversation.app_id && conversation.app_id !== appId)) return deny()
         const rows = mapPlazaHistoryToChat(data.data.messages ?? [], runConversation, true)
-        setTitle(conversation.title || runQuery)
+        setTitle(conversation.title || runQuery || attachmentTitle(runImages))
         // History can commit slightly ahead of the terminal stream frame.
         const visible = finished ? rows : rows.filter(m => m.runId !== runId || m.role === 'user')
-        const turn = withTurn(visible, runId, runQuery, finalAnswer, includeSteps, 'history')
+        const turn = withTurn(visible, runId, runQuery, finalAnswer, includeSteps, 'history', runImages)
         setMessages(previous => {
           const first = previous.findIndex(m => m.id === turn[0]?.id)
           return first > 0 ? [...previous.slice(0, first), ...turn] : turn
@@ -218,7 +240,7 @@ export default function PlazaChat({
         setError('暂时无法同步历史消息，请稍后重新打开此对话。')
       })
     return () => { ignore = true }
-  }, [workspaceId, appId, runId, runConversation, finished, runQuery, finalAnswer, includeSteps, deny])
+  }, [workspaceId, appId, runId, runConversation, finished, runQuery, finalAnswer, includeSteps, runImages, deny])
 
   const hasOptions = workflow.choice || task.policy || personal.hasChanges ||
     fields.some((field, i) => field.value !== defaultFields[i]?.value)
@@ -228,7 +250,7 @@ export default function PlazaChat({
   else if (status === 'paused') state = 'paused'
   else if (running) state = 'running'
   else if (error || task.error || messages[messages.length - 1]?.runError || (finished && status !== 'succeeded')) state = 'attention'
-  else if (input.trim()) state = 'draft'
+  else if (input.trim() || attachments.rows.length) state = 'draft'
   else if (opening || conversationId || showMessages) state = 'conversation'
   else if (hasOptions) state = 'draft'
 
@@ -285,6 +307,8 @@ export default function PlazaChat({
   }, [showMessages, active])
 
   function resetHistoryLoad() {
+    attachments.reset()
+    setFileNotice(undefined)
     if (harness) { task.clear(); personal.reset(); workflow.reset(); menu.retry() }
     historyVersion.current++
     prependSnap.current = null
@@ -311,7 +335,9 @@ export default function PlazaChat({
   async function openConversation(row: PlazaChatConversation) {
     if (running || opening) return
     if (row.id === conversationId) { setDrawer(false); return }
-    resetHistoryLoad()
+    // A failed history request must leave the current text and files together.
+    setDrawer(false)
+    setError('')
     setOpening(true)
     try {
       const { data } = await workspaceApi.getPlazaConversation(workspaceId, appId, row.id, {
@@ -322,6 +348,7 @@ export default function PlazaChat({
       if (!conv || conv.id !== row.id || (conv.workspace_id && conv.workspace_id !== workspaceId) ||
         (conv.app_id && conv.app_id !== appId)) throw new Error('无法读取该会话')
       const rows = mapPlazaHistoryToChat(payload.messages ?? [], row.id, harness)
+      resetHistoryLoad()
       setConversationId(conv.id)
       setTitle(conv.title?.trim() || '未命名会话')
       setInput('')
@@ -378,31 +405,60 @@ export default function PlazaChat({
     if (!nearBottom && !olderError && el.scrollTop < STREAM_SCROLL_TOP_THRESHOLD_PX) void loadOlder()
   }
 
-  async function send() {
-    const text = input.trim()
-    if (!active || !text || runningRef.current || running || opening) return
-    if (harness) {
-      setError('')
-      followLatest.current = true
-      if (slash != null || blocked) return
-      await task.submit(text, {
-        conversation: conversationId, workflow: workflow.choice,
-        skills: direct ? { skip_personal_skills: true } : personal.choices,
-        onConflict: () => { personal.reload(); menu.retry() },
-        onAccepted: () => { setInput(''); personal.reset(); workflow.reset() },
-      })
+  function pickFiles() {
+    if (running || opening || !active || attachments.rows.length >= maxAttachments) return
+    if (access.all) setFileNotice('all')
+    else fileInput.current?.click()
+  }
+
+  function selectFiles(files: File[]) {
+    if (running || opening || !active || !files.length) return
+    if (access.all) {
+      setFileNotice('all')
       return
     }
+    const disallowed = files.find(file => access[kind(file)])
+    if (files.every(file => !fileSelectionError([file])) && disallowed) {
+      setFileNotice(kind(disallowed))
+      return
+    }
+    setFileNotice(undefined)
+    void attachments.append(files)
+  }
+
+  async function send() {
+    const text = input.trim()
+    if (!active || !canSend || blocked || runningRef.current || running || opening || slash != null || task.denied) return
     runningRef.current = true
-    setRunning(true)
+    setFileNotice(undefined)
     setError('')
-    followLatest.current = true
-    if (!conversationId) setTitle(text)
+    try {
+      const prepared = await attachments.prepare()
+      if (!prepared) return
+      followLatest.current = true
+      if (!harness) {
+        await sendWorkflow(text, prepared.receipts, prepared.refs)
+        return
+      }
+      await task.submit(text, {
+        conversation: conversationId, workflow: workflow.choice, attachments: prepared.refs,
+        skills: direct ? { skip_personal_skills: true } : personal.choices,
+        onConflict: () => { personal.reload(); menu.retry() },
+        onAccepted: () => { attachments.reset(); setInput(''); personal.reset(); workflow.reset() },
+      })
+    } finally {
+      runningRef.current = false
+    }
+  }
+
+  async function sendWorkflow(text: string, receipts: ChatAttachment[], refs: AttachmentRef[] | undefined) {
+    setRunning(true)
+    if (!conversationId) setTitle(text || attachmentTitle(receipts))
     const sentAt = new Date().toISOString()
     const assistantId = `${Date.now()}-a`
     setMessages((prev) => [
       ...prev,
-      { id: `${Date.now()}-u`, role: 'user', content: text, sentAt },
+      { id: `${Date.now()}-u`, role: 'user', content: text, attachments: receipts, sentAt },
       { id: assistantId, role: 'assistant', content: '', sentAt },
     ])
     setInput('')
@@ -411,15 +467,31 @@ export default function PlazaChat({
       setMessages((prev) => prev.map((msg) => msg.id === assistantId ? update(msg) : msg))
     }
 
+    let confirmedConversation = conversationId
+    function restoreDraft(interrupted: boolean, accepted = false) {
+      if (refs) {
+        setInput(text)
+        // The server can bind files before the first SSE node arrives.
+        // Never reuse possibly bound IDs to start a second conversation.
+        if ((accepted || interrupted) && !confirmedConversation) attachments.requireReupload()
+      }
+      return interrupted ? '未确认运行结果，请先查看历史对话，避免重复执行。' : ''
+    }
+
     try {
       stream.current = new AbortController()
       const response = await workspaceApi.runReleasedApp(workspaceId, appId, {
         query: text,
+        attachments: refs,
         conversation_id: conversationId || undefined,
         inputs: Object.fromEntries(fields.map((field) => [field.name, field.value])),
       }, stream.current.signal)
       const result = await consumeWorkflowStream(response, {
-        onConversation: setConversationId,
+        onConversation: id => {
+          if (confirmedConversation && confirmedConversation !== id) throw new Error('会话不匹配')
+          confirmedConversation = id
+          setConversationId(id)
+        },
         onNodes: (nodes) => {
           const nodeEvents = nodes.map(({ node_id, node_type, title, status, elapsed_time }) =>
             ({ node_id, node_type, title, status, elapsed_time }),
@@ -428,14 +500,18 @@ export default function PlazaChat({
         },
         onMessage: (chunk) => updateReply((msg) => ({ ...msg, content: msg.content + chunk })),
       })
-      updateReply((msg) => result.status === 'succeeded'
-        ? { ...msg, content: msg.content || '（未返回内容）' }
-        : { ...msg, runError: result.message })
+      if (result.status === 'succeeded') {
+        attachments.reset()
+        updateReply(msg => ({ ...msg, content: msg.content || '（未返回内容）' }))
+      } else {
+        const runError = restoreDraft(!!result.interrupted, response.ok) || result.message
+        updateReply(msg => ({ ...msg, runError }))
+      }
     } catch {
-      updateReply((msg) => ({ ...msg, runError: '无法连接工作流服务，请重试' }))
+      const runError = restoreDraft(true)
+      updateReply(msg => ({ ...msg, runError }))
     } finally {
       stream.current = undefined
-      runningRef.current = false
       setRunning(false)
       setHistoryRevision((n) => n + 1)
     }
@@ -516,8 +592,8 @@ export default function PlazaChat({
                       {loadingOlder ? '加载更早消息…' : olderError ? '加载失败，点击重试' : '查看更早消息'}
                     </button>
                   )}
-                  <PlazaChatMessages messages={visibleMessages} userName={userName || '我'} appName={appName}
-                    running={streaming || !!task.submitting || !!preview}
+                  <PlazaChatMessages workspace={workspaceId} app={appId} messages={visibleMessages} userName={userName || '我'} appName={appName}
+                    running={streaming || submitting || !!preview}
                     renderRun={(id, steps) => id === runId && conversationId === runConversation
                       ? <RunProgress task={task} previewPosition={preview?.position} />
                       : steps === false ? null : <HistoricalRun key={conversationId + ':' + id} workspace={workspaceId} app={appId}
@@ -533,7 +609,22 @@ export default function PlazaChat({
                 <ArrowDown size={18} aria-hidden />
               </button>
             )}
-            <div className="plaza-composer">
+            <div className="plaza-composer" {...attachments.dropZone(running || opening, selectFiles)}>
+              {(!!attachments.rows.length || !!attachments.error || attachments.checking || !!attachments.notice) && !submitting && !streaming &&
+                <ChatAttachments draft={attachments} previewOnly canAdd={!mismatch} disabled={running || opening} />}
+              {missingField && !fileReason && <div className="plaza-file-notice" role="status">
+                <span>请先填写必填参数「{missingField}」。</span>
+                <button type="button" className="plaza-icon-btn" disabled={opening || running} onClick={() => setEditing(fields)}>填写参数</button>
+              </div>}
+              {fileReason && <div className="plaza-file-notice" role="status">
+                <span>{fileReason}{mismatch && '请移除不支持的文件，或切换工作流。'}
+                  {refreshError && '刷新失败，请稍后重试。'}</span>
+                <button type="button" className="plaza-icon-btn" disabled={refreshing} onClick={refresh}>
+                  <RefreshCw size={13} aria-hidden className={refreshing ? 'plaza-spin' : ''} />刷新智能体
+                </button>
+                {!mismatch && <button type="button" className="plaza-icon-btn" aria-label="关闭文件提示"
+                  onClick={() => setFileNotice(undefined)}><X size={14} /></button>}
+              </div>}
               <form id="plaza-message-form" onSubmit={event => { event.preventDefault(); void send() }}>
                 <textarea
                   ref={inputRef}
@@ -541,9 +632,14 @@ export default function PlazaChat({
                   className="plaza-chat-input"
                   aria-label="输入消息"
                   placeholder={!harness ? '输入消息…' : menu.items.length ? '输入消息，或输入 / 选择工作流或技能' : '输入消息，或输入 / 选择技能'}
-                  value={task.submitting ? '' : input}
+                  value={submitting ? '' : input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={(event) => {
+                    if (isFileShortcut(event)) {
+                      event.preventDefault()
+                      if (!event.repeat) pickFiles()
+                      return
+                    }
                     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
                     event.preventDefault()
                     if (!event.repeat) void send()
@@ -553,10 +649,24 @@ export default function PlazaChat({
                 />
               </form>
               <div className="plaza-composer-actions">
-                {harness && <PersonalSkills key={conversationId} state={personal} disabled={running || opening}
-                  workflow={workflow} workflowError={menu.error} retryWorkflows={menu.retry}
-                  slash={slash} clearSlash={() => { setInput(''); inputRef.current?.focus() }} />}
-                {harness && <TaskPolicy task={task} />}
+                <PlazaComposerMenu count={attachments.rows.length} disabled={running || opening}
+                  hint={pickerHint} unavailable={access.all} onFiles={pickFiles}
+                  formats={access.image ? '文档' : access.document ? '图片' : '图片和文档'}
+                  onWorkflow={harness && menu.items.length ? () => workflow.setEditing(workflow.current?.binding_id ?? '') : undefined}
+                  onParameters={fields.length ? () => setEditing(fields) : undefined} />
+                {harness && <div className="plaza-agent-actions">
+                  <PersonalSkills key={conversationId} state={personal} disabled={running || opening}
+                    workflow={workflow} workflowError={menu.error} retryWorkflows={menu.retry}
+                    slash={slash} clearSlash={() => { setInput(''); inputRef.current?.focus() }} />
+                  <TaskPolicy task={task} disabled={attachments.uploading || opening} />
+                </div>}
+                {!access.all && <input type="file" ref={fileInput} multiple hidden
+                  accept={acceptedTypes.join(',')}
+                  disabled={opening || running}
+                  onChange={event => {
+                    selectFiles(Array.from(event.target.files ?? []))
+                    event.target.value = ''
+                  }} />}
                 {fields.length > 0 && (
                   <button type="button" className="plaza-icon-btn plaza-parameter-button" onClick={() => setEditing(fields)}
                     disabled={opening || running} aria-label="对话参数" title="对话参数" aria-haspopup="dialog">
@@ -564,13 +674,16 @@ export default function PlazaChat({
                   </button>
                 )}
                 {!harness && fields.length === 0 && <span className="plaza-workflow-label"><Workflow size={15} aria-hidden />工作流</span>}
-                <button type="submit" form="plaza-message-form" className="plaza-send" disabled={!input.trim() || running || opening || slash != null || blocked}
-                  aria-label={running ? '生成中' : '发送'} title={running ? '生成中…' : '发送'}>
+                <button type="submit" form="plaza-message-form" className="plaza-send" disabled={!canSend || running || opening || slash != null || blocked}
+                  aria-label={attachments.uploading ? '上传附件中' : running ? '生成中' : '发送'}
+                  title={attachments.uploading ? '上传附件中…' : running ? '生成中…' : '发送'}>
                   {running ? <LoaderCircle size={18} className="plaza-spin" aria-hidden /> : <ArrowUp size={21} aria-hidden />}
                 </button>
               </div>
             </div>
-            <div className="plaza-shortcuts">Enter 发送<span>Shift + Enter 换行</span></div>
+            <div className="plaza-shortcuts">Enter 发送<span>Shift + Enter 换行</span>
+              {!running && attachments.rows.length > attachments.receipts.length && <span>发送时上传附件</span>}
+            </div>
           </footer>
           {welcome && (mobile || collapsed) && <RecentConversations {...historyProps} onShowAll={() => setDrawer(true)} />}
         </div>

@@ -3,9 +3,12 @@ import { Check, ChevronDown, CircleCheck, CircleX, Copy, Lightbulb, LoaderCircle
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { WorkflowRunNode } from '@/api/workflow'
+import { AttachmentHistory } from '@/components/ChatAttachments'
+import type { ChatAttachment } from '@/api/chatAttachments'
 import { showToast } from '@/utils/toast'
 
 export type ChatMessage = {
+  attachments?: ChatAttachment[]
   id: string
   runId?: string
   includeSteps?: boolean
@@ -165,12 +168,14 @@ function AssistantBody({ content, thinking, isThinking, stepPreview }: ReturnTyp
 }
 
 interface MessageProps {
+  workspace?: string
+  app?: string
   message: ChatMessage
   name: string
   generating: boolean
 }
 
-const Message = memo(function Message({ message, name, generating }: MessageProps) {
+const Message = memo(function Message({ message, name, generating, workspace, app }: MessageProps) {
   const user = message.role === 'user'
   const time = formatPlazaMessageTime(message.sentAt)
   const parsed = useMemo(() => parseRedactedThinking(message.content), [message.content])
@@ -189,7 +194,10 @@ const Message = memo(function Message({ message, name, generating }: MessageProp
           {!user && !generating && !message.stepPreview && parsed.content.trim() && <CopyReply content={parsed.content} />}
         </header>
         {user ? (
-          <div className="plaza-user-text">{message.content}</div>
+          <>
+            {workspace && app && <AttachmentHistory workspace={workspace} app={app} attachments={message.attachments} />}
+            {message.content && <div className="plaza-user-text">{message.content}</div>}
+          </>
         ) : (
           <>
             {nodes.length > 0 && (
@@ -210,6 +218,8 @@ const Message = memo(function Message({ message, name, generating }: MessageProp
 })
 
 interface Props {
+  workspace?: string
+  app?: string
   messages: ChatMessage[]
   appName: string
   userName: string
@@ -217,7 +227,7 @@ interface Props {
   renderRun?: (runId: string, includeSteps?: boolean) => ReactNode
 }
 
-export default function PlazaChatMessages({ messages, appName, userName, running, renderRun }: Props) {
+export default function PlazaChatMessages({ messages, appName, userName, running, renderRun, workspace, app }: Props) {
   const today = messageCalendarKey(new Date().toISOString())
   return messages.map((message, index) => {
     const day = messageCalendarKey(message.sentAt)
@@ -228,6 +238,7 @@ export default function PlazaChatMessages({ messages, appName, userName, running
           <div className="plaza-day" role="separator">{day === today ? '今天' : formatPlazaDateDividerLabel(day)}</div>
         )}
         <Message
+          workspace={workspace} app={app}
           message={message}
           name={message.role === 'user' ? userName : appName}
           generating={running && index === messages.length - 1}

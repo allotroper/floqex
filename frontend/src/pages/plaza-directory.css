@@ -85,7 +85,7 @@
   margin-inline: -11px;
 }
 .plaza-entries h3 { margin: 6px 10px 7px; font-size: 12px; color: var(--color-text-muted); font-weight: 500; }
-.plaza-entry + h3 { margin-top: 16px; }
+:is(.plaza-entry, .plaza-history-slot) + h3 { margin-top: 16px; }
 .plaza-entry {
   position: relative;
   border-radius: 12px;

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { ArrowRight, History, LoaderCircle, MessageSquare, X } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { ArrowRight, ChevronDown, History, LoaderCircle, MessageSquare, X } from 'lucide-react'
 import { workspaceApi, type PlazaChatConversation, type PlazaConversationsData } from '@/api/workspace'
 import { getApiErrorMessage } from '@/api/client'
 import './plaza-history.css'
@@ -140,6 +140,46 @@ function HistoryStatus({ history }: Pick<Props, 'history'>) {
   if (hasMore) return <button className="plaza-history-action" type="button" onClick={loadMore}>加载更多</button>
   if (!conversations.length) return <p className="plaza-history-hint"><History size={18} aria-hidden />暂无历史对话</p>
   return null
+}
+
+const DIRECTORY_LIMIT = 4
+
+export function DirectoryHistory({ history, conversationId, disabled, onOpen, onShowAll }: Omit<Props, 'onHide'> & {
+  onShowAll: () => void
+}) {
+  const [expanded, setExpanded] = useState(true)
+  const listId = useId()
+  const section = useRef<HTMLElement>(null)
+  const rows = history.conversations.slice(0, DIRECTORY_LIMIT)
+  const selected = history.conversations.findIndex(row => row.id === conversationId)
+  if (selected >= DIRECTORY_LIMIT) rows[DIRECTORY_LIMIT - 1] = history.conversations[selected]
+  const more = history.hasMore || history.conversations.length > DIRECTORY_LIMIT
+
+  useEffect(() => {
+    if (expanded) section.current?.scrollIntoView({ block: 'nearest' })
+  }, [expanded, rows.length])
+
+  return (
+    <section className="plaza-directory-history" ref={section} aria-label="历史会话">
+      <div className="plaza-directory-history-bar">
+        <button className="plaza-history-toggle" type="button" onClick={() => setExpanded(value => !value)}
+          aria-expanded={expanded} aria-controls={listId}>
+          <ChevronDown size={14} aria-hidden />历史会话
+        </button>
+        {expanded && more && (
+          <button type="button" className="plaza-recent-all" onClick={onShowAll} aria-haspopup="dialog">
+            查看全部<ArrowRight size={13} aria-hidden />
+          </button>
+        )}
+      </div>
+      <div className="plaza-directory-history-list" id={listId} hidden={!expanded}>
+        {rows.map(row => (
+          <ConversationRow key={row.id} row={row} selected={row.id === conversationId} disabled={disabled} onOpen={onOpen} />
+        ))}
+        {!rows.length && <HistoryStatus history={history} />}
+      </div>
+    </section>
+  )
 }
 
 export default function PlazaChatHistory({ history, conversationId, disabled, onHide, onOpen }: Props) {

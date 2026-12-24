@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowDown, ArrowUp, Bot, ChevronDown, History, LoaderCircle, PanelLeftOpen,
   SlidersHorizontal, SquarePen, Workflow, X,
@@ -11,7 +12,7 @@ import { agentModeLabel } from '@/utils/agentModeLabels'
 import { formatTimeAgoLabel } from '@/utils/time'
 import { plazaMode, type SessionState } from './plazaDirectory'
 import PlazaDialog from './PlazaDialog'
-import PlazaChatHistory, { RecentConversations, usePlazaHistory } from './PlazaChatHistory'
+import PlazaChatHistory, { DirectoryHistory, RecentConversations, usePlazaHistory } from './PlazaChatHistory'
 import PlazaChatMessages, { type ChatMessage } from './PlazaChatMessages'
 import { useHarnessRun } from './harness/useHarnessRun'
 import { isActive, publicText } from './harness/runStream'
@@ -110,12 +111,14 @@ interface Props {
   active: boolean
   mobile: boolean
   collapsed: boolean
+  historyTarget: HTMLDivElement | null
   onShowDirectory: () => void
+  onHideDirectory: () => void
   report: (id: string, state: SessionState | undefined, active: boolean) => void
 }
 
 export default function PlazaChat({
-  app, userName, active, mobile, collapsed, onShowDirectory, report,
+  app, userName, active, mobile, collapsed, historyTarget, onShowDirectory, onHideDirectory, report,
 }: Props) {
   const { app_id: appId, workspace_id: workspaceId } = app
   const appName = app.name?.trim() || '智能体'
@@ -437,7 +440,10 @@ export default function PlazaChat({
   const released = formatTimeAgoLabel(app.last_release_at)
   const historyProps = {
     history, disabled: running || opening,
-    onOpen: (row: PlazaChatConversation) => void openConversation(row),
+    onOpen: (row: PlazaChatConversation) => {
+      onHideDirectory()
+      void openConversation(row)
+    },
   }
   const identity = <>
     <span className="plaza-mark" data-mode={mode}><Icon size={20} aria-hidden /></span>
@@ -451,6 +457,12 @@ export default function PlazaChat({
 
   return (
     <div className="plaza-chat-main" data-mode={mode}>
+      {/* 侧栏与完整历史共用当前智能体的会话列表和打开逻辑。 */}
+      {historyTarget && !task.denied && createPortal(
+        <DirectoryHistory {...historyProps} conversationId={conversationId}
+          onShowAll={() => { onHideDirectory(); setDrawer(true) }} />,
+        historyTarget,
+      )}
       <header className="plaza-chat-header">
         {!mobile && collapsed && (
           <button className="plaza-icon-btn" type="button" aria-label="展开智能体列表" title="展开智能体列表" onClick={onShowDirectory}>
@@ -553,7 +565,7 @@ export default function PlazaChat({
             </div>
             <div className="plaza-shortcuts">Enter 发送<span>Shift + Enter 换行</span></div>
           </footer>
-          {welcome && <RecentConversations {...historyProps} onShowAll={() => setDrawer(true)} />}
+          {welcome && (mobile || collapsed) && <RecentConversations {...historyProps} onShowAll={() => setDrawer(true)} />}
         </div>
       )}
       {drawer && (

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ReleasedApp } from '@/api/workspace'
-import PlazaChatHistory, { RecentConversations, type usePlazaHistory } from '@/pages/PlazaChatHistory'
+import PlazaChatHistory, { DirectoryHistory, RecentConversations, type usePlazaHistory } from '@/pages/PlazaChatHistory'
 import { filterReleases, readDirectory, sessionActivity, workspaceReleases } from '@/pages/plazaDirectory'
 
 test('广场只把后台完成的回复标记为未读，切回后清除提醒', () => {
@@ -66,14 +66,37 @@ test('最近对话只显示前三条，历史抽屉显示全部并只标记当�
   assert.match(selected[0], /title="对话丁"/)
 })
 
-test('没有历史时隐藏最近对话，抽屉区分空列表、加载中和失败重试', () => {
+test('智能体下的历史会话默认展开，最多显示四条并保留较早的当前会话', () => {
+  const longer = { ...history, conversations: [...conversations, { ...conversations[0], id: '戊', title: '对话戊' }] }
+  const render = (data: typeof history, id = '') => renderToStaticMarkup(
+    <DirectoryHistory history={data} conversationId={id} {...controls} onShowAll={assert.fail} />,
+  )
+  const latest = render(longer)
+  assert.match(latest, /<button[^>]*aria-expanded="true"[^>]*>.*历史会话/s)
+  assert.match(latest, /对话甲.*对话乙.*对话丙.*对话丁/s)
+  assert.doesNotMatch(latest, /对话戊/)
+  assert.match(latest, /查看全部/)
+  assert.doesNotMatch(render(history), /查看全部/)
+  assert.match(render({ ...history, hasMore: true }), /查看全部/)
+
+  const current = render(longer, '戊')
+  assert.match(current, /对话甲.*对话乙.*对话丙.*对话戊/s)
+  assert.doesNotMatch(current, /对话丁/)
+  const selected = current.match(/<button[^>]*aria-current="true"[^>]*>/g) ?? []
+  assert.equal(selected.length, 1)
+  assert.match(selected[0], /title="对话戊"/)
+})
+
+test('没有历史时隐藏最近对话，侧栏和抽屉区分空列表、加载中和失败重试', () => {
   const empty = { ...history, conversations: [] }
   assert.equal(renderToStaticMarkup(<RecentConversations history={empty} {...controls} onShowAll={assert.fail} />), '')
-  const render = (state: Partial<typeof history>) => renderToStaticMarkup(<PlazaChatHistory history={{ ...empty, ...state }}
-    conversationId="" {...controls} onHide={assert.fail} />)
-  assert.match(render({}), /暂无历史对话/)
-  assert.match(render({ loading: true }), /role="status".*加载中/s)
-  const error = render({ error: '获取失败' })
-  assert.match(error, /role="alert".*获取失败.*重试/s)
-  assert.doesNotMatch(error, /暂无历史对话/)
+  for (const History of [PlazaChatHistory, DirectoryHistory]) {
+    const render = (state: Partial<typeof history>) => renderToStaticMarkup(<History history={{ ...empty, ...state }}
+      conversationId="" {...controls} onHide={assert.fail} onShowAll={assert.fail} />)
+    assert.match(render({}), /暂无历史对话/)
+    assert.match(render({ loading: true }), /role="status".*加载中/s)
+    const error = render({ error: '获取失败' })
+    assert.match(error, /role="alert".*获取失败.*重试/s)
+    assert.doesNotMatch(error, /暂无历史对话/)
+  }
 })

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   BellDot, Bot, Compass, LoaderCircle, PanelLeftClose, Pin, RefreshCw, Search, Workflow, X,
@@ -49,6 +49,7 @@ function PlazaWorkspace({ workspace, storageKey, userName }: { workspace: string
   const [mode, setMode] = useState<AgentMode>()
   const [collapsed, setCollapsed] = useState(false)
   const [drawer, setDrawer] = useState(false)
+  const [historyTarget, setHistoryTarget] = useState<HTMLDivElement | null>(null)
   const [narrow] = useState(() => window.matchMedia('(max-width: 800px)'))
   const [mobile, setMobile] = useState(narrow.matches)
   const [sessions, setSessions] = useState(new Map<string, SessionState>())
@@ -145,31 +146,34 @@ function PlazaWorkspace({ workspace, storageKey, userName }: { workspace: string
     const state = sessions.get(id)
     const label = state && (!active || state === 'running' || state === 'approval' || state === 'paused') ? activityLabel[state] : ''
     return (
-      <div key={id} className="plaza-entry" data-selected={active}>
-        <Link ref={active ? selected : undefined} to={`/plaza/apps/${id}/chat`} aria-current={active ? 'page' : undefined}
-          title={[name, app.description?.trim()].filter(Boolean).join(' · ')}
-          onClick={event => {
-            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-            if (active) event.preventDefault()
-            finishSelection()
-          }}>
-          <span className="plaza-mark" data-mode={type}><Icon size={20} aria-hidden /></span>
-          <span className="plaza-entry-copy">
-            <strong>{name}</strong>
-            <small>
-              {agentModeLabel(type)}
-              {label ? <span className="plaza-activity" data-state={state}>
-                {state === 'running' && <LoaderCircle className="plaza-spin" size={12} aria-hidden />}
-                {state === 'approval' && <BellDot size={12} aria-hidden />}{label}
-              </span> : app.creator_name && <span> · {app.creator_name}</span>}
-            </small>
-          </span>
-        </Link>
-        <button type="button" className="plaza-icon-btn plaza-pin" aria-pressed={pinned}
-          aria-label={`${pinned ? '取消置顶' : '置顶'}${name}`} title={pinned ? '取消置顶' : '置顶'} onClick={() => togglePin(id)}>
-          <Pin size={15} fill={pinned ? 'currentColor' : 'none'} aria-hidden />
-        </button>
-      </div>
+      <Fragment key={id}>
+        <div className="plaza-entry" data-selected={active}>
+          <Link ref={active ? selected : undefined} to={`/plaza/apps/${id}/chat`} aria-current={active ? 'page' : undefined}
+            title={[name, app.description?.trim()].filter(Boolean).join(' · ')}
+            onClick={event => {
+              if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+              if (active) event.preventDefault()
+              finishSelection()
+            }}>
+            <span className="plaza-mark" data-mode={type}><Icon size={20} aria-hidden /></span>
+            <span className="plaza-entry-copy">
+              <strong>{name}</strong>
+              <small>
+                {agentModeLabel(type)}
+                {label ? <span className="plaza-activity" data-state={state}>
+                  {state === 'running' && <LoaderCircle className="plaza-spin" size={12} aria-hidden />}
+                  {state === 'approval' && <BellDot size={12} aria-hidden />}{label}
+                </span> : app.creator_name && <span> · {app.creator_name}</span>}
+              </small>
+            </span>
+          </Link>
+          <button type="button" className="plaza-icon-btn plaza-pin" aria-pressed={pinned}
+            aria-label={`${pinned ? '取消置顶' : '置顶'}${name}`} title={pinned ? '取消置顶' : '置顶'} onClick={() => togglePin(id)}>
+            <Pin size={15} fill={pinned ? 'currentColor' : 'none'} aria-hidden />
+          </button>
+        </div>
+        {active && <div ref={setHistoryTarget} className="plaza-history-slot" />}
+      </Fragment>
     )
   }
 
@@ -256,7 +260,8 @@ function PlazaWorkspace({ workspace, storageKey, userName }: { workspace: string
         // 有草稿、历史或进行中任务的会话继续留在当前工作空间内，切换时不打断流式回复。
         if (!active && !sessions.has(app.app_id)) return null
         return <PlazaChat key={app.app_id} app={app} userName={userName} active={active} report={report}
-          mobile={mobile} collapsed={collapsed} onShowDirectory={showDirectory} />
+          mobile={mobile} collapsed={collapsed} onShowDirectory={showDirectory}
+          historyTarget={active ? historyTarget : null} onHideDirectory={() => setDrawer(false)} />
       })}
     </div>
   )

@@ -6,7 +6,7 @@
 
 [![Apache License 2.0](https://img.shields.io/badge/license-apache2.0-purple.svg)](LICENSE)
 
-Floqex 是面向团队的开源 AI 智能体平台，支持自托管。你可以在画布上编排工作流，也可以让多个智能体分工完成任务。发布后，团队成员打开「智能体广场」就能直接对话。
+Floqex 是面向团队的开源 AI 智能体平台，支持自托管。你可以在画布上编排工作流，也可以让多个智能体分工完成任务。发布后，团队成员打开「广场」就能直接对话。
 
 ## 两种方式构建智能体
 
@@ -25,7 +25,7 @@ Floqex 是面向团队的开源 AI 智能体平台，支持自托管。你可以
 
 | 智能体 | 知识库 | 广场对话 |
 | :---: | :---: | :---: |
-| [![智能体列表](https://atmospheremao.com/uploads/information/20260412143120393.png)](https://atmospheremao.com/uploads/information/20260412143120393.png) | [![知识库管理](https://atmospheremao.com/uploads/information/20260412143146490.png)](https://atmospheremao.com/uploads/information/20260412143146490.png) | [![智能体广场对话](https://atmospheremao.com/uploads/information/20260412142507527.png)](https://atmospheremao.com/uploads/information/20260412142507527.png) |
+| [![智能体列表](https://atmospheremao.com/uploads/information/20260412143120393.png)](https://atmospheremao.com/uploads/information/20260412143120393.png) | [![知识库管理](https://atmospheremao.com/uploads/information/20260412143146490.png)](https://atmospheremao.com/uploads/information/20260412143146490.png) | [![广场对话](https://atmospheremao.com/uploads/information/20260412142507527.png)](https://atmospheremao.com/uploads/information/20260412142507527.png) |
 
 ## 本地快速开始
 

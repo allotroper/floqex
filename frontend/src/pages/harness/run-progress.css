@@ -150,7 +150,4 @@
   .hr-dots i, .hr-output[data-writing=true]::after { animation: none; }
 }
 .hr-spin { animation:hr-rotate 1s linear infinite; color:var(--color-accent-light); }
-.plaza-tools .hr-policy { max-width:120px; }
-.plaza-tools .hr-policy .tf-select-trigger { color:var(--color-text-secondary); background:var(--color-surface); border-radius:8px; padding:7px; font-size:12px; }
-.plaza-tools .hr-policy .tf-select-arrow { margin-left:3px; }
 @keyframes hr-rotate { to { transform:rotate(360deg); } }

@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { ReleasedApp } from '@/api/workspace'
+import PlazaChatHistory, { RecentConversations, type usePlazaHistory } from '@/pages/PlazaChatHistory'
+import { filterReleases, readDirectory, sessionActivity, workspaceReleases } from '@/pages/plazaDirectory'
+
+test('广场只把后台完成的回复标记为未读，切回后清除提醒', () => {
+  assert.equal(sessionActivity('running', 'conversation', false), 'unread')
+  assert.equal(sessionActivity('unread', 'conversation', false), 'unread')
+  assert.equal(sessionActivity('unread', 'conversation', true), 'conversation')
+  assert.equal(sessionActivity('running', 'conversation', true), 'conversation')
+  assert.equal(sessionActivity('running', 'attention', false), 'attention')
+  assert.equal(sessionActivity('running', 'approval', false), 'approval')
+  assert.equal(sessionActivity('draft', 'conversation', false), 'conversation')
+  assert.equal(sessionActivity('conversation', undefined, false), undefined)
+})
+
+test('广场仅保留当前空间每个智能体的首个发布版本，分类可与名称、描述和作者搜索组合', () => {
+  const agent: ReleasedApp = { id: 'r1', app_id: '1', workspace_id: 'w', name: 'FAQ 助手', mode: 'workflow', execution_mode: 'harness', creator_name: 'Alex' }
+  const workflow: ReleasedApp = { id: 'r2', app_id: '2', workspace_id: 'w', name: '归档', mode: '', description: '整理 FAQ' }
+  const rows = workspaceReleases([
+    { ...agent, workspace_id: 'other' }, agent, { ...agent, id: 'old' }, { ...agent, app_id: '' }, workflow,
+  ], 'w')
+  assert.deepEqual(rows, [agent, workflow])
+  assert.deepEqual(filterReleases(rows, '  faq '), rows)
+  assert.deepEqual(filterReleases(rows, 'faq', 'workflow'), [workflow])
+  assert.deepEqual(filterReleases(rows, ' ALEX ', 'harness'), [agent])
+  assert.deepEqual(filterReleases(rows, '归档', 'harness'), [])
+})
+
+test('广场偏好按键读取并忽略无效 ID，数据损坏或存储不可用时使用空偏好', t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  })
+  const getItem = (key: string) => {
+    if (key === 'w1') return JSON.stringify({ last: '2', pins: ['1', null, '1', 3, '2'] })
+    if (key === 'w2') return '{"last":7,"pins":"1"}'
+    if (key === 'broken') return '{'
+    throw new Error('storage unavailable')
+  }
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem } })
+  assert.deepEqual(readDirectory('w1'), { last: '2', pins: new Set(['1', '2']) })
+  for (const key of ['w2', 'broken', 'denied']) {
+    assert.deepEqual(readDirectory(key), { last: '', pins: new Set() })
+  }
+})
+
+const controls = { disabled: false, onOpen: () => assert.fail() }
+const conversations = ['甲', '乙', '丙', '丁'].map(id => ({ id, title: '对话' + id, workspace_id: 'w', app_id: 'a' }))
+const history: ReturnType<typeof usePlazaHistory> = {
+  scope: 'w:a:1', conversations, loading: false, error: '', hasMore: false, loadMore: assert.fail, retry: assert.fail,
+}
+
+test('最近对话只显示前三条，历史抽屉显示全部并只标记当前会话', () => {
+  const recent = renderToStaticMarkup(<RecentConversations history={history} {...controls} onShowAll={assert.fail} />)
+  assert.match(recent, /查看全部.*对话甲.*对话乙.*对话丙/s)
+  assert.doesNotMatch(recent, /对话丁/)
+  const drawer = renderToStaticMarkup(<PlazaChatHistory history={{ ...history, hasMore: true }} conversationId="丁"
+    {...controls} onHide={assert.fail} />)
+  assert.match(drawer, /对话甲.*对话乙.*对话丙.*对话丁.*加载更多/s)
+  const selected = drawer.match(/<button[^>]*aria-current="true"[^>]*>/g) ?? []
+  assert.equal(selected.length, 1)
+  assert.match(selected[0], /title="对话丁"/)
+})
+
+test('没有历史时隐藏最近对话，抽屉区分空列表、加载中和失败重试', () => {
+  const empty = { ...history, conversations: [] }
+  assert.equal(renderToStaticMarkup(<RecentConversations history={empty} {...controls} onShowAll={assert.fail} />), '')
+  const render = (state: Partial<typeof history>) => renderToStaticMarkup(<PlazaChatHistory history={{ ...empty, ...state }}
+    conversationId="" {...controls} onHide={assert.fail} />)
+  assert.match(render({}), /暂无历史对话/)
+  assert.match(render({ loading: true }), /role="status".*加载中/s)
+  const error = render({ error: '获取失败' })
+  assert.match(error, /role="alert".*获取失败.*重试/s)
+  assert.doesNotMatch(error, /暂无历史对话/)
+})

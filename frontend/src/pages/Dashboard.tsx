@@ -154,7 +154,7 @@ export default function Dashboard() {
         </div>
         <h1 title={greeting + '，' + name}>{greeting}，{name}</h1>
         {workspace ? (
-          <Link className="btn btn-primary" to="/plaza">探索智能体广场 <ArrowRight size={16} /></Link>
+          <Link className="btn btn-primary" to="/plaza">进入广场 <ArrowRight size={16} /></Link>
         ) : workspaces.length ? (
           <Link className="btn btn-primary" to="/workspace" state={{ openJoin: true }}><UserPlus size={16} />加入其他空间</Link>
         ) : (

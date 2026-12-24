@@ -10,7 +10,6 @@ import Layout from '@/layouts/Layout'
 import Login from '@/pages/Login'
 import Dashboard from '@/pages/Dashboard'
 import Apps from '@/pages/Apps'
-import Plaza from '@/pages/Plaza'
 import Datasets from '@/pages/Datasets'
 import Providers from '@/pages/Providers'
 import Workspace from '@/pages/Workspace'
@@ -20,7 +19,7 @@ import DatasetCreate from '@/pages/DatasetCreate'
 import DocumentDetail from './pages/DocumentDetail'
 import Settings from '@/pages/Settings'
 
-const PlazaChat = lazy(() => import('@/pages/PlazaChat'))
+const Plaza = lazy(() => import('@/pages/Plaza'))
 const WorkflowDetail = lazy(() => import('@/pages/WorkflowDetail'))
 const HarnessDetail = lazy(() => import('@/pages/HarnessDetail'))
 const McpPage = lazy(() => import('@/pages/mcp/McpPage'))
@@ -53,7 +52,7 @@ function AppRoutes({ settings, refresh }: { settings: Bootstrap; refresh: () => 
         <Route index element={<Navigate to="/dashboard" replace />} />
         <Route path="dashboard" element={<Dashboard />} />
         <Route path="plaza" element={<Plaza />} />
-        <Route path="plaza/apps/:appId/chat" element={<PlazaChat />} />
+        <Route path="plaza/apps/:appId/chat" element={<Plaza />} />
         <Route path="apps" element={<Apps />} />
         <Route path="datasets" element={<Datasets />} />
         <Route path="mcp" element={<McpPage />} />

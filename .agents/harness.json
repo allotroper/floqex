@@ -21,6 +21,7 @@
       "tests/pages/api-management/KeyList.spec.tsx",
       "tests/api/catalog.spec.ts",
       "tests/api/workspace.spec.ts",
+      "tests/pages/Plaza.spec.tsx",
       "tests/api/workflow.spec.ts",
       "tests/pages/harness/workflowBindings.spec.ts",
       "tests/pages/harness/boardActions.spec.ts",

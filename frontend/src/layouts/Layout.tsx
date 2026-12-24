@@ -31,7 +31,7 @@ export default function Layout() {
   const workspace = workspaces.find(w => w.id === currentId)
   const active = getCurrentPage(pathname)
   const isCanvas = /\/(?:workflow|harness)\/?$/.test(pathname)
-  const isChat = active === '/plaza' && /\/chat\/?$/.test(pathname)
+  const isChat = active === '/plaza'
   const fullWidth = isCanvas || isChat
   const currentTitle = pages.find(page => page.to === active)?.title
   const name = user?.name?.trim() || '用户'
@@ -114,7 +114,11 @@ export default function Layout() {
         {menu === 'workspace' && (
           <div className="shell-popup shell-spaces">
             {workspaces.map(w => (
-              <button key={w.id} onClick={() => { close(); setCurrent(w.id) }} title={w.name}>
+              <button key={w.id} onClick={() => {
+                close()
+                if (!isChat) setCurrent(w.id)
+                else if (w.id !== currentId) setCurrent(w.id, { redirectTo: '/plaza' })
+              }} title={w.name}>
                 <span className="shell-ellipsis">{w.name}</span>
                 {w.id === currentId && <Check size={16} />}
               </button>

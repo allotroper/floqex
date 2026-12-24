@@ -214,13 +214,15 @@ export const workspaceApi = {
   deleteApp: (workspaceId: string, appId: string) =>
     api.delete<ApiResponse<unknown>>(`/v1/workspace/${workspaceId}/apps/${appId}`),
 
-  getReleasedApps: (workspaceId: string) =>
-    api.get<ApiResponse<ReleasedAppsData>>(`/v1/plaza/workspace/${workspaceId}/apps/released`),
+  getReleasedApps: (workspaceId: string, signal?: AbortSignal) =>
+    api.get<ApiResponse<ReleasedAppsData>>(`/v1/plaza/workspace/${workspaceId}/apps/released`, {
+      signal, skipErrorToast: !!signal,
+    }),
 
-  listPlazaConversations: (workspaceId: string, appId: string, page = 1, perPage = 15) =>
+  listPlazaConversations: (workspaceId: string, appId: string, page = 1, perPage = 15, signal?: AbortSignal) =>
     api.get<ApiResponse<PlazaConversationsData>>(
       `/v1/plaza/workspace/${workspaceId}/apps/${appId}/conversations`,
-      { params: { page, per_page: perPage }, skipSuccessToast: true },
+      { params: { page, per_page: perPage }, skipSuccessToast: true, skipErrorToast: true, signal },
     ),
 
   getPlazaConversation: (
@@ -232,6 +234,7 @@ export const workspaceApi = {
     api.get<ApiResponse<PlazaConversationDetailData>>(
       `/v1/plaza/workspace/${workspaceId}/apps/${appId}/conversations/${conversationId}`,
       {
+        skipErrorToast: true,
         params: {
           per_page: opts?.per_page ?? 30,
           ...(opts?.before_id ? { before_id: opts.before_id } : {}),
@@ -239,8 +242,8 @@ export const workspaceApi = {
       },
     ),
 
-  runReleasedApp: (workspaceId: string, appId: string, body: { query: string; conversation_id?: string; inputs?: Record<string, unknown> }) =>
-    postStream(`/v1/plaza/workspace/${workspaceId}/apps/${appId}/run`, body),
+  runReleasedApp: (workspaceId: string, appId: string, body: { query: string; conversation_id?: string; inputs?: Record<string, unknown> }, signal?: AbortSignal) =>
+    postStream(`/v1/plaza/workspace/${workspaceId}/apps/${appId}/run`, body, signal),
 
   getDatasets: (workspaceId: string, page = 1, perPage = 10, options?: DatasetListOptions) =>
     api.get<ApiResponse<DatasetsData>>(`/v1/workspace/${workspaceId}/datasets`, {

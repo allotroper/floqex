@@ -71,6 +71,7 @@ export function usePersonalSkills(workspace: string, app: string, conversation: 
   }
   return {
     rows, catalog, chosen, active, choose, error, reset, loading, client,
+    hasChanges: selected.length > 0 || skipped.length > 0,
     setRevoking, revoked: (id: string) => {
       setSelected(prev => prev.filter(row => row.skill_id !== id))
       setSkipped(prev => prev.filter(item => item !== id))

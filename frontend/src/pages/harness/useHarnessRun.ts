@@ -84,7 +84,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
     setDenied(lostAccess)
   }, [key])
 
-  const deny = useCallback(() => forget(bookmark, '此对话已不可访问，请返回广场。', true), [bookmark, forget])
+  const deny = useCallback(() => forget(bookmark, '此对话已不可访问，请新建对话或切换智能体。', true), [bookmark, forget])
 
   useEffect(() => {
     if (!bookmark || !active || !key || busy) return

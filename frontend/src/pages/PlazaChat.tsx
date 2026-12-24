@@ -1,16 +1,17 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Link, useParams } from 'react-router-dom'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowDown, ArrowLeft, ArrowUp, Bot, ChevronRight, History, LoaderCircle, PanelLeftOpen,
-  SlidersHorizontal, Sparkles, SquarePen, X,
+  ArrowDown, ArrowUp, Bot, ChevronDown, History, LoaderCircle, PanelLeftOpen,
+  SlidersHorizontal, SquarePen, Workflow, X,
 } from 'lucide-react'
 import { consumeWorkflowStream } from '@/api/workflow'
-import { useAuth } from '@/contexts/AuthContext'
-import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { workspaceApi, type PlazaChatConversation, type PlazaChatMessage, type ReleasedApp } from '@/api/workspace'
 import { getApiErrorMessage } from '@/api/client'
 import { harnessFailure } from '@/api/harness'
-import PlazaChatHistory from './PlazaChatHistory'
+import { agentModeLabel } from '@/utils/agentModeLabels'
+import { formatTimeAgoLabel } from '@/utils/time'
+import { plazaMode, type SessionState } from './plazaDirectory'
+import PlazaDialog from './PlazaDialog'
+import PlazaChatHistory, { RecentConversations, usePlazaHistory } from './PlazaChatHistory'
 import PlazaChatMessages, { type ChatMessage } from './PlazaChatMessages'
 import { useHarnessRun } from './harness/useHarnessRun'
 import { isActive, publicText } from './harness/runStream'
@@ -103,84 +104,61 @@ function oldestPersistedMessageIdForBefore(msgs: ChatMessage[]): string {
   return ''
 }
 
-export default function PlazaChat() {
-  const { currentId } = useWorkspace()
-  const { appId = '' } = useParams()
-  const { user } = useAuth()
-  const [app, setApp] = useState<ReleasedApp | null>(null)
-  const [error, setError] = useState('')
-  const [retry, setRetry] = useState(0)
-
-  useEffect(() => {
-    if (!currentId || !appId) return
-    let ignore = false
-    setError('')
-    setApp(null)
-    workspaceApi.getReleasedApps(currentId)
-      .then(({ data }) => {
-        if (ignore) return
-        const target = data.data?.apps?.find((item) => item.app_id === appId && item.workspace_id === currentId)
-        if (!target) throw new Error('未找到该智能体，请确认它已发布。')
-        setApp(target)
-      })
-      .catch((err) => {
-        if (!ignore) setError(getApiErrorMessage(err, '加载智能体失败'))
-      })
-    return () => { ignore = true }
-  }, [currentId, appId, retry])
-
-  if (!currentId || !app || app.app_id !== appId || app.workspace_id !== currentId) {
-    return (
-      <div className="plaza-chat-state">
-        {!currentId ? <p>请先选择工作空间</p> : error ? (
-          <>
-            <p role="alert">{error}</p>
-            <button type="button" className="btn btn-secondary" onClick={() => setRetry(retry + 1)}>重新加载</button>
-          </>
-        ) : <p role="status">加载中…</p>}
-        <Link to="/plaza"><ArrowLeft size={15} aria-hidden />返回广场</Link>
-      </div>
-    )
-  }
-
-  return (
-    <ChatSession key={`${user?.id}:${currentId}:${appId}`} app={app} userName={user?.name?.trim() || ''} />
-  )
+interface Props {
+  app: ReleasedApp
+  userName: string
+  active: boolean
+  mobile: boolean
+  collapsed: boolean
+  onShowDirectory: () => void
+  report: (id: string, state: SessionState | undefined, active: boolean) => void
 }
 
-function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) {
+export default function PlazaChat({
+  app, userName, active, mobile, collapsed, onShowDirectory, report,
+}: Props) {
   const { app_id: appId, workspace_id: workspaceId } = app
   const appName = app.name?.trim() || '智能体'
   const [input, setInput] = useState('')
   const [messages, setMessages] = useState<ChatMessage[]>([])
-  const harness = (app.execution_mode ?? app.mode) === 'harness'
+  const mode = plazaMode(app)
+  const harness = mode === 'harness'
+  const Icon = harness ? Bot : Workflow
   const task = useHarnessRun(workspaceId, appId, harness ? 'plaza' : null)
   const [streaming, setRunning] = useState(false)
   const running = streaming || task.active || task.busy
   const runningRef = useRef(false)
   const [conversationId, setConversationId] = useState('')
-  const personal = usePersonalSkills(workspaceId, appId, conversationId, harness)
-  const menu = useWorkflows(workspaceId, appId, 'menu', harness)
+  const personal = usePersonalSkills(workspaceId, appId, conversationId, harness && active)
+  const menu = useWorkflows(workspaceId, appId, 'menu', harness && active)
   const workflow = useManualWorkflow(menu.items)
   const direct = workflow.choice?.mode === 'direct'
   const blocked = (personal.blocked && !direct) || (!!workflow.choice && !workflow.current)
   const slash = harness && /^\/[^\s/]*$/.test(input) ? input.slice(1) : undefined
   const [title, setTitle] = useState('')
   const [historyRevision, setHistoryRevision] = useState(0)
-  const [collapsed, setCollapsed] = useState(false)
+  const history = usePlazaHistory(workspaceId, appId, historyRevision, active && !task.denied)
   const [drawer, setDrawer] = useState(false)
-  const narrow = useMemo(() => window.matchMedia('(max-width: 800px)'), [])
-  const [mobile, setMobile] = useState(narrow.matches)
   const defaultFields = useMemo(() => extractStartInputFields(app), [app])
   const [fields, setFields] = useState(defaultFields)
-  const [editing, setEditing] = useState<StartInputField[] | null>(defaultFields.length ? defaultFields : null)
+  const [editing, setEditing] = useState<StartInputField[] | null>(null)
+  const release = `${app.id}:${app.last_release_at ?? ''}`
+  const fieldRelease = useRef(release)
+  useLayoutEffect(() => {
+    if (fieldRelease.current === release) return
+    fieldRelease.current = release
+    setFields(defaultFields)
+    setEditing(null)
+  }, [release, defaultFields])
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
   const [hasMore, setHasMore] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [olderError, setOlderError] = useState('')
   const [away, setAway] = useState(false)
+  const stream = useRef<AbortController>()
   const scrollRef = useRef<HTMLDivElement>(null)
+  const savedScroll = useRef(0)
   const listRef = useRef<HTMLElement>(null)
   const showMessages = !opening && (messages.length > 0 || task.active || !!task.run || !!task.error || !!task.submitting)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -232,21 +210,37 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     return () => { ignore = true }
   }, [workspaceId, appId, runId, runConversation, finished, runQuery, finalAnswer, includeSteps, deny])
 
-  useEffect(() => {
-    const resize = () => {
-      setMobile(narrow.matches)
+  const hasOptions = workflow.choice || task.policy || personal.hasChanges ||
+    fields.some((field, i) => field.value !== defaultFields[i]?.value)
+  const status = task.run?.status
+  let state: SessionState | undefined
+  if (status === 'waiting_approval') state = 'approval'
+  else if (status === 'paused') state = 'paused'
+  else if (running) state = 'running'
+  else if (error || task.error || messages[messages.length - 1]?.runError || (finished && status !== 'succeeded')) state = 'attention'
+  else if (input.trim()) state = 'draft'
+  else if (opening || conversationId || showMessages) state = 'conversation'
+  else if (hasOptions) state = 'draft'
+
+  useLayoutEffect(() => { report(appId, task.denied ? undefined : state, active) }, [appId, state, task.denied, active, report])
+  useEffect(() => () => stream.current?.abort(), [])
+  useLayoutEffect(() => {
+    if (!active) {
       setDrawer(false)
+      setEditing(null)
+      return
     }
-    narrow.addEventListener('change', resize)
-    return () => narrow.removeEventListener('change', resize)
-  }, [narrow])
+    const el = scrollRef.current
+    if (el && !followLatest.current) el.scrollTop = savedScroll.current
+    if (!mobile) inputRef.current?.focus({ preventScroll: true })
+  }, [active, mobile])
 
   useLayoutEffect(() => {
     const field = inputRef.current
     if (!field) return
     field.style.height = 'auto'
     field.style.height = `${field.scrollHeight}px`
-  }, [input])
+  }, [input, active, opening])
 
   function goToLatest() {
     const el = scrollRef.current
@@ -265,7 +259,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     } else if (followLatest.current) {
       goToLatest()
     }
-  }, [messages, opening, task.run, task.submitting])
+  }, [messages, opening, task.run, task.submitting, active])
 
   // 图片加载、输入框增高或窗口缩放时，仅在用户正阅读最新消息时跟随底部。
   useLayoutEffect(() => {
@@ -278,7 +272,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     observer.observe(scroll)
     observer.observe(list)
     return () => observer.disconnect()
-  }, [showMessages])
+  }, [showMessages, active])
 
   function resetHistoryLoad() {
     if (harness) { task.clear(); personal.reset(); workflow.reset(); menu.retry() }
@@ -301,12 +295,12 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     setHasMore(false)
     setInput('')
     setFields(defaultFields)
-    if (defaultFields.length) setEditing(defaultFields)
-    else inputRef.current?.focus()
+    inputRef.current?.focus()
   }
 
   async function openConversation(row: PlazaChatConversation) {
     if (running || opening) return
+    if (row.id === conversationId) { setDrawer(false); return }
     resetHistoryLoad()
     setOpening(true)
     try {
@@ -344,7 +338,9 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
       })
       // 切换会话后，旧页不能再插到新对话前面。
       if (version !== historyVersion.current) return
-      if (data.data?.conversation?.id !== conversationId) throw new Error('无法读取历史消息')
+      const conv = data.data?.conversation
+      if (conv?.id !== conversationId || (conv.workspace_id && conv.workspace_id !== workspaceId) ||
+        (conv.app_id && conv.app_id !== appId)) throw new Error('无法读取历史消息')
       const seen = new Set(messages.map((m) => m.id))
       const older = mapPlazaHistoryToChat(data.data.messages ?? [], conversationId, harness).filter((m) => !seen.has(m.id))
       setHasMore(!!data.data.has_more && older.length > 0)
@@ -365,6 +361,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
   function onScroll() {
     const el = scrollRef.current
     if (!el || opening) return
+    savedScroll.current = el.scrollTop
     const nearBottom = el.scrollHeight - el.clientHeight - el.scrollTop < 64
     followLatest.current = nearBottom
     setAway(!nearBottom)
@@ -373,7 +370,7 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
 
   async function send() {
     const text = input.trim()
-    if (!text || runningRef.current || running || opening) return
+    if (!active || !text || runningRef.current || running || opening) return
     if (harness) {
       setError('')
       followLatest.current = true
@@ -405,11 +402,12 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     }
 
     try {
+      stream.current = new AbortController()
       const response = await workspaceApi.runReleasedApp(workspaceId, appId, {
         query: text,
         conversation_id: conversationId || undefined,
         inputs: Object.fromEntries(fields.map((field) => [field.name, field.value])),
-      })
+      }, stream.current.signal)
       const result = await consumeWorkflowStream(response, {
         onConversation: setConversationId,
         onNodes: (nodes) => {
@@ -426,130 +424,145 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
     } catch {
       updateReply((msg) => ({ ...msg, runError: '无法连接工作流服务，请重试' }))
     } finally {
+      stream.current = undefined
       runningRef.current = false
       setRunning(false)
       setHistoryRevision((n) => n + 1)
     }
   }
 
-  if (task.denied) return (
-    <div className="plaza-chat-state"><p role="alert">{task.error}</p>
-      <Link to="/plaza"><ArrowLeft size={15} />返回广场</Link></div>
-  )
+  if (!active) return null
 
-  const history = (
-    <PlazaChatHistory
-      key={historyRevision}
-      workspaceId={workspaceId}
-      appId={appId}
-      conversationId={conversationId}
-      disabled={running || opening}
-      drawer={mobile}
-      onHide={() => mobile ? setDrawer(false) : setCollapsed(true)}
-      onNew={newChat}
-      onOpen={(row) => void openConversation(row)}
-    />
-  )
+  const welcome = !opening && !showMessages && !conversationId
+  const released = formatTimeAgoLabel(app.last_release_at)
+  const historyProps = {
+    history, disabled: running || opening,
+    onOpen: (row: PlazaChatConversation) => void openConversation(row),
+  }
+  const identity = <>
+    <span className="plaza-mark" data-mode={mode}><Icon size={20} aria-hidden /></span>
+    <span className="plaza-heading-copy">
+      <span className="plaza-heading-name" title={appName}>{appName}</span>
+      <span className="plaza-heading-info" title={title || (app.last_release_at && new Date(app.last_release_at).toLocaleString('zh-CN'))}>
+        {title || [agentModeLabel(mode), app.creator_name, released && `${released}${released === '刚刚' ? '' : '前'}发布`].filter(Boolean).join(' · ')}
+      </span>
+    </span>
+  </>
 
   return (
-    <div className="plaza-chat-page">
-      {mobile ? (
-        <ChatDialog label="历史对话" className="plaza-drawer" open={drawer} onDismiss={() => setDrawer(false)}>
-          {history}
-        </ChatDialog>
-      ) : <div hidden={collapsed} className="plaza-rail">{history}</div>}
-      <div className="plaza-chat-main">
-        <header className="plaza-chat-header">
-          {(mobile || collapsed) && (
-            <button className="plaza-icon-btn" type="button" title="历史对话" aria-label="展开历史对话"
-              onClick={() => mobile ? setDrawer(true) : setCollapsed(false)}>
-              {mobile ? <History size={20} aria-hidden /> : <PanelLeftOpen size={18} aria-hidden />}
-            </button>
-          )}
-          <span className="plaza-agent-mark" aria-hidden><Bot size={19} /></span>
-          <h1 title={appName}>{appName}</h1>
-          {title && (
-            <span className="plaza-topic"><ChevronRight size={14} aria-hidden /><span title={title}>{title}</span></span>
-          )}
-          <div className="plaza-tools">
-            {harness && <TaskPolicy task={task} />}
-            {fields.length > 0 && (
-              <button type="button" className="plaza-icon-btn" onClick={() => setEditing(fields)}
-                disabled={opening || running} aria-label="对话参数" title="对话参数" aria-haspopup="dialog">
-                <SlidersHorizontal size={16} aria-hidden /><span>对话参数</span>
-              </button>
-            )}
-            {(mobile || collapsed) && (
-              <button type="button" className="plaza-icon-btn" onClick={newChat} aria-label="开始新对话"
-                title="开始新对话" disabled={opening || running}>
-                <SquarePen size={18} aria-hidden />
-              </button>
-            )}
-          </div>
-        </header>
-        {error && <div role="alert" className="plaza-chat-error">{error}</div>}
-        <div className="plaza-chat-stream" ref={scrollRef} onScroll={onScroll}>
-          {opening ? (
-            <div className="plaza-welcome" role="status"><LoaderCircle className="plaza-spin" />加载会话消息…</div>
-          ) : !showMessages ? (
+    <div className="plaza-chat-main" data-mode={mode}>
+      <header className="plaza-chat-header">
+        {!mobile && collapsed && (
+          <button className="plaza-icon-btn" type="button" aria-label="展开智能体列表" title="展开智能体列表" onClick={onShowDirectory}>
+            <PanelLeftOpen size={18} aria-hidden />
+          </button>
+        )}
+        <h1>{mobile ? (
+          <button type="button" className="plaza-switch" aria-haspopup="dialog" aria-label={`切换智能体，当前为${appName}`} onClick={onShowDirectory}>
+            {identity}<span className="plaza-switch-hint">切换<ChevronDown size={14} aria-hidden /></span>
+          </button>
+        ) : identity}</h1>
+        <div className="plaza-tools">
+          <button type="button" className="plaza-icon-btn" onClick={() => setDrawer(true)} disabled={task.denied}
+            aria-label="历史对话" title="历史对话" aria-haspopup="dialog">
+            <History size={17} aria-hidden /><span>历史对话</span>
+          </button>
+          <button type="button" className="btn btn-primary plaza-new" onClick={newChat} aria-label="新对话"
+            title="新对话" disabled={opening || running}>
+            <SquarePen size={16} aria-hidden /><span>新对话</span>
+          </button>
+        </div>
+      </header>
+      {task.denied ? (
+        <div className="plaza-chat-state"><p role="alert">{task.error}</p>
+          <button type="button" className="btn btn-secondary" onClick={onShowDirectory}>切换智能体</button>
+        </div>
+      ) : (
+        <div className={`plaza-stage${welcome ? ' plaza-stage--start' : ''}`}>
+          {error && <div role="alert" className="plaza-chat-error">{error}</div>}
+          {welcome ? (
             <div className="plaza-welcome">
-              <span className="plaza-welcome-icon"><Sparkles size={32} strokeWidth={1.7} aria-hidden /></span>
-              <h2>{conversationId ? '暂无消息' : userName ? `你好，${userName}` : '你好'}</h2>
-              <p>{app.description?.trim() || `有什么想问「${appName}」的？`}</p>
+              <span className="plaza-mark plaza-hero" data-mode={mode}><Icon size={34} strokeWidth={1.7} aria-hidden /></span>
+              <h2>{appName}</h2>
+              <p>{app.description?.trim() || (userName ? `你好，${userName}。今天想聊点什么？` : '今天想聊点什么？')}</p>
             </div>
           ) : (
-            <section className="plaza-messages" ref={listRef} aria-label="对话消息">
-              {hasMore && (
-                <button type="button" className="plaza-load-more" disabled={loadingOlder} onClick={() => void loadOlder()}>
-                  {loadingOlder ? '加载更早消息…' : olderError ? '加载失败，点击重试' : '查看更早消息'}
-                </button>
+            <div className="plaza-chat-stream" ref={scrollRef} onScroll={onScroll}>
+              {opening ? (
+                <div className="plaza-chat-state" role="status"><LoaderCircle className="plaza-spin" />加载会话消息…</div>
+              ) : !showMessages ? <div className="plaza-chat-state">暂无消息</div> : (
+                <section className="plaza-messages" ref={listRef} aria-label="对话消息">
+                  {hasMore && (
+                    <button type="button" className="plaza-load-more" disabled={loadingOlder} onClick={() => void loadOlder()}>
+                      {loadingOlder ? '加载更早消息…' : olderError ? '加载失败，点击重试' : '查看更早消息'}
+                    </button>
+                  )}
+                  <PlazaChatMessages messages={visibleMessages} userName={userName || '我'} appName={appName}
+                    running={streaming || !!task.submitting || !!preview}
+                    renderRun={(id, steps) => id === runId && conversationId === runConversation
+                      ? <RunProgress task={task} />
+                      : steps === false ? null : <HistoricalRun key={conversationId + ':' + id} workspace={workspaceId} app={appId}
+                        conversation={conversationId} id={id} />} />
+                  {harness && !task.run && <RunProgress task={task} />}
+                </section>
               )}
-              <PlazaChatMessages messages={visibleMessages} userName={userName || '我'} appName={appName}
-                running={streaming || !!task.submitting || !!preview}
-                renderRun={(id, steps) => id === runId && conversationId === runConversation
-                  ? <RunProgress task={task} />
-                  : steps === false ? null : <HistoricalRun key={conversationId + ':' + id} workspace={workspaceId} app={appId}
-                    conversation={conversationId} id={id} />} />
-              {harness && !task.run && <RunProgress task={task} />}
-            </section>
+            </div>
           )}
+          <footer className="plaza-chat-footer">
+            {away && (
+              <button className="plaza-latest" type="button" aria-label="回到最新消息" title="回到最新消息" onClick={goToLatest}>
+                <ArrowDown size={18} aria-hidden />
+              </button>
+            )}
+            <div className="plaza-composer">
+              <form id="plaza-message-form" onSubmit={event => { event.preventDefault(); void send() }}>
+                <textarea
+                  ref={inputRef}
+                  rows={1}
+                  className="plaza-chat-input"
+                  aria-label="输入消息"
+                  placeholder={!harness ? '输入消息…' : menu.items.length ? '输入消息，或输入 / 选择工作流或技能' : '输入消息，或输入 / 选择技能'}
+                  value={task.submitting ? '' : input}
+                  onChange={(event) => setInput(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
+                    event.preventDefault()
+                    if (!event.repeat) void send()
+                  }}
+                  disabled={opening}
+                  readOnly={running}
+                />
+              </form>
+              <div className="plaza-composer-actions">
+                {harness && <PersonalSkills key={conversationId} state={personal} disabled={running || opening}
+                  workflow={workflow} workflowError={menu.error} retryWorkflows={menu.retry}
+                  slash={slash} clearSlash={() => { setInput(''); inputRef.current?.focus() }} />}
+                {harness && <TaskPolicy task={task} />}
+                {fields.length > 0 && (
+                  <button type="button" className="plaza-icon-btn plaza-parameter-button" onClick={() => setEditing(fields)}
+                    disabled={opening || running} aria-label="对话参数" title="对话参数" aria-haspopup="dialog">
+                    <SlidersHorizontal size={15} aria-hidden />对话参数 · {fields.length}
+                  </button>
+                )}
+                {!harness && fields.length === 0 && <span className="plaza-workflow-label"><Workflow size={15} aria-hidden />工作流</span>}
+                <button type="submit" form="plaza-message-form" className="plaza-send" disabled={!input.trim() || running || opening || slash != null || blocked}
+                  aria-label={running ? '生成中' : '发送'} title={running ? '生成中…' : '发送'}>
+                  {running ? <LoaderCircle size={18} className="plaza-spin" aria-hidden /> : <ArrowUp size={21} aria-hidden />}
+                </button>
+              </div>
+            </div>
+            <div className="plaza-shortcuts">Enter 发送<span>Shift + Enter 换行</span></div>
+          </footer>
+          {welcome && <RecentConversations {...historyProps} onShowAll={() => setDrawer(true)} />}
         </div>
-        <footer className="plaza-chat-footer">
-          {away && (
-            <button className="plaza-latest" type="button" aria-label="回到最新消息" title="回到最新消息" onClick={goToLatest}>
-              <ArrowDown size={18} aria-hidden />
-            </button>
-          )}
-          {harness && <PersonalSkills key={conversationId} state={personal} disabled={running || opening}
-            workflow={workflow} workflowError={menu.error} retryWorkflows={menu.retry}
-            slash={slash} clearSlash={() => { setInput(''); inputRef.current?.focus() }} />}
-          <form className="plaza-composer" onSubmit={(event) => { event.preventDefault(); void send() }}>
-            <textarea
-              ref={inputRef}
-              rows={1}
-              className="plaza-chat-input"
-              aria-label="输入消息"
-              placeholder={!harness ? '输入消息…' : menu.items.length ? '输入消息，或输入 / 选择工作流或技能' : '输入消息，或输入 / 选择技能'}
-              value={task.submitting ? '' : input}
-              onChange={(event) => setInput(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
-                event.preventDefault()
-                if (!event.repeat) void send()
-              }}
-              disabled={opening}
-              readOnly={running}
-            />
-            <button type="submit" className="plaza-send" disabled={!input.trim() || running || opening || slash != null || blocked}
-              aria-label={running ? '生成中' : '发送'} title={running ? '生成中…' : '发送'}>
-              {running ? <LoaderCircle size={18} className="plaza-spin" aria-hidden /> : <ArrowUp size={21} aria-hidden />}
-            </button>
-          </form>
-          <div className="plaza-shortcuts">Enter 发送<span>Shift + Enter 换行</span></div>
-        </footer>
-      </div>
+      )}
+      {drawer && (
+        <PlazaDialog label="历史对话" className="plaza-history-drawer" onDismiss={() => setDrawer(false)}>
+          <PlazaChatHistory {...historyProps} conversationId={conversationId} onHide={() => setDrawer(false)} />
+        </PlazaDialog>
+      )}
       {editing && (
-        <ChatDialog label="对话参数" className="plaza-params" open onDismiss={() => setEditing(null)}>
+        <PlazaDialog label="对话参数" className="plaza-params" onDismiss={() => setEditing(null)}>
           <form onSubmit={(event) => {
             event.preventDefault()
             setFields(editing)
@@ -577,31 +590,8 @@ function ChatSession({ app, userName }: { app: ReleasedApp; userName: string }) 
               <button type="submit" className="btn btn-primary">确定</button>
             </footer>
           </form>
-        </ChatDialog>
+        </PlazaDialog>
       )}
     </div>
-  )
-}
-
-function ChatDialog({ label, className, open, onDismiss, children }: {
-  label: string
-  className: string
-  open: boolean
-  onDismiss: () => void
-  children: ReactNode
-}) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useLayoutEffect(() => {
-    if (!open) return
-    const dialog = ref.current!
-    dialog.showModal()
-    return () => dialog.close()
-  }, [open])
-
-  return (
-    <dialog ref={ref} className={`plaza-dialog ${className}`} aria-label={label}
-      onCancel={onDismiss} onClick={(event) => { if (event.target === event.currentTarget) onDismiss() }}>
-      {children}
-    </dialog>
   )
 }

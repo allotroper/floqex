@@ -8,7 +8,7 @@ export const themes = [
 
 export const pages = [
   { to: '/dashboard', title: '工作台', icon: House },
-  { to: '/plaza', title: '智能体广场', icon: Compass },
+  { to: '/plaza', title: '广场', icon: Compass },
   { to: '/apps', title: '智能体', icon: Bot, group: '开发' },
   { to: '/datasets', title: '知识库', icon: BookOpen },
   { to: '/mcp', title: 'MCP 工具', icon: Plug },

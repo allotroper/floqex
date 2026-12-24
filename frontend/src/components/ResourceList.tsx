@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowRight, ArrowUpRight, BookOpen, Bot, MessageCircle, Plus, UserRound, type LucideIcon } from 'lucide-react'
+import { ArrowRight, ArrowUpRight, BookOpen, Bot, Plus, UserRound, type LucideIcon } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
 import type { Pager } from '@/api/workspace'
@@ -22,13 +22,6 @@ const catalogs = {
     empty: '还没有知识库',
     hint: '上传一份文档，就能创建第一个知识库。',
     Icon: BookOpen,
-  },
-  plaza: {
-    title: '智能体广场',
-    description: '选择团队已发布的智能体，开始对话。',
-    empty: '还没有已发布的智能体',
-    hint: '智能体发布后，团队成员就能在这里与它对话。',
-    Icon: MessageCircle,
   },
 }
 
@@ -130,9 +123,6 @@ function ResourceGrid({ workspaceId, kind, loadPage, emptyState }: ResourceListP
         <span className="resource-icon"><EmptyIcon size={30} strokeWidth={1.7} aria-hidden /></span>
         <h2>{empty}</h2>
         <p>{hint}</p>
-        {kind === 'plaza' && (
-          <Link to="/apps">前往智能体 <ArrowRight size={15} aria-hidden /></Link>
-        )}
         {page > 1 && <button type="button" className="btn btn-secondary" onClick={() => setPage(1)}>返回第一页</button>}
       </div>
     )
@@ -171,7 +161,7 @@ function ResourceGrid({ workspaceId, kind, loadPage, emptyState }: ResourceListP
                   )}
                   {time && (
                     <time dateTime={item.date} title={item.date && new Date(item.date).toLocaleString('zh-CN', { hour12: false })}>
-                      {time}{time === '刚刚' ? '' : '前'}{item.dateLabel ?? (kind === 'plaza' ? '发布' : '更新')}
+                      {time}{time === '刚刚' ? '' : '前'}{item.dateLabel ?? '更新'}
                     </time>
                   )}
                 </div>

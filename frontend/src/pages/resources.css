@@ -3,9 +3,7 @@
 }
 
 .resource-list--datasets { --resource-accent: #0b8b78; }
-.resource-list--plaza { --resource-accent: #d87924; }
 [data-theme='dark'] .resource-list--datasets { --resource-accent: #4fd7bc; }
-[data-theme='dark'] .resource-list--plaza { --resource-accent: #ffb277; }
 
 .resource-header {
   display: grid;

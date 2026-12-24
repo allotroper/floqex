@@ -14,14 +14,17 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	"github.com/allotroper/floqex/api/app/models/core_app_workflow"
 	appService "github.com/allotroper/floqex/api/app/services/app"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	svc "github.com/allotroper/floqex/api/app/services/workflow"
+	"github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"github.com/allotroper/floqex/api/library/auth"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
 	"github.com/allotroper/floqex/api/library/logger"
-	"github.com/google/uuid"
-
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 type WorkflowController struct {
@@ -126,6 +129,14 @@ func (con *WorkflowController) Run(c *gin.Context) {
 		response.Error(c, fmt.Errorf("workflow graph is nil"))
 		return
 	}
+	if request.Attachments.HasDocuments() {
+		c.AbortWithStatusJSON(422, gin.H{"status": 1, "message": "文档附件仅支持广场对话"})
+		return
+	}
+	if err := workflowruntime.CheckTurnInputs(graphToRun, startInputs, len(request.Attachments) > 0); err != nil {
+		response.Error(c, err)
+		return
+	}
 	runCtx := buildRunContext(c, app)
 	if err := graphToRun.PrepareSkills(database.DB.WithContext(c.Request.Context()), runCtx.WorkspaceID, runCtx.UserID); err != nil {
 		response.Error(c, err)
@@ -137,7 +148,33 @@ func (con *WorkflowController) Run(c *gin.Context) {
 	logger.DebugString("RunAppWorkflow", "run_context_assigned", fmt.Sprintf("count=%d", assignedCtx))
 
 	runID := uuid.NewString()
-	runStreamWorkflow(c, appWorkflow, graphToRun, runID)
+	db := database.DB.WithContext(c.Request.Context())
+	var imageRun attachments.Run
+	var loader llm.ImageLoader
+	if len(request.Attachments) > 0 {
+		imageRun = attachments.Run{Scope: attachments.Scope{WorkspaceID: runCtx.WorkspaceID, AppID: runCtx.AppID, ActorID: runCtx.UserID, Origin: "debug"}, Kind: "workflow", ID: runID}
+		loader = workflowruntime.ImageLoader(db, imageRun, "")
+	}
+	if err = workflowruntime.BindImages(db, graphToRun, runCtx.WorkspaceID, loader); err != nil {
+		response.Error(c, err)
+		return
+	}
+	if loader != nil {
+		files, e := attachments.Prepare(c.Request.Context(), db, imageRun.Scope, "", "", request.Attachments)
+		if e == nil {
+			e = db.Transaction(func(tx *gorm.DB) error { return attachments.Bind(tx, imageRun, files) })
+		}
+		if e != nil {
+			code := attachments.Status(e)
+			if code == 500 {
+				response.Abort500(c, "图片受理失败")
+				return
+			}
+			c.AbortWithStatusJSON(code, gin.H{"status": 1, "message": e.Error()})
+			return
+		}
+	}
+	runStreamWorkflow(c, appWorkflow, graphToRun, runID, imageRun)
 }
 
 func (con *WorkflowController) StopRun(c *gin.Context) {
@@ -165,7 +202,7 @@ func (con *WorkflowController) StopRun(c *gin.Context) {
 	}, "已结束运行")
 }
 
-func runStreamWorkflow(c *gin.Context, appWorkflow core_app_workflow.CoreAppWorkflow, graphToRun *workflow.Graph, runID string) {
+func runStreamWorkflow(c *gin.Context, appWorkflow core_app_workflow.CoreAppWorkflow, graphToRun *workflow.Graph, runID string, imageRun attachments.Run) {
 	response.SetEventStreamHeaders(c)
 
 	streamChan := make(chan any, 100)
@@ -188,8 +225,13 @@ func runStreamWorkflow(c *gin.Context, appWorkflow core_app_workflow.CoreAppWork
 
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
+	finished := make(chan struct{})
 	go func() {
+		defer close(finished)
 		logger.DebugString(moduleName, "status", "workflow execution started")
+		if imageRun.ID != "" {
+			defer attachments.KeepAlive(ctx, database.DB, imageRun)()
+		}
 		svc.RegisterRunCancel(runID, cancel)
 		defer svc.UnregisterRunCancel(runID)
 		result := workflow.RunGraph(ctx, *graphToRun, runOption, streamChan)
@@ -200,6 +242,7 @@ func runStreamWorkflow(c *gin.Context, appWorkflow core_app_workflow.CoreAppWork
 	c.Stream(func(w io.Writer) bool {
 		data, ok := <-streamChan
 		if !ok {
+			<-finished
 			logger.DebugString(moduleName, "stream", "channel closed")
 			return false
 		}

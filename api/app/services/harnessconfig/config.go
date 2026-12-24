@@ -16,6 +16,7 @@ import (
 
 	"github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/services/mcp"
+	"github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/app/services/skills"
 	"github.com/allotroper/floqex/api/app/services/toolruntime"
 	"github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
@@ -25,6 +26,7 @@ import (
 var (
 	ErrDenied           = errors.New("无权访问该智能体")
 	ErrInvalid          = errors.New("智能体配置无效")
+	ErrImageConfig      = invalid("图片输入配置有误")
 	ErrUnconnected      = invalid("存在未连接的节点")
 	errDetachedEnd      = fmt.Errorf("%w，请连接结束节点", ErrUnconnected)
 	ErrConflict         = errors.New("草稿已更新，请重新加载后再操作")
@@ -51,24 +53,27 @@ type Config struct {
 }
 
 type Role struct {
-	Workflows        WorkflowSet      `json:"workflows,omitzero"`
-	ID               string           `json:"id"`
-	PublicID         *string          `json:"node_id,omitempty"`
-	Name             string           `json:"name"`
-	Prompt           string           `json:"prompt"`
-	ProviderID       string           `json:"provider_id"`
-	ModelID          string           `json:"model_id"`
-	ModelParams      ModelParams      `json:"model_params,omitzero"`
-	TimeoutSeconds   int64            `json:"timeout_seconds,omitempty"`
-	SkillBindings    []skills.Binding `json:"skill_bindings,omitempty"`
-	AllowSkillDrafts bool             `json:"allow_skill_drafts,omitempty"`
-	MCPBindings      []mcp.Binding    `json:"mcp_bindings,omitempty"`
-	Tools            []string         `json:"tools"` // Legacy wire field. New drafts cannot grant tools.
-	Required         bool             `json:"required"`
-	AllowTemporary   bool             `json:"allow_temporary,omitempty"`
-	AppID            string           `json:"app_id,omitempty"`
-	VersionID        string           `json:"version_id,omitempty"`
-	FollowLatest     bool             `json:"follow_latest,omitempty"`
+	ReceiveDocuments  bool             `json:"receive_documents,omitempty"`
+	ReceiveImages     bool             `json:"receive_images,omitempty"`
+	AllowImageHistory bool             `json:"allow_image_history,omitempty"`
+	Workflows         WorkflowSet      `json:"workflows,omitzero"`
+	ID                string           `json:"id"`
+	PublicID          *string          `json:"node_id,omitempty"`
+	Name              string           `json:"name"`
+	Prompt            string           `json:"prompt"`
+	ProviderID        string           `json:"provider_id"`
+	ModelID           string           `json:"model_id"`
+	ModelParams       ModelParams      `json:"model_params,omitzero"`
+	TimeoutSeconds    int64            `json:"timeout_seconds,omitempty"`
+	SkillBindings     []skills.Binding `json:"skill_bindings,omitempty"`
+	AllowSkillDrafts  bool             `json:"allow_skill_drafts,omitempty"`
+	MCPBindings       []mcp.Binding    `json:"mcp_bindings,omitempty"`
+	Tools             []string         `json:"tools"` // Legacy wire field. New drafts cannot grant tools.
+	Required          bool             `json:"required"`
+	AllowTemporary    bool             `json:"allow_temporary,omitempty"`
+	AppID             string           `json:"app_id,omitempty"`
+	VersionID         string           `json:"version_id,omitempty"`
+	FollowLatest      bool             `json:"follow_latest,omitempty"`
 }
 
 // Read older drafts, releases and checkpoints, but always emit node_id.
@@ -341,9 +346,14 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, phase workflowPhase,
 				return invalid("智能体引用或版本无效")
 			}
 			if checkReferences {
-				_, id, err := Resolve(db, scope, lookup)
+				target, id, err := Resolve(db, scope, lookup)
 				if err != nil {
 					return err
+				}
+				if runnable {
+					if err := r.ValidateVision(db, scope.WorkspaceID, target.RootRole.ProviderID, target.RootRole.ModelID); err != nil {
+						return err
+					}
 				}
 				if !r.FollowLatest {
 					r.VersionID = id
@@ -377,6 +387,11 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, phase workflowPhase,
 		if !validID(r.ProviderID) || !validID(r.ModelID) {
 			return ErrModelUnavailable
 		}
+		if runnable {
+			if err := r.ValidateVision(db, scope.WorkspaceID, r.ProviderID, r.ModelID); err != nil {
+				return err
+			}
+		}
 		key := [2]string{r.ProviderID, r.ModelID}
 		if checked[key] {
 			continue
@@ -393,6 +408,52 @@ func (c *Config) validate(db *gorm.DB, scope harness.Scope, phase workflowPhase,
 		checked[key] = true
 	}
 	return nil
+}
+
+func (r Role) ValidateVision(db *gorm.DB, workspace, providerID, modelID string) error {
+	if !r.ReceiveImages && !r.AllowImageHistory {
+		return nil
+	}
+	yes, err := provider.SupportsVision(db, workspace, providerID, modelID)
+	if err != nil || !yes {
+		return fmt.Errorf("%w，角色 %s（%s）的模型未开启图片输入", ErrImageConfig, r.Name, r.OutputID())
+	}
+	return nil
+}
+
+// The public capability excludes manual actions with their own input form.
+func (c Config) AcceptsImages() bool {
+	if c.RootRole.ReceiveImages {
+		return true
+	}
+	for _, r := range c.Roles {
+		if r.ReceiveImages {
+			return true
+		}
+	}
+	for _, b := range c.workflowBindings(false) {
+		if b.ForwardImages {
+			return true
+		}
+	}
+	return false
+}
+
+func (c Config) AcceptsDocuments() bool {
+	if c.RootRole.ReceiveDocuments {
+		return true
+	}
+	for _, r := range c.Roles {
+		if r.ReceiveDocuments {
+			return true
+		}
+	}
+	for _, b := range c.workflowBindings(false) {
+		if b.ForwardDocuments {
+			return true
+		}
+	}
+	return false
 }
 
 func (c Config) roleIndex() map[string]Role {

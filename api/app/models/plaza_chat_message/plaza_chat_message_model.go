@@ -21,9 +21,10 @@ type PlazaChatMessage struct {
 	AppId        string `json:"app_id" gorm:"column:app_id;type:int8;not null;index"`
 	AppReleaseId string `json:"app_release_id" gorm:"column:app_release_id;type:int8;not null;index"`
 
-	ConversationId string  `json:"conversation_id" gorm:"column:conversation_id;type:int8;not null;index"`
-	RunID          *string `json:"run_id,omitempty" gorm:"type:int8"`
-	IncludeSteps   *bool   `json:"include_steps,omitempty" gorm:"-"`
+	ConversationId string          `json:"conversation_id" gorm:"column:conversation_id;type:int8;not null;index"`
+	RunID          *string         `json:"run_id,omitempty" gorm:"type:int8"`
+	Attachments    json.RawMessage `json:"attachments,omitempty" gorm:"-"`
+	IncludeSteps   *bool           `json:"include_steps,omitempty" gorm:"-"`
 
 	Role    string `json:"role" gorm:"column:role;type:varchar(32);not null;index"`
 	Content string `json:"content" gorm:"column:content;type:text;not null"`

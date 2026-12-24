@@ -10,6 +10,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/services/apikey"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -22,6 +23,7 @@ var ErrAPISkillScript = fmt.Errorf("%w: skill scripts", ErrAPIUnsupported)
 var ErrConversationBusy = errors.New("harness: conversation has an unfinished turn")
 
 type APIRequest struct {
+	Attachments    attachments.Inputs
 	RequestID      string
 	Query          string
 	ConversationID string
@@ -101,7 +103,7 @@ func (s *Service) SubmitAPI(ctx context.Context, scope model.Scope, requestID, q
 
 func (s *Service) submitAPI(ctx context.Context, scope model.Scope, in APIRequest) (APIResult, *agentState, error) {
 	r, err := s.submitAgent(ctx, scope, model.OriginAPI, Submission{
-		RequestID: in.RequestID, Query: in.Query, ConversationID: in.ConversationID,
+		Attachments: in.Attachments, RequestID: in.RequestID, Query: in.Query, ConversationID: in.ConversationID,
 	})
 	if err != nil {
 		return APIResult{}, nil, err

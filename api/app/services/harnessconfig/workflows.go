@@ -197,22 +197,24 @@ func (c *Config) workflowBindings(includeManual bool) []*WorkflowBinding {
 }
 
 type WorkflowBinding struct {
-	ID              string                   `json:"id"`
-	PublicID        *string                  `json:"node_id,omitempty"`
-	AppID           string                   `json:"app_id"`
-	VersionID       string                   `json:"version_id,omitempty"`
-	Name            string                   `json:"name,omitempty"`
-	Description     string                   `json:"description,omitempty"`
-	Mode            string                   `json:"mode,omitempty"`
-	SourceBindingID string                   `json:"source_binding_id,omitempty"`
-	ReuseFrom       string                   `json:"reuse_from,omitempty"`
-	PassedField     string                   `json:"passed_field,omitempty"`
-	ReasonField     string                   `json:"reason_field,omitempty"`
-	RoleIDs         []string                 `json:"role_ids,omitempty"`
-	FollowLatest    bool                     `json:"follow_latest,omitempty"`
-	Optional        bool                     `json:"optional,omitempty"`
-	AllowSwitch     bool                     `json:"allow_switch,omitempty"`
-	Inputs          map[string]WorkflowInput `json:"inputs,omitempty"`
+	ForwardImages    bool                     `json:"forward_images,omitempty"`
+	ForwardDocuments bool                     `json:"forward_documents,omitempty"`
+	ID               string                   `json:"id"`
+	PublicID         *string                  `json:"node_id,omitempty"`
+	AppID            string                   `json:"app_id"`
+	VersionID        string                   `json:"version_id,omitempty"`
+	Name             string                   `json:"name,omitempty"`
+	Description      string                   `json:"description,omitempty"`
+	Mode             string                   `json:"mode,omitempty"`
+	SourceBindingID  string                   `json:"source_binding_id,omitempty"`
+	ReuseFrom        string                   `json:"reuse_from,omitempty"`
+	PassedField      string                   `json:"passed_field,omitempty"`
+	ReasonField      string                   `json:"reason_field,omitempty"`
+	RoleIDs          []string                 `json:"role_ids,omitempty"`
+	FollowLatest     bool                     `json:"follow_latest,omitempty"`
+	Optional         bool                     `json:"optional,omitempty"`
+	AllowSwitch      bool                     `json:"allow_switch,omitempty"`
+	Inputs           map[string]WorkflowInput `json:"inputs,omitempty"`
 }
 
 // A binding's node ID can change without touching its layout, input mappings

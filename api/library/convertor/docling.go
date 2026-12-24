@@ -26,6 +26,11 @@ var (
 	ErrNoText      = errors.New("没有提取到可检索的文字，请检查文档内容或扫描清晰度")
 )
 
+// IsServiceFailure distinguishes a parser outage or timeout from invalid input.
+func IsServiceFailure(err error) bool {
+	return errors.Is(err, errUnavailable) || errors.Is(err, errTimeout)
+}
+
 // ConvertForIndex accepts only validated upload extensions. Never pass storage
 // URLs, credentials or user-controlled filenames to the parser.
 func ConvertForIndex(ctx context.Context, ext string, data []byte) ([]byte, error) {

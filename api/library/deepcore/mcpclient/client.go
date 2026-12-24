@@ -189,7 +189,8 @@ var special = []netip.Prefix{
 	netip.MustParsePrefix("2002::/16"), netip.MustParsePrefix("3fff::/20"),
 }
 
-func public(ip netip.Addr) bool {
+// PublicAddress is the common address policy for DNS-pinned HTTPS clients.
+func PublicAddress(ip netip.Addr) bool {
 	ip = ip.Unmap()
 	if !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.Zone() != "" || ip.Is6() && ip.As16()[0]&0xe0 != 0x20 {
 		return false
@@ -222,7 +223,7 @@ func (c *Client) connect(ctx context.Context, endpoint, token string) (*session,
 		return nil, ErrUnavailable
 	}
 	for _, addr := range addrs {
-		if !public(addr) {
+		if !PublicAddress(addr) {
 			return nil, ErrEndpoint
 		}
 	}

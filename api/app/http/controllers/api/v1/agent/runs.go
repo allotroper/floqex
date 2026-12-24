@@ -11,6 +11,7 @@ import (
 
 	"github.com/allotroper/floqex/api/app/http/response"
 	model "github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/allotroper/floqex/api/library/auth"
@@ -25,7 +26,12 @@ func scope(c *gin.Context) model.Scope {
 func read(c *gin.Context, dst any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10))
 	d.DisallowUnknownFields()
-	if d.Decode(dst) != nil || d.Decode(new(any)) != io.EOF {
+	err := d.Decode(dst)
+	if code := attachments.Status(err); err != nil && code != 500 {
+		c.AbortWithStatusJSON(code, gin.H{"status": 1, "message": err.Error()})
+		return false
+	}
+	if err != nil || d.Decode(new(any)) != io.EOF {
 		failure(c, harness.ErrInvalid)
 		return false
 	}
@@ -33,6 +39,10 @@ func read(c *gin.Context, dst any) bool {
 }
 
 func failure(c *gin.Context, err error) {
+	if code := attachments.Status(err); code != 500 {
+		c.AbortWithStatusJSON(code, gin.H{"status": 1, "message": err.Error()})
+		return
+	}
 	switch {
 	case errors.Is(err, harness.ErrDenied), errors.Is(err, cfg.ErrDenied), errors.Is(err, cfg.ErrNotPublished):
 		response.Abort404(c, "智能体或任务不存在，或你没有访问权限")
@@ -79,7 +89,7 @@ func Submit(origin string) gin.HandlerFunc {
 			return
 		}
 		v, err := s.SubmitAgent(c.Request.Context(), scope(c), origin, input)
-		if origin == model.OriginDebug && errors.Is(err, cfg.ErrUnconnected) {
+		if origin == model.OriginDebug && (errors.Is(err, cfg.ErrUnconnected) || errors.Is(err, cfg.ErrImageConfig)) {
 			response.Error(c, err)
 			return
 		}

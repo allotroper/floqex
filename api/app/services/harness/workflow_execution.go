@@ -11,6 +11,7 @@ import (
 	"time"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	wf "github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"gorm.io/gorm"
@@ -22,7 +23,12 @@ import (
 // lease or interrupting a write in between must never issue it again.
 const workflowDispatched = `{"workflow_dispatch":true}`
 
-func (s *Service) authorizeWorkflow(ctx context.Context, l *lease, b cfg.WorkflowBinding, dispatch bool, pinned map[string]string) (model.Scope, error) {
+type workflowAttachments struct {
+	run               attachments.Run
+	images, documents bool
+}
+
+func (s *Service) authorizeWorkflow(ctx context.Context, l *lease, b cfg.WorkflowBinding, dispatch bool, pinned map[string]string, files workflowAttachments) (model.Scope, error) {
 	var member model.Scope
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var r model.Run
@@ -45,6 +51,12 @@ func (s *Service) authorizeWorkflow(ctx context.Context, l *lease, b cfg.Workflo
 		if err != nil {
 			return ErrDenied
 		}
+		if b.ForwardImages && (!spec.AcceptsImages || wf.CheckVision(tx, r.WorkspaceID, b.AppID, b.VersionID) != nil) {
+			return ErrDenied
+		}
+		if b.ForwardDocuments && !spec.AcceptsDocuments {
+			return ErrDenied
+		}
 		if spec.Writes != (l.step.Effect == ExternalWrite) || spec.VersionID != b.VersionID {
 			return ErrCheckpoint
 		}
@@ -54,6 +66,16 @@ func (s *Service) authorizeWorkflow(ctx context.Context, l *lease, b cfg.Workflo
 			versions := maps.Clone(pinned)
 			if err := wf.PinSkills(tx, r.WorkspaceID, b.AppID, b.VersionID, member.UserID, versions); err != nil || !maps.Equal(versions, pinned) {
 				return ErrDenied
+			}
+		}
+		if dispatch && files.images {
+			if err := attachments.Grant(tx, files.run, "workflow:"+l.step.ID); err != nil {
+				return errImageRead
+			}
+		}
+		if dispatch && files.documents {
+			if err := attachments.GrantDocuments(tx, files.run, "workflow:"+l.step.ID); err != nil {
+				return errDocumentRead
 			}
 		}
 		if dispatch && spec.Writes {
@@ -100,6 +122,29 @@ func (s *Service) executeWorkflow(ctx context.Context, l *lease) (string, json.R
 		MemoryScope: strings.Join([]string{"harness", r.Origin, r.WorkspaceID, r.UserID, r.AppID}, ":")}
 	// A cached receipt is reachable only inside this exact task. Include the
 	// effective input, user, source, conversation and pinned dependencies.
+	files := workflowAttachments{
+		images:    b.ForwardImages && len(a.CurrentImages) > 0,
+		documents: b.ForwardDocuments && len(a.CurrentDocuments) > 0,
+	}
+	if files.images && !spec.AcceptsImages || files.documents && !spec.AcceptsDocuments {
+		return Failed, nil, ErrDenied
+	}
+	if files.images || files.documents {
+		// A bound workflow receives current files only. Its operation ID
+		// must not replace the original entry run in the access check.
+		files.run = agentImages(r, &session)
+		files.run.RoleID = t.RoleID
+		files.run.VersionID = b.VersionID
+		task := "workflow:" + l.step.ID
+		if files.images {
+			req.ImageIDs = a.CurrentImages
+			req.LoadImages = wf.ImageLoader(db, files.run, task)
+		}
+		if files.documents {
+			req.DocumentIDs = a.CurrentDocuments
+			req.LoadDocuments = wf.DocumentLoader(db, files.run, task)
+		}
+	}
 	key, err := json.Marshal(req)
 	if err != nil {
 		return Failed, nil, errWorkflowInput
@@ -107,12 +152,12 @@ func (s *Service) executeWorkflow(ctx context.Context, l *lease) (string, json.R
 	digest := fmt.Sprintf("%x", sha256.Sum256(key))
 	previous, found := t.Flow.Results[b.ReuseFrom]
 	reuse := in.Workflow.Phase == "manual" && b.ReuseFrom != "" && found && previous.Digest == digest
-	member, err := s.authorizeWorkflow(ctx, l, b, !reuse, a.Flows.SkillVersions)
+	member, err := s.authorizeWorkflow(ctx, l, b, !reuse, a.Flows.SkillVersions, files)
 	if err != nil {
 		if errors.Is(err, ErrLeaseLost) {
 			return "", nil, err
 		}
-		if errors.Is(err, ErrDenied) || errors.Is(err, ErrCheckpoint) {
+		if errors.Is(err, ErrDenied) || errors.Is(err, ErrCheckpoint) || errors.Is(err, errImageRead) || errors.Is(err, errDocumentRead) {
 			return Failed, nil, err
 		}
 		return "", nil, err

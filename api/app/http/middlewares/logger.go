@@ -38,6 +38,14 @@ func Logger() gin.HandlerFunc {
 		if prefix, _, ok := strings.Cut(path, "/harness/submissions/"); ok {
 			path = prefix + "/harness/submissions/:request_id"
 		}
+		if prefix, suffix, ok := strings.Cut(path, "/attachments/"); ok && strings.HasPrefix(prefix, "/v1/workspace/") {
+			sensitive = true
+			if suffix != "check-upload" {
+				path = prefix + "/attachments/:file_id/content"
+			}
+		} else if strings.HasPrefix(path, "/v1/workspace/") && strings.HasSuffix(path, "/attachments") {
+			sensitive = true
+		}
 		// 获取 response 内容
 		w := &responseBodyWriter{body: &bytes.Buffer{}, ResponseWriter: c.Writer}
 		if !sensitive {

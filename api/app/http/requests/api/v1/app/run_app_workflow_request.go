@@ -3,16 +3,17 @@ package app
 import (
 	"encoding/json"
 
+	"github.com/allotroper/floqex/api/app/http/requests"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/gin-gonic/gin"
 	"github.com/thedevsaddam/govalidator"
-
-	"github.com/allotroper/floqex/api/app/http/requests"
 )
 
 type RunAppWorkflowRequest struct {
-	WorkspaceID string          `valid:"workspace_id" uri:"workspace_id" json:"-"`
-	AppID       string          `valid:"app_id" uri:"app_id" json:"-"`
-	Inputs      json.RawMessage `valid:"inputs" json:"inputs"`
+	Attachments attachments.Inputs `json:"attachments,omitempty"`
+	WorkspaceID string             `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	AppID       string             `valid:"app_id" uri:"app_id" json:"-"`
+	Inputs      json.RawMessage    `valid:"inputs" json:"inputs"`
 }
 
 func RunAppWorkflow(data interface{}, c *gin.Context) map[string][]string {
@@ -21,6 +22,9 @@ func RunAppWorkflow(data interface{}, c *gin.Context) map[string][]string {
 		"workspace_id": []string{"required", "snowflake"},
 		"app_id":       []string{"required", "snowflake"},
 		"inputs":       []string{"required"},
+	}
+	if p, ok := data.(*RunAppWorkflowRequest); ok && len(p.Attachments) > 0 {
+		delete(rules, "inputs")
 	}
 	messages := govalidator.MapData{
 		"workspace_id": []string{

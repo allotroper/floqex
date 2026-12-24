@@ -380,6 +380,8 @@ func TestHarnessPostgres(t *testing.T) {
 	testLeaseRace(t, db, other)
 	testAgentParallelJoin(t, db, other)
 	testAgentPostgresSubmission(t, db, other)
+	t.Run("ImageHistory", func(t *testing.T) { db, _ := postgresPair(t); testAgentImageHistory(t, db) })
+	t.Run("PlazaDocuments", func(t *testing.T) { db, _ := postgresPair(t); testAgentPlazaDocuments(t, db) })
 	t.Run("WorkflowJoin", func(t *testing.T) { left, right := postgresPair(t); testWorkflowRoles(t, left, right) })
 	t.Run("APIApproval", func(t *testing.T) {
 		left, right := postgresPair(t)

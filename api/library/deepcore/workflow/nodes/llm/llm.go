@@ -16,23 +16,33 @@ import (
 	nodeutils "github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/utils"
 )
 
+// ImageLoader is installed only on a disposable, authorized run graph.
+type ImageLoader func(context.Context) ([]*inferencePb.ImageInput, error)
+
+// DocumentLoader returns bounded, delimited user content for this invocation.
+type DocumentLoader func(context.Context) (string, error)
+
 type Node struct {
+	LoadImages    ImageLoader    `json:"-"`
+	LoadDocuments DocumentLoader `json:"-"`
 	base.Node
 
-	ProviderConfig ProviderConfig   `json:"provider_config"`
-	ModelParams    ModelParams      `json:"model_params"`
-	SystemPrompt   string           `json:"system_prompt"`
-	UserPrompt     string           `json:"user_prompt"`
-	SkillBindings  []skills.Binding `json:"skill_bindings,omitempty"`
-	pinnedSkills   []skills.Binding
-	PromptTemplate []prompt.ChatCompletionMessage `json:"prompt_template"`
-	Vision         struct {
-		Enable  bool `json:"enable"`
+	ReceiveDocuments bool             `json:"receive_documents,omitempty"`
+	ProviderConfig   ProviderConfig   `json:"provider_config"`
+	ModelParams      ModelParams      `json:"model_params"`
+	SystemPrompt     string           `json:"system_prompt"`
+	UserPrompt       string           `json:"user_prompt"`
+	SkillBindings    []skills.Binding `json:"skill_bindings,omitempty"`
+	pinnedSkills     []skills.Binding
+	PromptTemplate   []prompt.ChatCompletionMessage `json:"prompt_template"`
+	Vision           struct {
+		Source  string `json:"source,omitempty"`
+		Enable  bool   `json:"enable"`
 		Configs struct {
 			Resolution string   `json:"resolution"`
 			Variables  []string `json:"variables"`
 		}
-	}
+	} `json:"vision"`
 	OutputStructStandard struct {
 		Enable     bool `json:"enable"`
 		Properties map[string]struct {
@@ -105,6 +115,10 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 	return base.NodeRunResult{Events: events, Final: func() base.FinalResult { return <-finalCh }, Cancel: cancel}
 }
 
+func (node *Node) AcceptsImages() bool {
+	return node.Vision.Enable && node.Vision.Source == "turn.attachments"
+}
+
 func (node *Node) generate(ctx context.Context, events chan<- base.Event) (string, error) {
 	userPrompt := strings.TrimSpace(node.UserPrompt)
 	input := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "input"))
@@ -117,7 +131,9 @@ func (node *Node) generate(ctx context.Context, events chan<- base.Event) (strin
 	case userPrompt == "":
 		userPrompt = input
 	}
-	if userPrompt == "" {
+	imagesRequested := node.LoadImages != nil && node.AcceptsImages()
+	documentsRequested := node.LoadDocuments != nil && node.ReceiveDocuments
+	if userPrompt == "" && !imagesRequested && !documentsRequested {
 		return "", nodeutils.FieldError("user_prompt", "missing user prompt")
 	}
 
@@ -127,14 +143,38 @@ func (node *Node) generate(ctx context.Context, events chan<- base.Event) (strin
 			params.Temperature = new(nodeutils.GetInputFloat(node.Inputs, "temperature", 0))
 		}
 	}
+	var images []*inferencePb.ImageInput
+	systemPrompt, err := node.systemPrompt(ctx)
+	if err != nil {
+		return "", err
+	}
+	// Template expansion is already complete. Never write the user's file
+	// contents back to the node, graph inputs, system prompt or event stream.
+	if documentsRequested {
+		content, err := node.LoadDocuments(ctx)
+		if err != nil || strings.TrimSpace(content) == "" {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			return "", errors.New("读取本轮文档失败，请检查文件权限和有效期")
+		}
+		if userPrompt != "" {
+			userPrompt += "\n\n"
+		}
+		userPrompt += content
+	}
+	if imagesRequested {
+		images, err = node.LoadImages(ctx)
+		if err != nil || len(images) == 0 {
+			return "", errors.New("读取本轮图片失败，请检查文件权限和有效期")
+		}
+	}
 	req, err := providerSvc.NewChatRequest(ctx, node.WorkspaceID, node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID, params)
 	if err != nil {
 		return "", nodeutils.ModelError(err, "provider_config", node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID)
 	}
-	req.SystemPrompt, err = node.systemPrompt(ctx)
-	if err != nil {
-		return "", err
-	}
+	req.Images = images
+	req.SystemPrompt = systemPrompt
 	req.UserPrompt = userPrompt
 	req.Prompt = legacyPrompt
 

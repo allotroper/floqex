@@ -2,25 +2,28 @@ package plaza
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/allotroper/floqex/api/app/http/requests"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/gin-gonic/gin"
 	"github.com/thedevsaddam/govalidator"
 )
 
 type RunReleasedAppRequest struct {
-	WorkspaceId    string          `valid:"workspace_id" uri:"workspace_id" json:"-"`
-	AppId          string          `valid:"app_id" uri:"app_id" json:"-"`
-	Query          string          `valid:"query" json:"query"`
-	ConversationID string          `valid:"conversation_id" json:"conversation_id"`
-	Inputs         json.RawMessage `json:"inputs"`
+	Attachments    attachments.Inputs `json:"attachments,omitempty"`
+	WorkspaceId    string             `valid:"workspace_id" uri:"workspace_id" json:"-"`
+	AppId          string             `valid:"app_id" uri:"app_id" json:"-"`
+	Query          string             `valid:"query" json:"query"`
+	ConversationID string             `valid:"conversation_id" json:"conversation_id"`
+	Inputs         json.RawMessage    `json:"inputs"`
 }
 
 func RunReleasedApp(data interface{}, c *gin.Context) map[string][]string {
 	rules := govalidator.MapData{
-		"workspace_id":    []string{"required", "snowflake"},
-		"app_id":          []string{"required", "snowflake"},
-		"query":           []string{"required"},
+		"workspace_id": []string{"required", "snowflake"},
+		"app_id":       []string{"required", "snowflake"},
+
 		"conversation_id": []string{"min:0", "max:64"},
 	}
 	messages := govalidator.MapData{
@@ -39,5 +42,12 @@ func RunReleasedApp(data interface{}, c *gin.Context) map[string][]string {
 			"max:会话 ID 长度不能超过 64",
 		},
 	}
-	return requests.Validation(data, rules, messages)
+	errs := requests.Validation(data, rules, messages)
+	if p, ok := data.(*RunReleasedAppRequest); ok && len(p.Attachments) == 0 && strings.TrimSpace(p.Query) == "" {
+		if errs == nil {
+			errs = map[string][]string{}
+		}
+		errs["query"] = []string{"请输入问题或上传附件"}
+	}
+	return errs
 }

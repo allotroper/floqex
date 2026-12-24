@@ -10,6 +10,7 @@ import (
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	ledger "github.com/allotroper/floqex/api/app/models/toolruntime"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/allotroper/floqex/api/app/services/mcp"
 	"github.com/allotroper/floqex/api/app/services/toolruntime"
@@ -62,7 +63,9 @@ func NewStreamingAgentService(db *gorm.DB, generate StreamGenerator) (*Service, 
 // Each invocation gets a distinct task, even when the same role is delegated
 // multiple times. Slots preserve tool call order independent of completion order.
 type agentTask struct {
-	Flow                  *taskFlow `json:",omitempty"`
+	OlderImages           []attachments.HistoryImage `json:",omitempty"`
+	SelectedImages        []string                   `json:",omitempty"`
+	Flow                  *taskFlow                  `json:",omitempty"`
 	RoleID, Parent, Query string
 	Depth, Slot           int
 	History               []llm.Turn
@@ -70,18 +73,23 @@ type agentTask struct {
 	Done                  bool
 }
 type agentState struct {
-	Flows       *workflowPlan      `json:",omitempty"`
-	Personal    []model.SkillGrant `json:",omitempty"`
-	SkillNames  map[string]string  `json:",omitempty"`
-	pending     []model.Step
-	invocations []ledger.Invocation
-	References  map[string]applicationRef
-	Schema      int
-	Config      cfg.Config
-	FirstStep   string
-	Steps       int
-	Tasks       map[string]*agentTask
-	Missing     []string
+	// History tools settle inline and consume the same budget as scheduled tools.
+	ImageCalls       int                        `json:",omitempty"`
+	CurrentDocuments []string                   `json:",omitempty"`
+	CurrentImages    []string                   `json:",omitempty"`
+	RecentImages     []attachments.HistoryImage `json:",omitempty"`
+	Flows            *workflowPlan              `json:",omitempty"`
+	Personal         []model.SkillGrant         `json:",omitempty"`
+	SkillNames       map[string]string          `json:",omitempty"`
+	pending          []model.Step
+	invocations      []ledger.Invocation
+	References       map[string]applicationRef
+	Schema           int
+	Config           cfg.Config
+	FirstStep        string
+	Steps            int
+	Tasks            map[string]*agentTask
+	Missing          []string
 }
 type stepInput struct {
 	MCPVersionID string       `json:"mcp_version_id,omitempty"`
@@ -127,10 +135,11 @@ func loadState(db *gorm.DB, id string) (model.AgentSession, *agentState, error) 
 
 func decodeState(raw string) (*agentState, error) {
 	var a agentState
-	if len(raw) > maxState || json.Unmarshal([]byte(raw), &a) != nil || a.Tasks["root"] == nil || a.Steps < 1 || a.Steps > 64 {
+	if len(raw) > maxState || json.Unmarshal([]byte(raw), &a) != nil || a.Tasks["root"] == nil || a.Steps < 1 || a.Steps > 64 || a.ImageCalls < 0 || a.ImageCalls > 64-a.Steps {
 		return nil, ErrCheckpoint
 	}
 	schema, private := delegationSchema(a.Config.Delegations)
+	schema = a.attachmentSchema(schema)
 	if schema == 0 || a.Schema != schema || private && !a.privateTurns() {
 		return nil, ErrCheckpoint
 	}
@@ -168,7 +177,7 @@ func (a *agentState) role(id string) (cfg.Role, bool) {
 	return cfg.Role{}, false
 }
 func (a *agentState) scheduleTurn(runID, id, assignment string) error {
-	if a.Steps >= a.Config.Limits.MaxSteps || a.Steps >= 64 {
+	if a.Steps+a.ImageCalls >= a.Config.Limits.MaxSteps || a.Steps+a.ImageCalls >= 64 {
 		return errBudget
 	}
 	input := stepInput{Task: id}
@@ -240,12 +249,19 @@ func (a *agentState) tools(t *agentTask, role cfg.Role, catalog []mcp.Resolved) 
 				continue
 			}
 			allowed = append(allowed, target.ID)
-			names = append(names, strings.TrimSpace(target.ID+" ("+target.Name+") "+edge.Description))
+			note := edge.Description
+			if target.ReceiveImages && len(a.CurrentImages) > 0 {
+				note += " 可查看本轮图片。"
+			}
+			if target.ReceiveDocuments && len(a.CurrentDocuments) > 0 {
+				note += " 可阅读本轮文档。"
+			}
+			names = append(names, strings.TrimSpace(target.ID+" ("+target.Name+") "+note))
 		}
 	}
 	if len(allowed) > 0 {
 		ids, _ := json.Marshal(allowed)
-		tools = append(tools, llm.Tool{Name: "delegate", Description: "将独立任务交给指定角色。可并行调用。只传递 task 文本。可选角色 " + strings.Join(names, "、"), Schema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{"role_id":{"type":"string","enum":%s},"task":{"type":"string"}},"required":["role_id","task"],"additionalProperties":false}`, ids))})
+		tools = append(tools, llm.Tool{Name: "delegate", Description: "将独立任务交给指定角色。可并行调用。请通过 task 描述任务，附件由系统按角色权限传递。可选角色 " + strings.Join(names, "、"), Schema: json.RawMessage(fmt.Sprintf(`{"type":"object","properties":{"role_id":{"type":"string","enum":%s},"task":{"type":"string"}},"required":["role_id","task"],"additionalProperties":false}`, ids))})
 	}
 	for _, item := range catalog {
 		tools = append(tools, llm.Tool{Name: toolruntime.Alias(item.Binding), Description: item.ConnectionName + " / " + item.Name + " " + item.Description, Schema: item.InputSchema})
@@ -287,6 +303,10 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 			continue
 		}
 		switch c.Name {
+		case viewImage, listImages:
+			if !role.AllowImageHistory || len(a.RecentImages) == 0 || !validImageCall(c) {
+				return errAction
+			}
 		case handoff:
 			_, err := a.parseHandoff(a.outgoing(role.ID), turn)
 			return err
@@ -323,7 +343,7 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 		}
 	}
 	// Reserve one continuation for the caller when dispatching a batch.
-	if len(turn.Calls) > 0 && a.Steps+len(turn.Calls)+1 > a.Config.Limits.MaxSteps {
+	if len(turn.Calls) > 0 && a.Steps+a.ImageCalls+len(turn.Calls)+1 > a.Config.Limits.MaxSteps {
 		return errBudget
 	}
 	return nil
@@ -337,7 +357,7 @@ func (s *Service) executeAgent(ctx context.Context, l *lease, memberID string) (
 	if l.step.Kind != turnStep {
 		return Failed, nil, errAction
 	}
-	_, a, err := loadState(db, l.run.ID)
+	session, a, err := loadState(db, l.run.ID)
 	if err != nil {
 		if errors.Is(err, ErrCheckpoint) {
 			return Failed, nil, err
@@ -386,10 +406,7 @@ func (s *Service) executeAgent(ctx context.Context, l *lease, memberID string) (
 	if err := a.attachSkills(db, l.run, role, &req); err != nil {
 		return Failed, nil, err
 	}
-	body, err := json.Marshal(req)
-	if err != nil || len(body) > 512<<10 {
-		return Failed, nil, errBudget
-	}
+	a.offerImages(in.Task, role, &req)
 	timeout, err := role.RoundTimeout()
 	if err != nil {
 		return Failed, nil, ErrCheckpoint
@@ -404,6 +421,16 @@ func (s *Service) executeAgent(ctx context.Context, l *lease, memberID string) (
 	if generate == nil {
 		generate = llm.GenerateStreamWithThinking
 	}
+	if err = a.loadDocuments(round, db, l.run, session, in.Task, role, &req); err != nil {
+		return Failed, nil, err
+	}
+	body, err := json.Marshal(req)
+	if err != nil || len(body) > 512<<10 {
+		return Failed, nil, errBudget
+	}
+	if err = a.loadImages(round, db, l.run, session, in.Task, role, &req); err != nil {
+		return Failed, nil, err
+	}
 	turn, err := generateTurn(round, db, l, a, req, generate)
 	if round.Err() != nil {
 		return Failed, nil, round.Err()
@@ -414,6 +441,9 @@ func (s *Service) executeAgent(ctx context.Context, l *lease, memberID string) (
 		}
 		if errors.Is(err, ErrDenied) || errors.Is(err, errBudget) {
 			return Failed, nil, err
+		}
+		if len(req.Images) > 0 {
+			return Failed, nil, errImageModel
 		}
 		return Failed, nil, errModel
 	}

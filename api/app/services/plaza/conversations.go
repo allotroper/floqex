@@ -1,6 +1,7 @@
 package plaza
 
 import (
+	"encoding/json"
 	"errors"
 	"maps"
 	"math"
@@ -11,6 +12,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_conversation"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/library/config"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/paginator"
@@ -71,6 +73,25 @@ func GetPlazaConversationMessages(workspaceID, appID, conversationID, userID, be
 	hasMore := len(rows) > perPage
 	if hasMore {
 		rows = rows[:perPage]
+	}
+	if uid != "" && conv.UserId != nil && *conv.UserId == uid {
+		var ids []string
+		for _, row := range rows {
+			if row.Role == plaza_chat_message.RoleUser {
+				ids = append(ids, row.ID)
+			}
+		}
+		if len(ids) > 0 {
+			views, e := attachments.ForMessages(database.DB, attachments.Scope{WorkspaceID: workspaceID, AppID: appID, ActorID: uid, Origin: "plaza"}, ids)
+			if e != nil {
+				return conv, nil, false, e
+			}
+			for i := range rows {
+				if v := views[rows[i].ID]; len(v) > 0 {
+					rows[i].Attachments, _ = json.Marshal(v)
+				}
+			}
+		}
 	}
 	if conv.Mode == core_app.AppModeHarness && uid != "" {
 		if err := loadMessageStepVisibility(conv, uid, rows); err != nil {

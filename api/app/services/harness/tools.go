@@ -127,6 +127,12 @@ func refused(err error) bool {
 // Never persist or log provider responses, user input, file names or SQL errors.
 func errorCode(err error) string {
 	switch {
+	case errors.Is(err, errDocumentRead):
+		return "document_unavailable"
+	case errors.Is(err, errImageRead):
+		return "image_unavailable"
+	case errors.Is(err, errImageModel):
+		return "image_model_error"
 	case errors.Is(err, errWorkflowInput):
 		return "workflow_input"
 	case errors.Is(err, errWorkflow):

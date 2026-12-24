@@ -18,7 +18,8 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-func TestUploadPolicies(t *testing.T) {
+func policyFixture(t *testing.T) (*gorm.DB, func(string, string, string, int) gin.H) {
+	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	if err != nil {
 		t.Fatal(err)
@@ -78,13 +79,25 @@ func TestUploadPolicies(t *testing.T) {
 		}
 		return response.Data
 	}
+	return db, call
+}
+
+func TestUploadPolicies(t *testing.T) {
+	_, call := policyFixture(t)
 	verify := func(data gin.H, rev, limit, chunk int) {
 		t.Helper()
 		if data["revision"] != float64(rev) || data["max_file_size_mb"] != float64(limit) || data["chunk_size_mb"] != float64(chunk) {
 			t.Fatalf("unexpected settings: %v", data)
 		}
 	}
-	verify(call("/system", "", "", 200), 1, 20, 5)
+	if data := call("/system", "", "", 200); data["chat_image_retention_days"] != float64(30) {
+		t.Fatal("default retention")
+	} else {
+		verify(data, 1, 20, 5)
+	}
+	for _, days := range []string{"-1", "0", "0.5", "null", `"30"`, "9999999999999999999999999"} {
+		call("/system", "", `{"revision":1,"max_file_size_mb":20,"chunk_size_mb":5,"chat_image_retention_days":`+days+"}", 422)
+	}
 	for _, body := range []string{
 		`{"max_file_size_mb":10,"chunk_size_mb":5}`,
 		`{"revision":1,"max_file_size_mb":0,"chunk_size_mb":5}`,
@@ -95,7 +108,7 @@ func TestUploadPolicies(t *testing.T) {
 	} {
 		call("/system", "", body, 422)
 	}
-	const global = `{"revision":1,"max_file_size_mb":100,"chunk_size_mb":20}`
+	const global = `{"revision":1,"max_file_size_mb":100,"chunk_size_mb":20,"chat_image_retention_days":7}`
 	verify(call("/system", "", global, 200), 2, 100, 20)
 	call("/system", "", global, 409)
 	inherited := call("/space/1", "13", "", 200)
@@ -129,4 +142,79 @@ func TestUploadPolicies(t *testing.T) {
 	}
 	verify(call("/system", "", `{"revision":3,"max_file_size_mb":30,"chunk_size_mb":10}`, 200), 4, 30, 10)
 	verify(call("/space/1", "11", "", 200), 3, 30, 10)
+	if data := call("/system", "", "", 200); data["chat_image_retention_days"] != float64(7) {
+		t.Fatal("legacy updates reset retention")
+	}
+	if _, ok := call("/space/1", "11", "", 200)["chat_image_retention_days"]; ok {
+		t.Fatal("platform setting leaked to workspace policy")
+	}
+}
+
+func TestChatImagePolicy(t *testing.T) {
+	db, call := policyFixture(t)
+	t.Setenv("APPENV_CHAT_IMAGES_ENABLED", "true")
+	t.Setenv("APPENV_CHAT_IMAGES_WORKSPACES", " 1,1 ")
+	check := func(wantSource string, enabled bool, ids string, first, second bool) {
+		t.Helper()
+		data := call("/system", "", "", 200)
+		scope, _ := json.Marshal(data["chat_images_workspaces"])
+		if data["chat_images_source"] != wantSource || data["chat_images_enabled"] != enabled || string(scope) != ids {
+			t.Fatalf("unexpected policy %v", data)
+		}
+		for id, want := range map[string]bool{"1": first, "2": second} {
+			v := call("/space/"+id, "11", "", 200)
+			if v["chat_images_enabled"] != want || v["chat_image_workspace_names"] != nil || v["chat_images_source"] != nil || v["chat_images_workspaces"] != nil || v["chat_image_retention_days"] != nil {
+				t.Fatalf("workspace projection %v", v)
+			}
+		}
+	}
+	check("environment", true, `["1"]`, true, false)
+	const limits = `"max_file_size_mb":20,"chunk_size_mb":5`
+	call("/system", "", `{"revision":1,`+limits+`,"chat_image_retention_days":14}`, 200)
+	t.Setenv("APPENV_CHAT_IMAGES_WORKSPACES", "2")
+	check("environment", true, `["2"]`, false, true)
+	for _, fields := range []string{
+		`"chat_images_enabled":true`,
+		`"chat_images_workspaces":[]`,
+		`"chat_images_enabled":"false","chat_images_workspaces":[]`,
+		`"chat_images_enabled":null,"chat_images_workspaces":[]`,
+		`"chat_images_enabled":true,"chat_images_workspaces":null`,
+		`"chat_images_enabled":true,"chat_images_workspaces":[1]`,
+		`"chat_images_enabled":true,"chat_images_workspaces":["01"]`,
+		`"chat_images_enabled":true,"chat_images_workspaces":["1","1"]`,
+		`"chat_images_enabled":true,"chat_images_workspaces":["3"]`,
+	} {
+		call("/system", "", `{"revision":2,`+limits+","+fields+"}", 422)
+	}
+	const restrict = `{"revision":2,` + limits + `,"chat_images_enabled":true,"chat_images_workspaces":["1"]}`
+	saved := call("/system", "", restrict, 200)
+	if saved["chat_image_retention_days"] != float64(14) || saved["chat_images_source"] != "admin" || saved["chat_image_workspace_names"].(map[string]any)["1"] != "workspace 1" {
+		t.Fatal("unexpected save", saved)
+	}
+	call("/system", "", restrict, 409)
+	t.Setenv("APPENV_CHAT_IMAGES_ENABLED", "false")
+	check("admin", true, `["1"]`, true, false)
+	call("/space/1", "11", `{"revision":0,"system_revision":3,"inherit":true,"chat_images_enabled":false,"chat_images_workspaces":[]}`, 403)
+	call("/system", "", `{"revision":3,`+limits+`}`, 200)
+	check("admin", true, `["1"]`, true, false)
+	// Deleting a selected workspace must not widen access or prevent shutdown.
+	if err := db.Exec("DELETE FROM workspaces WHERE id=1").Error; err != nil {
+		t.Fatal(err)
+	}
+	if v := call("/space/2", "11", "", 200); v["chat_images_enabled"] != false {
+		t.Fatal("deleted workspace expanded scope")
+	}
+	call("/system", "", `{"revision":4,`+limits+`,"chat_images_enabled":false,"chat_images_workspaces":["1"]}`, 200)
+	t.Setenv("APPENV_CHAT_IMAGES_ENABLED", "true")
+	call("/system", "", `{"revision":5,`+limits+`}`, 200)
+	if data := call("/system", "", "", 200); data["chat_images_enabled"] != false || data["chat_images_source"] != "admin" {
+		t.Fatal("disabled setting overwritten")
+	}
+	call("/system", "", `{"revision":6,`+limits+`,"chat_images_enabled":true,"chat_images_workspaces":[]}`, 200)
+	if data := call("/system", "", "", 200); data["chat_images_enabled"] != true || data["chat_images_workspaces"] == nil || len(data["chat_images_workspaces"].([]any)) != 0 {
+		t.Fatal("all scope must be an empty array")
+	}
+	if data := call("/space/2", "11", "", 200); data["chat_images_enabled"] != true {
+		t.Fatal("did not clear restriction")
+	}
 }

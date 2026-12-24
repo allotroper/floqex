@@ -12,6 +12,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_app_release"
 	"github.com/allotroper/floqex/api/app/services/apikey"
 	"github.com/allotroper/floqex/api/app/services/harness"
+	"github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 	"gorm.io/gorm/logger"
@@ -116,7 +117,19 @@ func processSubmitted(ctx context.Context, db *gorm.DB, job model.WorkflowRun) (
 		return "", err
 	}
 	var in Request
-	if json.Unmarshal([]byte(job.Payload), &in) != nil || in.ConversationID != job.ConversationID {
+	var wrapped imageJob
+	if json.Unmarshal([]byte(job.Payload), &wrapped) != nil {
+		return "", ErrConfiguration
+	}
+	if wrapped.Request != nil {
+		in = *wrapped.Request
+		if len(in.Attachments) == 0 {
+			return "", ErrConfiguration
+		}
+	} else if json.Unmarshal([]byte(job.Payload), &in) != nil || len(in.Attachments) > 0 {
+		return "", ErrConfiguration
+	}
+	if in.ConversationID != job.ConversationID {
 		return "", ErrConfiguration
 	}
 	snapshot := json.RawMessage(version.Snapshot)
@@ -128,6 +141,12 @@ func processSubmitted(ctx context.Context, db *gorm.DB, job model.WorkflowRun) (
 	graph, start, err := prepareWorkflow(db, p, release, in, inputs)
 	if err != nil || !start.Async {
 		return "", ErrConfiguration
+	}
+	if len(in.Attachments) > 0 {
+		run := workflowRun(&model.WorkflowRequest{WorkspaceID: job.WorkspaceID, AppID: job.AppID, KeyID: job.KeyID, RunID: job.ID, ConversationID: job.ConversationID, VersionID: &job.VersionID, Async: true})
+		if err = workflowruntime.BindImages(db, graph, p.WorkspaceID, workflowruntime.ImageLoader(db, run, "")); err != nil {
+			return "", err
+		}
 	}
 	out, err := executeWorkflow(ctx, graph, job.AppID, job.ID, job.ConversationID, nil)
 	if err != nil {

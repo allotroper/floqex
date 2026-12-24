@@ -14,6 +14,7 @@ import (
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	conv "github.com/allotroper/floqex/api/app/models/plaza_chat_conversation"
 	msg "github.com/allotroper/floqex/api/app/models/plaza_chat_message"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"gorm.io/gorm"
@@ -26,6 +27,7 @@ const (
 )
 
 type Submission struct {
+	Attachments    attachments.Inputs  `json:"attachments,omitempty"`
 	Workflow       *cfg.WorkflowChoice `json:"workflow,omitempty"`
 	ExpectedGrants *[]string           `json:"expected_skill_grants,omitempty"`
 	SkipPersonal   bool                `json:"skip_personal_skills,omitempty"`
@@ -104,7 +106,7 @@ func (s *Service) SubmitAgent(ctx context.Context, scope model.Scope, origin str
 }
 
 func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin string, in Submission) (model.Run, error) {
-	if !validKey(in.RequestID) || len(in.Query) > 32<<10 || strings.TrimSpace(in.Query) == "" || !utf8.ValidString(in.Query) || strings.ContainsRune(in.Query, 0) ||
+	if !validKey(in.RequestID) || len(in.Query) > 32<<10 || strings.TrimSpace(in.Query) == "" && len(in.Attachments) == 0 || !utf8.ValidString(in.Query) || strings.ContainsRune(in.Query, 0) ||
 		(in.ConversationID != "" && !validID(in.ConversationID)) ||
 		(origin == model.OriginDebug && (in.ConversationID != "" || in.DraftRevision < 1 || in.SkipPersonal || in.ExpectedGrants != nil || len(in.PersonalSkills)+len(in.ExcludedSkills) > 0)) ||
 		(origin == model.OriginPlaza && in.DraftRevision != 0) ||
@@ -117,6 +119,28 @@ func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin str
 	}
 	digest := fmt.Sprintf("%x", sha256.Sum256(append([]byte(origin), raw...)))
 	r := model.Run{ID: snowflake.GetStringID(), Origin: origin, Scope: scope, RequestID: in.RequestID, Digest: digest, Status: Queued, Revision: 1}
+	// Consult the accepted receipt before dereferencing a short-lived URL.
+	if len(in.Attachments) > 0 {
+		db := s.db.WithContext(ctx)
+		if err = authorizeRun(db, r); err != nil {
+			return model.Run{}, err
+		}
+		var old model.Run
+		err = db.Where("workspace_id=? AND user_id=? AND app_id=? AND request_id=?", scope.WorkspaceID, scope.UserID, scope.AppID, in.RequestID).Take(&old).Error
+		if err == nil {
+			if old.Digest != digest || old.Origin != origin {
+				return model.Run{}, ErrConflict
+			}
+			return old, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return model.Run{}, err
+		}
+		in.Attachments, err = attachments.Prepare(ctx, db, agentImages(r, nil).Scope, in.RequestID, digest, in.Attachments)
+		if err != nil {
+			return model.Run{}, err
+		}
+	}
 	err = s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		member, err := authorizeMember(tx, r)
 		if err != nil {
@@ -150,7 +174,7 @@ func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin str
 				if origin == model.OriginAPI {
 					history, err = prepareAPIChat(tx, r, &session, in.ConversationID)
 				} else {
-					history, err = prepareChat(tx, r, &session, in.ConversationID)
+					history, err = prepareChat(tx, r, &session, in.ConversationID, in.Attachments)
 				}
 			}
 		default:
@@ -167,6 +191,9 @@ func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin str
 			return err
 		}
 		if err = state.pin(tx, member, origin); err != nil {
+			return err
+		}
+		if err = state.bindAttachments(tx, r, session, in.Attachments); err != nil {
 			return err
 		}
 		if origin == model.OriginPlaza && session.ConversationID != nil {
@@ -201,7 +228,7 @@ func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin str
 	return r, nil
 }
 
-func prepareChat(tx *gorm.DB, r model.Run, session *model.AgentSession, conversationID string) (string, error) {
+func prepareChat(tx *gorm.DB, r model.Run, session *model.AgentSession, conversationID string, files attachments.Inputs) (string, error) {
 	// Resolve the exact release carrying this version. A simultaneous publish
 	// must never bind a turn to a different version's release.
 	var release struct{ ID string }
@@ -216,6 +243,9 @@ func prepareChat(tx *gorm.DB, r model.Run, session *model.AgentSession, conversa
 	var history string
 	if conversationID == "" {
 		title := []rune(strings.TrimSpace(session.Query))
+		if len(title) == 0 && len(files) > 0 {
+			title = []rune(files.Title())
+		}
 		inputs := json.RawMessage("{}")
 		c = conv.PlazaChatConversation{WorkspaceId: r.WorkspaceID, UserId: &r.UserID, AppId: r.AppID, AppReleaseId: release.ID, Title: string(title[:min(len(title), 80)]), Mode: "harness", Inputs: &inputs}
 		if err := tx.Create(&c).Error; err != nil {
@@ -235,7 +265,7 @@ func prepareChat(tx *gorm.DB, r model.Run, session *model.AgentSession, conversa
 		}
 	}
 	session.ConversationID = &c.ID
-	return history, chatMessage(tx, r, *session, msg.RoleUser, session.Query)
+	return history, nil
 }
 
 func conversationTurns(tx *gorm.DB, r model.Run, id string) *gorm.DB {
@@ -275,13 +305,18 @@ func chatHistory(tx *gorm.DB, r model.Run, id string) (string, error) {
 	return history, nil
 }
 
-func chatMessage(tx *gorm.DB, r model.Run, session model.AgentSession, role, content string) error {
+func chatMessage(tx *gorm.DB, r model.Run, session model.AgentSession, role, content string, linkImages bool) error {
 	if session.ConversationID == nil || session.ReleaseID == nil {
 		return ErrCheckpoint
 	}
 	row := msg.PlazaChatMessage{WorkspaceId: r.WorkspaceID, AppId: r.AppID, AppReleaseId: *session.ReleaseID, ConversationId: *session.ConversationID, RunID: &r.ID, Role: role, Content: content, IsFinal: true}
 	if err := tx.Create(&row).Error; err != nil {
 		return err
+	}
+	if linkImages {
+		if err := attachments.LinkMessage(tx, agentImages(r, &session), row.ID); err != nil {
+			return err
+		}
 	}
 	return one(tx.Table("plaza_chat_conversations").Where("id=? AND workspace_id=? AND user_id=? AND app_id=?", *session.ConversationID, r.WorkspaceID, r.UserID, r.AppID).Update("last_message_at", time.Now().UTC()))
 }

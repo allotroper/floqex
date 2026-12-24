@@ -18,10 +18,13 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/allotroper/floqex/api/app/models/apikey"
+	"github.com/allotroper/floqex/api/app/models/attachment"
+	"github.com/allotroper/floqex/api/app/models/file_policy"
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/models/mcp"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
 	"github.com/allotroper/floqex/api/app/models/toolruntime"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/external"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	"github.com/allotroper/floqex/api/app/services/harness/files"
@@ -72,9 +75,10 @@ var HarnessWorker = &cobra.Command{
 		if !database.DB.Migrator().HasTable(&apikey.WorkflowRun{}) {
 			return errors.New("API workflow queue missing, run migrate up first")
 		}
-		// Both execution loops must stop before releasing the gRPC connection.
+		// All worker loops must stop before releasing the gRPC connection.
 		var workflows sync.WaitGroup
 		workflows.Go(func() { external.ServeWorkflows(ctx, database.DB) })
+		workflows.Go(func() { attachments.ServeCleanup(ctx, database.DB) })
 		defer func() { stop(); workflows.Wait() }()
 		err = w.Serve(ctx, config.GetString("queue.default") == "rabbitmq")
 		if errors.Is(err, context.Canceled) && ctx.Err() != nil {
@@ -124,7 +128,8 @@ func InitHarness() error {
 		return errors.New("invalid APP_SNOWFLAKE_MACHINE_ID")
 	}
 	m := database.DB.Migrator()
-	if !m.HasTable(&model.Run{}) || !m.HasTable(&model.Outbox{}) || !m.HasTable(&model.AgentSession{}) ||
+	if !m.HasTable(&model.Run{}) || !m.HasTable(&model.Outbox{}) ||
+		!m.HasTable(&attachment.File{}) || !m.HasTable(&attachment.Ref{}) || !m.HasTable(&attachment.Import{}) || !m.HasColumn(&file_policy.Policy{}, "ChatImageRetentionDays") || !m.HasTable(&model.AgentSession{}) ||
 		!m.HasTable(&toolruntime.Invocation{}) || !m.HasTable(&mcp.Connection{}) || !m.HasTable(&mcp.Credential{}) ||
 		!m.HasTable(&mcp.Tool{}) || !m.HasTable(&mcp.ToolVersion{}) || !m.HasTable(&mcp.DomainPolicy{}) ||
 		!m.HasColumn(&mcp.Connection{}, "APIKeyHeader") ||

@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	wf "github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"gorm.io/gorm"
 )
@@ -58,12 +59,14 @@ func WorkflowCatalog(db *gorm.DB, s harness.Scope) ([]WorkflowItem, error) {
 }
 
 type ManualWorkflow struct {
-	BindingID   string     `json:"binding_id"`
-	Name        string     `json:"name"`
-	Description string     `json:"description"`
-	Mode        string     `json:"mode"`
-	AllowSwitch bool       `json:"allow_switch"`
-	Inputs      []wf.Field `json:"inputs"`
+	AcceptsDocuments bool       `json:"accepts_documents,omitempty"`
+	AcceptsImages    bool       `json:"accepts_images,omitempty"`
+	BindingID        string     `json:"binding_id"`
+	Name             string     `json:"name"`
+	Description      string     `json:"description"`
+	Mode             string     `json:"mode"`
+	AllowSwitch      bool       `json:"allow_switch"`
+	Inputs           []wf.Field `json:"inputs"`
 }
 
 // ManualWorkflows projects only the public fields of explicitly opened
@@ -80,7 +83,13 @@ func ManualWorkflows(db *gorm.DB, s harness.Scope) ([]ManualWorkflow, error) {
 	}
 	v := workflowValidator{db: db, workspace: s.WorkspaceID, phase: workflowRun, specs: make(map[[2]string]wf.Spec), ids: make(map[string]bool)}
 	prior := make(map[string]wf.Spec)
+	imagesEnabled := attachments.Enabled(db, s.WorkspaceID)
+	preImages, preDocs := false, false
 	for _, list := range [][]WorkflowBinding{c.Workflows.Pre, c.RootRole.Workflows.Pre} {
+		for _, b := range list {
+			preImages = preImages || b.ForwardImages
+			preDocs = preDocs || b.ForwardDocuments
+		}
 		if err := v.list(list, "pre", prior); err != nil {
 			return nil, err
 		}
@@ -100,7 +109,9 @@ func ManualWorkflows(db *gorm.DB, s harness.Scope) ([]ManualWorkflow, error) {
 			b.Description = spec.Description
 		}
 		items = append(items, ManualWorkflow{
-			BindingID: b.ID, Name: b.Name, Description: b.Description, Mode: b.Mode,
+			AcceptsDocuments: imagesEnabled && (b.ForwardDocuments || preDocs || !b.AllowSwitch && b.Mode != "direct" && c.AcceptsDocuments()),
+			AcceptsImages:    imagesEnabled && (b.ForwardImages || preImages || !b.AllowSwitch && b.Mode != "direct" && c.AcceptsImages()),
+			BindingID:        b.ID, Name: b.Name, Description: b.Description, Mode: b.Mode,
 			AllowSwitch: b.AllowSwitch, Inputs: WorkflowArguments(b, spec),
 		})
 	}

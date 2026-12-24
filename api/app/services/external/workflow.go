@@ -12,6 +12,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	"github.com/allotroper/floqex/api/app/models/core_app_release"
 	"github.com/allotroper/floqex/api/app/services/apikey"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	"github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
@@ -78,6 +79,19 @@ func runWorkflow(ctx context.Context, db *gorm.DB, p apikey.Principal, appID str
 	} else {
 		req.RunID, req.Status = uuid.NewString(), harness.Running
 	}
+	run := workflowRun(&req)
+	if len(in.Attachments) > 0 {
+		if !start.AcceptsImages {
+			return Answer{}, InputError("该工作流没有配置图片输入")
+		}
+		in.Attachments, err = attachments.Prepare(ctx, db, run.Scope, req.RequestID, req.Digest, in.Attachments)
+		if err != nil {
+			return Answer{}, err
+		}
+		if err = workflowruntime.BindImages(db, graph, p.WorkspaceID, workflowruntime.ImageLoader(db, run, "")); err != nil {
+			return Answer{}, err
+		}
+	}
 	created, err := submitWorkflow(db, &req, in)
 	if err != nil {
 		return Answer{}, err
@@ -92,6 +106,9 @@ func runWorkflow(ctx context.Context, db *gorm.DB, p apikey.Principal, appID str
 	if req.Async {
 		return Answer{RunID: req.RunID, ConversationID: req.ConversationID, Status: harness.Queued, Async: true}, nil
 	}
+	if len(in.Attachments) > 0 {
+		defer attachments.KeepAlive(ctx, db, run)()
+	}
 	if !req.Stream {
 		stream = nil
 	}
@@ -102,6 +119,18 @@ func runWorkflow(ctx context.Context, db *gorm.DB, p apikey.Principal, appID str
 		}
 	}
 	return out, err
+}
+
+func workflowRun(req *model.WorkflowRequest) attachments.Run {
+	kind := "workflow"
+	if req.Async {
+		kind = "async"
+	}
+	version := ""
+	if req.VersionID != nil {
+		version = *req.VersionID
+	}
+	return attachments.Run{VersionID: version, Scope: attachments.Scope{WorkspaceID: req.WorkspaceID, AppID: req.AppID, ActorID: req.KeyID, Origin: "api"}, ID: req.RunID, Kind: kind, ConversationID: req.ConversationID}
 }
 
 func prepareWorkflow(db *gorm.DB, p apikey.Principal, release core_app_release.CoreAppRelease, in Request, values map[string]any) (*workflow.Graph, *workflowruntime.Start, error) {

@@ -7,8 +7,9 @@ import (
 
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	"github.com/allotroper/floqex/api/app/services/apikey"
+	"github.com/allotroper/floqex/api/app/services/attachments"
+	"github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/allotroper/floqex/api/app/services/workflowruntime"
-
 	"gorm.io/gorm"
 )
 
@@ -16,6 +17,8 @@ type InputField = workflowruntime.Field
 type InputError = workflowruntime.InputError
 
 type Agent struct {
+	ImageLimits   *attachments.ImageLimits `json:"image_limits,omitempty"`
+	AcceptsImages bool                     `json:"accepts_images,omitempty"`
 	apikey.App
 	Stream       bool         `json:"stream"`
 	Async        bool         `json:"async,omitempty"`
@@ -29,26 +32,28 @@ func PublishedAgents(db *gorm.DB, workspaceID string, ids []string) ([]Agent, er
 		return nil, err
 	}
 	agents := make([]Agent, len(rows))
+	imagesEnabled := attachments.Enabled(db, workspaceID)
 	for i, row := range rows {
 		agents[i].App = row.App
 		// A malformed release must not block managing or revoking keys.
 		if row.Mode == core_app.AppModeHarness {
-			var config struct {
-				Stream       bool  `json:"stream"`
-				Async        bool  `json:"async"`
-				IncludeSteps *bool `json:"include_steps"`
-			}
+			var config harnessconfig.Config
 			if json.Unmarshal([]byte(row.HarnessSnapshot), &config) == nil && !(config.Stream && config.Async) {
+				agents[i].AcceptsImages = imagesEnabled && config.AcceptsImages()
 				agents[i].Stream = config.Stream
 				agents[i].Async = config.Async
 				agents[i].IncludeSteps = config.IncludeSteps
 			}
 		} else if start, err := workflowruntime.PublishedStart(row.OverrideConfigs); err == nil {
+			agents[i].AcceptsImages = imagesEnabled && start.AcceptsImages
 			agents[i].Stream = start.Stream
 			agents[i].Async = start.Async
 			for _, f := range start.Fields {
 				agents[i].InputFields = append(agents[i].InputFields, f.Field)
 			}
+		}
+		if agents[i].AcceptsImages {
+			agents[i].ImageLimits = attachments.Limits()
 		}
 	}
 	return agents, nil

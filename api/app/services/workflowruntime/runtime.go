@@ -56,6 +56,8 @@ func decode(release core_app_release.CoreAppRelease) (snapshot, error) {
 		return snapshot{}, err
 	}
 	s := snapshot{graph: g, start: entry}
+	s.spec.AcceptsImages = AcceptsImages(g)
+	s.spec.AcceptsDocuments = AcceptsDocuments(g)
 	s.spec.Inputs = []Field{}
 	s.spec.Outputs = []Field{}
 	for _, f := range entry.Fields {
@@ -235,6 +237,12 @@ func Prepare(db *gorm.DB, release core_app_release.CoreAppRelease, in Request) (
 }
 
 func (s snapshot) bind(db *gorm.DB, in Request, scope string) error {
+	if err := BindImages(db, s.graph, in.WorkspaceID, in.LoadImages); err != nil {
+		return err
+	}
+	if err := BindDocuments(s.graph, in.LoadDocuments); err != nil {
+		return err
+	}
 	inputs, err := s.start.customInputs(in.Inputs)
 	if err != nil {
 		return err

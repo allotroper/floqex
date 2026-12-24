@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -52,9 +53,10 @@ type StepView struct {
 	Assignment   string   `json:"assignment,omitempty"`
 }
 type RunView struct {
-	IncludeSteps   *bool `json:"include_steps,omitempty"`
-	Stream         bool  `json:"stream"`
-	Async          bool  `json:"async,omitempty"`
+	Attachments    []attachments.View `json:"attachments,omitempty"`
+	IncludeSteps   *bool              `json:"include_steps,omitempty"`
+	Stream         bool               `json:"stream"`
+	Async          bool               `json:"async,omitempty"`
 	previewStep    string
 	PreviewsHidden bool       `json:"previews_hidden,omitempty"`
 	WorkflowReason string     `json:"workflow_reason,omitempty"`
@@ -126,6 +128,12 @@ func (v *RunView) load(tx *gorm.DB, r model.Run) error {
 	}
 	if r.Origin != model.OriginDebug {
 		v.IncludeSteps, v.Stream, v.Async = state.Config.IncludeSteps, state.Config.Stream, state.Config.Async
+	}
+	if !api && (len(state.CurrentImages) > 0 || len(state.CurrentDocuments) > 0) {
+		v.Attachments, err = attachments.ForRun(tx, agentImages(r, &session))
+		if err != nil {
+			return err
+		}
 	}
 	v.PreviewsHidden = state.privateTurns()
 	if !api && state.Flows != nil && r.ErrorCode == "workflow_rejected" {

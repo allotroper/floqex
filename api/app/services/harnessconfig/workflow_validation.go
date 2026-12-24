@@ -319,6 +319,14 @@ func (v *workflowValidator) resolve(b *WorkflowBinding) (wf.Spec, error) {
 		}
 		v.specs[key] = spec
 	}
+	if b.ForwardImages && v.phase != workflowDraft {
+		if !spec.AcceptsImages || wf.CheckVision(v.db, v.workspace, b.AppID, spec.VersionID) != nil {
+			return wf.Spec{}, fmt.Errorf("%w，工作流 %q 不能接收图片，请检查节点来源和模型能力", ErrImageConfig, b.ID)
+		}
+	}
+	if b.ForwardDocuments && v.phase != workflowDraft && !spec.AcceptsDocuments {
+		return wf.Spec{}, invalid(fmt.Sprintf("工作流 %q 不能接收文档，请检查模型节点的文档输入设置", b.ID))
+	}
 	if !b.FollowLatest || v.phase == workflowRun {
 		b.VersionID = spec.VersionID
 	}

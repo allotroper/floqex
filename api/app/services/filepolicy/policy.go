@@ -4,6 +4,7 @@ package filepolicy
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/allotroper/floqex/api/app/models/file_policy"
 	"github.com/allotroper/floqex/api/app/services/files"
@@ -15,12 +16,18 @@ var (
 	ErrForbidden   = errors.New("仅工作空间所有者或管理员可修改文件设置")
 	ErrConflict    = errors.New("文件设置已更新，请重新加载后再保存")
 	ErrInvalid     = fmt.Errorf("单文件大小应为 1–%d MiB，分块大小应为 %d–%d MiB", file_policy.MaxFileMB, file_policy.MinChunkMB, file_policy.MaxChunkMB)
+	ErrRetention   = errors.New("附件保留天数必须为有效的正整数")
 	ErrAboveSystem = errors.New("单文件大小不能超过系统上限")
 	errUnavailable = errors.New("文件设置不可用")
 )
 
 type Settings struct {
-	Revision int64 `json:"revision"`
+	ChatImageWorkspaceNames map[string]string `json:"chat_image_workspace_names,omitempty"`
+	ChatImagesEnabled       *bool             `json:"chat_images_enabled,omitempty"`
+	ChatImagesWorkspaces    []string          `json:"chat_images_workspaces,omitzero"`
+	ChatImagesSource        string            `json:"chat_images_source,omitempty"`
+	Revision                int64             `json:"revision"`
+	ChatImageRetentionDays  int               `json:"chat_image_retention_days,omitempty"`
 	file_policy.Limits
 }
 
@@ -33,6 +40,9 @@ type WorkspaceSettings struct {
 	CanEdit             bool  `json:"can_edit"`
 }
 
+// Dates must remain representable in the API and in browser date controls.
+func ValidRetention(days int) bool { return days > 0 && days <= 365*7900 }
+
 func System(db *gorm.DB) (Settings, error) {
 	var p file_policy.Policy
 	if err := db.Where("scope = ?", file_policy.System).Take(&p).Error; err != nil {
@@ -41,18 +51,58 @@ func System(db *gorm.DB) (Settings, error) {
 	if !p.Valid() || p.Inherit || p.Revision < 1 {
 		return Settings{}, errUnavailable
 	}
-	return Settings{p.Revision, p.Limits}, nil
+	return systemSettings(p), nil
+}
+
+// AdminSettings resolves names in a single query, outside the upload path.
+func AdminSettings(db *gorm.DB) (Settings, error) {
+	s, err := System(db)
+	if err != nil {
+		return Settings{}, err
+	}
+	err = s.loadWorkspaceNames(db)
+	return s, err
 }
 
 func SaveSystem(db *gorm.DB, input Settings) (Settings, error) {
 	if !input.Valid() {
 		return Settings{}, ErrInvalid
 	}
-	p := file_policy.Policy{Scope: file_policy.System, Revision: input.Revision + 1, Limits: input.Limits}
-	if err := save(db, p); err != nil {
-		return Settings{}, err
-	}
-	return Settings{p.Revision, p.Limits}, nil
+	var result Settings
+	err := db.Transaction(func(tx *gorm.DB) error {
+		// Preserve the stored NULL, not the effective environment value, on
+		// writes by old clients and changes to unrelated file settings.
+		var p file_policy.Policy
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("scope = ?", file_policy.System).Take(&p).Error; err != nil {
+			return err
+		}
+		if p.Revision != input.Revision {
+			return ErrConflict
+		}
+		if input.ChatImageRetentionDays != 0 {
+			p.ChatImageRetentionDays = input.ChatImageRetentionDays
+		}
+		if !ValidRetention(p.ChatImageRetentionDays) {
+			return ErrRetention
+		}
+		originalScope := strings.Join(systemSettings(p).ChatImagesWorkspaces, ",")
+		if err := applyImageAccess(&p, input); err != nil {
+			return err
+		}
+		p.Revision++
+		p.Limits = input.Limits
+		result = systemSettings(p)
+		if err := result.loadWorkspaceNames(tx); err != nil {
+			return err
+		}
+		// An existing, now deleted workspace must not block switching off or an
+		// unrelated upload policy update.
+		if input.ChatImagesEnabled != nil && (*input.ChatImagesEnabled || p.ChatImagesWorkspaces != originalScope) && len(result.ChatImageWorkspaceNames) != len(result.ChatImagesWorkspaces) {
+			return ErrImageScope
+		}
+		return save(tx, p)
+	})
+	return result, err
 }
 
 // Resolve reads both policies in one statement for each upload request. A
@@ -81,12 +131,13 @@ func Resolve(db *gorm.DB, workspaceID string) (WorkspaceSettings, error) {
 	if system.Revision == 0 || system.Inherit {
 		return WorkspaceSettings{}, errUnavailable
 	}
-	return effective(system, override), nil
+	return effective(system, override, workspaceID), nil
 }
 
-func effective(system, override file_policy.Policy) WorkspaceSettings {
+func effective(system, override file_policy.Policy, workspaceID string) WorkspaceSettings {
+	enabled := systemSettings(system).AllowsImages(workspaceID)
 	settings := WorkspaceSettings{
-		Settings:       Settings{Revision: override.Revision, Limits: system.Limits},
+		Settings:       Settings{Revision: override.Revision, Limits: system.Limits, ChatImagesEnabled: &enabled},
 		SystemRevision: system.Revision, SystemMaxFileSizeMB: system.MaxFileSizeMB, SystemChunkSizeMB: system.ChunkSizeMB,
 		Inherit: override.Revision == 0 || override.Inherit,
 	}
@@ -157,8 +208,11 @@ func save(db *gorm.DB, p file_policy.Policy) error {
 	if p.Revision == 1 && p.Scope != file_policy.System {
 		res = db.Clauses(clause.OnConflict{DoNothing: true}).Create(&p)
 	} else {
-		res = db.Model(&p).Where("revision = ?", p.Revision-1).
-			Select("revision", "inherit", "max_file_size_mb", "chunk_size_mb", "updated_at").Updates(&p)
+		columns := []string{"revision", "inherit", "max_file_size_mb", "chunk_size_mb", "updated_at"}
+		if p.Scope == file_policy.System {
+			columns = append(columns, "chat_image_retention_days", "chat_images_enabled", "chat_images_workspaces")
+		}
+		res = db.Model(&p).Where("revision = ?", p.Revision-1).Select(columns).Updates(&p)
 	}
 	if res.Error != nil {
 		return res.Error

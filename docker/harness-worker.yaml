@@ -19,6 +19,8 @@ services:
       MCP_CREDENTIAL_KEY: ${MCP_CREDENTIAL_KEY:-}
       TIMEZONE: ${TIMEZONE:-Asia/Shanghai}
       APP_ENV: local
+      CHAT_IMAGES_ENABLED: ${CHAT_IMAGES_ENABLED:-false}
+      CHAT_IMAGES_WORKSPACES: ${CHAT_IMAGES_WORKSPACES:-}
       LOG_LEVEL: error
       LOG_NAME: /dev/null
       DB_CONNECTION: ${DB_CONNECTION:-pgsql}

@@ -1,10 +1,11 @@
 package requests
 
 import (
-	"github.com/gin-gonic/gin"
 	"reflect"
-	"github.com/allotroper/floqex/api/app/http/response"
 
+	"github.com/allotroper/floqex/api/app/http/response"
+	"github.com/allotroper/floqex/api/app/services/attachments"
+	"github.com/gin-gonic/gin"
 	"github.com/thedevsaddam/govalidator"
 )
 
@@ -13,6 +14,10 @@ type ValidatorFunc func(interface{}, *gin.Context) map[string][]string
 func Validate(c *gin.Context, obj interface{}, handler ValidatorFunc) bool {
 
 	if err := BindAll(c, obj); err != nil {
+		if code := attachments.Status(err); code != 500 {
+			c.AbortWithStatusJSON(code, gin.H{"status": 1, "message": err.Error()})
+			return false
+		}
 		response.BadRequest(c, err, "请求解析错误，请确认请求格式是否正确")
 		return false
 	}

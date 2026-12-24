@@ -105,7 +105,7 @@ func (a *agentState) reservePosts() error {
 	if a.Flows == nil {
 		return nil
 	}
-	n := a.Steps
+	n := a.Steps + a.ImageCalls
 	children := len(a.Tasks) - 1
 	for _, t := range a.Tasks {
 		if t.Done || t.Flow == nil {
@@ -215,7 +215,7 @@ func (a *agentState) commitTask(runID string, session *model.AgentSession, t *ag
 }
 
 func (a *agentState) scheduleWorkflow(runID, id, phase string, b cfg.WorkflowBinding, slot int) error {
-	if a.Steps >= a.Config.Limits.MaxSteps || a.Steps >= 64 {
+	if a.Steps+a.ImageCalls >= a.Config.Limits.MaxSteps || a.Steps+a.ImageCalls >= 64 {
 		return errBudget
 	}
 	spec, ok := a.Flows.Specs[b.VersionID]

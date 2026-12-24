@@ -4,6 +4,7 @@ import (
 	"github.com/allotroper/floqex/api/app/http/controllers/admin"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/agent"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/app"
+	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/attachments"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/dataset"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/external"
 	"github.com/allotroper/floqex/api/app/http/controllers/api/v1/mcp"
@@ -98,6 +99,9 @@ func RegisterAPIRoutes(r *gin.Engine) {
 		appRoutes := workspaceWithIdRoutes.Group("/apps")
 		{
 			appController := new(app.AppController)
+			appRoutes.POST("/:app_id/attachments", attachments.Upload)
+			appRoutes.POST("/:app_id/attachments/check-upload", attachments.CheckUpload)
+			appRoutes.GET("/:app_id/attachments/:file_id/content", attachments.Preview)
 			appRoutes.GET("", appController.Show)
 			appRoutes.POST("", appController.Store)
 			appRoutes.GET("/:app_id", appController.Detail)

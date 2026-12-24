@@ -10,16 +10,18 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/services/apikey"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
 type Request struct {
-	Query          string          `json:"query"`
-	RequestID      string          `json:"request_id"`
-	ConversationID string          `json:"conversation_id"`
-	Inputs         json.RawMessage `json:"inputs,omitempty"`
+	Attachments    attachments.Inputs `json:"attachments,omitempty"`
+	Query          string             `json:"query"`
+	RequestID      string             `json:"request_id"`
+	ConversationID string             `json:"conversation_id"`
+	Inputs         json.RawMessage    `json:"inputs,omitempty"`
 }
 
 type Answer struct {
@@ -63,8 +65,11 @@ func HarnessStream(stream Stream) harness.APIStream {
 var ErrRun = errors.New("external: agent failed or returned no answer")
 
 func Run(ctx context.Context, db *gorm.DB, p apikey.Principal, appID string, in Request, stream Stream) (Answer, error) {
-	if strings.TrimSpace(in.Query) == "" || len(in.Query) > 32<<10 || strings.ContainsRune(in.Query, 0) {
-		return Answer{}, InputError("query 不能为空、含空字符或超过 32 KiB")
+	if in.Attachments.HasDocuments() {
+		return Answer{}, InputError("外部 API 暂只接受图片附件")
+	}
+	if strings.TrimSpace(in.Query) == "" && len(in.Attachments) == 0 || len(in.Query) > 32<<10 || strings.ContainsRune(in.Query, 0) {
+		return Answer{}, InputError("请提交问题或图片，query 不能含空字符或超过 32 KiB")
 	}
 	if !ValidConversation(in.ConversationID) {
 		return Answer{}, InputError("conversation_id 应为正整数字符串")
@@ -89,7 +94,7 @@ func Run(ctx context.Context, db *gorm.DB, p apikey.Principal, appID string, in 
 		}
 		scope := model.Scope{WorkspaceID: p.WorkspaceID, AppID: appID, UserID: p.KeyID}
 		v, err := s.RunAPIChat(ctx, scope, harness.APIRequest{
-			RequestID: in.RequestID, Query: in.Query, ConversationID: in.ConversationID,
+			Attachments: in.Attachments, RequestID: in.RequestID, Query: in.Query, ConversationID: in.ConversationID,
 		}, HarnessStream(stream))
 		if err != nil {
 			return Answer{}, err

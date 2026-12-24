@@ -14,9 +14,11 @@ import (
 	"github.com/allotroper/floqex/api/app/http/response"
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	"github.com/allotroper/floqex/api/app/models/core_app_release"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	plazasvc "github.com/allotroper/floqex/api/app/services/plaza"
 	workflowsvc "github.com/allotroper/floqex/api/app/services/workflow"
 	"github.com/allotroper/floqex/api/library/auth"
+	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -116,7 +118,7 @@ func (con *PlazaController) RunReleasedApp(c *gin.Context) {
 func runReleasedAppWorkflow(c *gin.Context, request plazaRequest.RunReleasedAppRequest, release core_app_release.CoreAppRelease) {
 	runID := uuid.NewString()
 	state, err := plazasvc.PrepareReleasedWorkflowForStream(release, runID, plazasvc.ReleasedWorkflowRunParams{
-		UserID:         auth.CurrentUID(c),
+		Context: c.Request.Context(), Attachments: request.Attachments, UserID: auth.CurrentUID(c),
 		Query:          request.Query,
 		ConversationID: request.ConversationID,
 		Inputs:         request.Inputs,
@@ -131,6 +133,8 @@ func runReleasedAppWorkflow(c *gin.Context, request plazaRequest.RunReleasedAppR
 
 func handlePlazaWorkflowPrepareError(c *gin.Context, err error) {
 	switch {
+	case attachments.Status(err) != 500:
+		c.AbortWithStatusJSON(attachments.Status(err), gin.H{"status": 1, "message": err.Error()})
 	case errors.Is(err, plazasvc.ErrConversationNotFound):
 		response.Abort404(c, "会话不存在")
 	case errors.Is(err, plazasvc.ErrConversationForbidden):
@@ -149,26 +153,44 @@ func streamReleasedWorkflow(c *gin.Context, release core_app_release.CoreAppRele
 
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
+	finished := make(chan struct{})
+	var persistFailed bool
 	go func() {
+		defer close(finished)
+		if state.ImageRun.ID != "" {
+			defer attachments.KeepAlive(ctx, database.DB, state.ImageRun)()
+		}
 		workflowsvc.RegisterRunCancel(runID, cancel)
 		defer workflowsvc.UnregisterRunCancel(runID)
 		result := plazasvc.RunWorkflowGraph(ctx, *state.Graph, state.RunOption, streamChan)
-		if err := plazasvc.PersistPlazaAfterWorkflowSuccess(state.Graph, result, state.PlazaConv, release.ID, state.QueryTrimmed); err != nil {
-			cid := ""
-			if state.PlazaConv != nil {
-				cid = state.PlazaConv.ID
-			}
-			logger.WarnString(moduleName, "plaza_chat_persist", fmt.Sprintf("conv=%s err=%v", cid, err))
+		if err := plazasvc.PersistPlazaAfterWorkflowSuccess(state.Graph, result, state.PlazaConv, release.ID, state.QueryTrimmed, state.ImageRun); err != nil {
+			persistFailed = true
+			logger.WarnString(moduleName, "plaza_chat_persist", "failed to save conversation turn")
 		}
 	}()
 
+	// Clients stop reading at workflow_finished. Hold that frame and the
+	// trailing message_end until both messages and their links are committed.
+	var terminal []any
 	c.Stream(func(w io.Writer) bool {
 		data, ok := <-streamChan
 		if !ok {
-			logger.DebugString(moduleName, "stream", "channel closed")
+			<-finished
+			if persistFailed {
+				response.StreamData(c, gin.H{"event": "workflow_finished", "data": gin.H{"id": runID, "workflow_id": release.AppId, "status": "failed", "error": "回答已生成，但会话保存失败。请先核对运行结果，避免重复执行。"}})
+			} else {
+				for _, frame := range terminal {
+					response.StreamData(c, frame)
+				}
+			}
 			return false
 		}
-		response.StreamData(c, data)
+		event, _ := data.(map[string]any)
+		if len(terminal) > 0 || event["event"] == "workflow_finished" {
+			terminal = append(terminal, data)
+		} else {
+			response.StreamData(c, data)
+		}
 		return true
 	})
 }

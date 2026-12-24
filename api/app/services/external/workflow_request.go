@@ -11,6 +11,7 @@ import (
 	model "github.com/allotroper/floqex/api/app/models/apikey"
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	"github.com/allotroper/floqex/api/app/services/apikey"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -22,7 +23,8 @@ func workflowDigest(in Request, inputs map[string]any) (string, error) {
 	raw, err := json.Marshal(struct {
 		Query, ConversationID string
 		Inputs                map[string]any
-	}{in.Query, in.ConversationID, inputs})
+		Attachments           attachments.Inputs `json:"attachments,omitempty"`
+	}{in.Query, in.ConversationID, inputs, in.Attachments})
 	if err != nil {
 		return "", err
 	}
@@ -43,23 +45,31 @@ func lookupWorkflowRequest(db *gorm.DB, req model.WorkflowRequest) (model.Workfl
 // For async runs the receipt and the queue entry must commit together.
 // Never hold the transaction open while executing or waiting for the graph.
 func submitWorkflow(db *gorm.DB, req *model.WorkflowRequest, in Request) (bool, error) {
-	if req.RequestID == "" {
-		if req.Async {
-			return true, enqueueWorkflow(db, req, in)
-		}
+	if req.RequestID == "" && !req.Async && len(in.Attachments) == 0 {
 		return true, nil
 	}
 	var created bool
 	err := db.Transaction(func(tx *gorm.DB) error {
-		result := tx.Clauses(clause.OnConflict{
-			Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "key_id"}, {Name: "app_id"}, {Name: "request_id"}},
-			DoNothing: true,
-		}).Create(req)
-		if result.Error != nil {
-			return result.Error
+		created = true
+		if req.RequestID != "" {
+			result := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "key_id"}, {Name: "app_id"}, {Name: "request_id"}},
+				DoNothing: true,
+			}).Create(req)
+			if result.Error != nil {
+				return result.Error
+			}
+			created = result.RowsAffected == 1
 		}
-		created = result.RowsAffected == 1
-		if created && req.Async {
+		if !created {
+			return nil
+		}
+		if len(in.Attachments) > 0 {
+			if err := attachments.Bind(tx, workflowRun(req), in.Attachments); err != nil {
+				return err
+			}
+		}
+		if req.Async {
 			return enqueueWorkflow(tx, req, in)
 		}
 		return nil

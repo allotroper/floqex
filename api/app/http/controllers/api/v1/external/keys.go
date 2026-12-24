@@ -11,6 +11,7 @@ import (
 
 	"github.com/allotroper/floqex/api/app/http/response"
 	"github.com/allotroper/floqex/api/app/services/apikey"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/external"
 	"github.com/allotroper/floqex/api/library/auth"
 	"github.com/allotroper/floqex/api/library/database"
@@ -36,7 +37,12 @@ func noStore(c *gin.Context) {
 func read(c *gin.Context, dst any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 128<<10))
 	d.DisallowUnknownFields()
-	if d.Decode(dst) != nil || d.Decode(new(any)) != io.EOF {
+	err := d.Decode(dst)
+	if code := attachments.Status(err); err != nil && code != 500 {
+		c.AbortWithStatusJSON(code, gin.H{"status": 1, "message": err.Error()})
+		return false
+	}
+	if err != nil || d.Decode(new(any)) != io.EOF {
 		reject(c, http.StatusBadRequest, "请提供符合接口定义的 JSON 对象，正文上限 128 KiB")
 		return false
 	}

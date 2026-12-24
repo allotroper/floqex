@@ -18,9 +18,11 @@ type declaration struct {
 }
 
 type Start struct {
-	Stream bool
-	Async  bool
-	Fields []declaration
+	AcceptsImages    bool
+	AcceptsDocuments bool
+	Stream           bool
+	Async            bool
+	Fields           []declaration
 }
 
 // Read just the start declaration, without constructing executable nodes in
@@ -30,6 +32,11 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 		Workflow struct {
 			Graph struct {
 				Nodes []struct {
+					ReceiveDocuments bool `json:"receive_documents"`
+					Vision           struct {
+						Enable bool
+						Source string
+					} `json:"vision"`
 					Slug    string          `json:"slug"`
 					Stream  bool            `json:"stream"`
 					Async   bool            `json:"async"`
@@ -43,7 +50,12 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 		return nil, ErrConfiguration
 	}
 	var result *Start
+	acceptsImages, acceptsDocuments := false, false
 	for _, node := range release.Workflow.Graph.Nodes {
+		if node.Slug == "llm" {
+			acceptsImages = acceptsImages || node.Vision.Enable && node.Vision.Source == "turn.attachments"
+			acceptsDocuments = acceptsDocuments || node.ReceiveDocuments
+		}
 		if node.Slug != "start" {
 			continue
 		}
@@ -88,6 +100,8 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 	if result == nil {
 		return nil, ErrConfiguration
 	}
+	result.AcceptsImages = acceptsImages
+	result.AcceptsDocuments = acceptsDocuments
 	return result, nil
 }
 

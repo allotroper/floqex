@@ -3,16 +3,18 @@ package plaza
 import (
 	"context"
 	"encoding/json"
-
 	"strings"
 	"time"
 
 	"github.com/allotroper/floqex/api/app/models/core_app_release"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_conversation"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
+	"gorm.io/gorm"
 )
 
 func LoadWorkflowGraphFromRelease(release core_app_release.CoreAppRelease) (*workflow.Graph, error) {
@@ -41,6 +43,8 @@ func RunWorkflowGraph(ctx context.Context, graph workflow.Graph, opt workflow.Ru
 }
 
 type ReleasedWorkflowRunParams struct {
+	Context        context.Context
+	Attachments    attachments.Inputs
 	UserID         string
 	Query          string
 	ConversationID string
@@ -48,6 +52,7 @@ type ReleasedWorkflowRunParams struct {
 }
 
 type ReleasedWorkflowRunState struct {
+	ImageRun            attachments.Run
 	Graph               *workflow.Graph
 	PlazaConv           *plaza_chat_conversation.PlazaChatConversation
 	RunOption           workflow.RunOption
@@ -65,7 +70,12 @@ func PrepareReleasedWorkflowForStream(
 	if err != nil {
 		return nil, err
 	}
-	if err := graph.PrepareSkills(database.DB, release.WorkspaceId, p.UserID); err != nil {
+	ctx := p.Context
+	if ctx == nil {
+		ctx = database.DB.Statement.Context
+	}
+	db := database.DB.WithContext(ctx)
+	if err := graph.PrepareSkills(db, release.WorkspaceId, p.UserID); err != nil {
 		return nil, err
 	}
 	queryTrimmed := strings.TrimSpace(p.Query)
@@ -73,16 +83,51 @@ func PrepareReleasedWorkflowForStream(
 	if err != nil {
 		return nil, err
 	}
-	conv, err := PreparePlazaConversationForWorkflow(
-		release.WorkspaceId,
-		release.AppId,
-		release.ID,
-		p.UserID,
-		p.ConversationID,
-		p.Query,
-		p.Inputs,
-		startInputs,
-	)
+	if err = workflowruntime.CheckTurnInputs(graph, startInputs, len(p.Attachments) > 0); err != nil {
+		return nil, err
+	}
+	var conv *plaza_chat_conversation.PlazaChatConversation
+	var imageRun attachments.Run
+	if len(p.Attachments) > 0 {
+		imageRun = attachments.Run{Scope: attachments.Scope{WorkspaceID: release.WorkspaceId, AppID: release.AppId, ActorID: p.UserID, Origin: "plaza"}, ID: runID, Kind: "workflow"}
+		if release.VersionID != nil {
+			imageRun.VersionID = *release.VersionID
+		}
+		if p.Attachments.HasImages() && !workflowruntime.AcceptsImages(graph) {
+			return nil, workflowruntime.InputError("该工作流未配置图片输入")
+		}
+		if p.Attachments.HasDocuments() && !workflowruntime.AcceptsDocuments(graph) {
+			return nil, workflowruntime.InputError("该工作流未配置文档输入")
+		}
+		p.Attachments, err = attachments.Prepare(ctx, db, imageRun.Scope, "", "", p.Attachments)
+		if err != nil {
+			return nil, err
+		}
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		var e error
+		conv, e = prepareConversation(tx, release.WorkspaceId, release.AppId, release.ID, p.UserID, p.ConversationID, p.Query, p.Inputs, startInputs, p.Attachments)
+		if e != nil {
+			return e
+		}
+		if len(p.Attachments) == 0 {
+			return workflowruntime.BindImages(tx, graph, release.WorkspaceId, nil)
+		}
+		imageRun.ConversationID = conv.ID
+		var images llm.ImageLoader
+		if p.Attachments.HasImages() {
+			images = workflowruntime.ImageLoader(db, imageRun, "")
+		}
+		if err := workflowruntime.BindImages(tx, graph, release.WorkspaceId, images); err != nil {
+			return err
+		}
+		if p.Attachments.HasDocuments() {
+			if err := workflowruntime.BindDocuments(graph, workflowruntime.DocumentLoader(db, imageRun, "")); err != nil {
+				return err
+			}
+		}
+		return attachments.Bind(tx, imageRun, p.Attachments)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -101,7 +146,7 @@ func PrepareReleasedWorkflowForStream(
 		WorkflowID:         release.AppId,
 	}
 	return &ReleasedWorkflowRunState{
-		Graph:               graph,
+		ImageRun: imageRun, Graph: graph,
 		PlazaConv:           conv,
 		RunOption:           opt,
 		QueryTrimmed:        queryTrimmed,

@@ -2,7 +2,11 @@
 // session or dispatching a separate background request.
 package workflowruntime
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
+)
 
 var (
 	ErrConfiguration = errors.New("工作流或发布版本不可用，请检查配置和发布状态")
@@ -18,18 +22,24 @@ type Field struct {
 }
 
 type Spec struct {
-	AppID       string  `json:"app_id"`
-	VersionID   string  `json:"version_id"`
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	Inputs      []Field `json:"inputs"`
-	Outputs     []Field `json:"outputs"`
-	Writes      bool    `json:"writes"`
+	AcceptsImages    bool    `json:"accepts_images,omitempty"`
+	AcceptsDocuments bool    `json:"accepts_documents,omitempty"`
+	AppID            string  `json:"app_id"`
+	VersionID        string  `json:"version_id"`
+	Name             string  `json:"name"`
+	Description      string  `json:"description"`
+	Inputs           []Field `json:"inputs"`
+	Outputs          []Field `json:"outputs"`
+	Writes           bool    `json:"writes"`
 }
 
 // Request contains the server-authenticated principal. For API calls UserID
 // is the key and MemberID identifies the member used for skill access.
 type Request struct {
+	LoadImages                                                                   llm.ImageLoader    `json:"-"`
+	ImageIDs                                                                     []string           `json:"image_ids,omitempty"`
+	LoadDocuments                                                                llm.DocumentLoader `json:"-"`
+	DocumentIDs                                                                  []string           `json:"document_ids,omitempty"`
 	WorkspaceID, AppID, VersionID, UserID, MemberID, ConversationID, RunID, Text string
 	Inputs                                                                       map[string]any
 	MemoryScope                                                                  string

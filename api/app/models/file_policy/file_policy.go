@@ -25,11 +25,16 @@ type Policy struct {
 	Revision int64  `gorm:"not null" json:"revision"`
 	Inherit  bool   `gorm:"not null" json:"inherit"`
 	Limits
-	UpdatedAt time.Time `json:"-"`
+	// NULL keeps the pre-existing environment defaults until an administrator
+	// explicitly saves the switch or its workspace scope.
+	ChatImagesEnabled      *bool     `json:"-"`
+	ChatImagesWorkspaces   string    `gorm:"type:text;not null;default:''" json:"-"`
+	ChatImageRetentionDays int       `gorm:"not null;default:30" json:"chat_image_retention_days"`
+	UpdatedAt              time.Time `json:"-"`
 }
 
 func (Policy) TableName() string { return "file_upload_policies" }
 
 func Default() Policy {
-	return Policy{Scope: System, Revision: 1, Limits: Limits{MaxFileSizeMB: 20, ChunkSizeMB: 5}}
+	return Policy{Scope: System, Revision: 1, ChatImageRetentionDays: 30, Limits: Limits{MaxFileSizeMB: 20, ChunkSizeMB: 5}}
 }

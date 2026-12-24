@@ -38,6 +38,9 @@ func TestModelAccessLogs(t *testing.T) {
 		"/v1/workspace/1/providers/2",
 		"/v1/workspace/1/providers/2/models/3/test",
 		"/v1/workspace/1/apps/2/workflows/draws/run",
+		"/v1/workspace/1/apps/2/attachments",
+		"/v1/workspace/1/apps/2/attachments/check-upload",
+		"/v1/workspace/1/apps/2/attachments/private-marker/content",
 		"/v1/workspace/1/apps/2/harness/draft",
 		"/v1/workspace/1/apps/2/harness/debug-runs",
 		"/v1/workspace/1/apps/2/runs/3/events",
@@ -61,7 +64,7 @@ func TestModelAccessLogs(t *testing.T) {
 			t.Fatalf("unexpected response or log count for %s", route)
 		}
 		fields := entries[0].ContextMap()
-		if fields["errors"] != nil || fields["Request Body"] != nil || fields["Response Body"] != nil || fields["request"] != "POST "+route {
+		if fields["errors"] != nil || fields["Request Body"] != nil || fields["Response Body"] != nil || fields["request"] != "POST "+strings.Replace(route, "private-marker", ":file_id", 1) {
 			t.Errorf("log should keep metadata only for %s", route)
 		}
 	}

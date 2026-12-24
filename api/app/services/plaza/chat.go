@@ -8,10 +8,10 @@ import (
 
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_conversation"
 	"github.com/allotroper/floqex/api/app/models/plaza_chat_message"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
-
 	"gorm.io/gorm"
 )
 
@@ -43,6 +43,10 @@ func PreparePlazaConversationForWorkflow(
 	inputs json.RawMessage,
 	startInputs *base.Inputs,
 ) (*plaza_chat_conversation.PlazaChatConversation, error) {
+	return prepareConversation(database.DB, workspaceID, appID, releaseID, userID, clientConversationID, query, inputs, startInputs, nil)
+}
+
+func prepareConversation(db *gorm.DB, workspaceID, appID, releaseID, userID, clientConversationID, query string, inputs json.RawMessage, startInputs *base.Inputs, files attachments.Inputs) (*plaza_chat_conversation.PlazaChatConversation, error) {
 	uid := strings.TrimSpace(userID)
 	var userIDPtr *string
 	if uid != "" {
@@ -54,7 +58,7 @@ func PreparePlazaConversationForWorkflow(
 
 	if cid != "" {
 		var conv plaza_chat_conversation.PlazaChatConversation
-		err := database.DB.Where("id = ? AND workspace_id = ? AND app_id = ?", cid, workspaceID, appID).First(&conv).Error
+		err := db.Where("id = ? AND workspace_id = ? AND app_id = ?", cid, workspaceID, appID).First(&conv).Error
 		if err != nil || conv.ID == "" {
 			return nil, ErrConversationNotFound
 		}
@@ -63,8 +67,11 @@ func PreparePlazaConversationForWorkflow(
 				return nil, ErrConversationForbidden
 			}
 		}
+		if len(files) > 0 && (conv.UserId == nil || *conv.UserId != uid || conv.Mode != "chat") {
+			return nil, ErrConversationForbidden
+		}
 		conv.Inputs = inputsCopy
-		if err := conv.Save().Error; err != nil {
+		if err := db.Model(&conv).Update("inputs", inputsCopy).Error; err != nil {
 			return nil, fmt.Errorf("更新广场会话: %w", err)
 		}
 		workflow.UpsertInput(startInputs, "conversation_id", conv.ID)
@@ -80,7 +87,10 @@ func PreparePlazaConversationForWorkflow(
 		Mode:         "chat",
 		Inputs:       inputsCopy,
 	}
-	if err := conv.Create().Error; err != nil {
+	if len(files) > 0 && strings.TrimSpace(query) == "" {
+		conv.Title = files.Title()
+	}
+	if err := db.Create(&conv).Error; err != nil {
 		return nil, fmt.Errorf("创建广场会话: %w", err)
 	}
 	workflow.UpsertInput(startInputs, "conversation_id", conv.ID)
@@ -88,7 +98,7 @@ func PreparePlazaConversationForWorkflow(
 }
 
 // PersistPlazaChatTurn 在单次工作流成功后写入用户/助手消息并更新会话 last_message_at。
-func PersistPlazaChatTurn(conv *plaza_chat_conversation.PlazaChatConversation, releaseID, query, assistant string) error {
+func PersistPlazaChatTurn(conv *plaza_chat_conversation.PlazaChatConversation, releaseID, query, assistant string, runs ...attachments.Run) error {
 	if conv == nil || conv.ID == "" {
 		return nil
 	}
@@ -105,6 +115,11 @@ func PersistPlazaChatTurn(conv *plaza_chat_conversation.PlazaChatConversation, r
 		}
 		if err := tx.Create(&userMsg).Error; err != nil {
 			return err
+		}
+		if len(runs) > 0 && runs[0].ID != "" {
+			if err := attachments.LinkMessage(tx, runs[0], userMsg.ID); err != nil {
+				return err
+			}
 		}
 		asstMsg := plaza_chat_message.PlazaChatMessage{
 			WorkspaceId:    conv.WorkspaceId,
@@ -130,11 +145,11 @@ func PersistPlazaAfterWorkflowSuccess(
 	graph *workflow.Graph,
 	result workflow.RunResult,
 	conv *plaza_chat_conversation.PlazaChatConversation,
-	releaseID, query string,
+	releaseID, query string, runs ...attachments.Run,
 ) error {
 	if conv == nil || result.Err != nil {
 		return nil
 	}
 	assistant := workflow.AssistantOutputText(*graph, result)
-	return PersistPlazaChatTurn(conv, releaseID, query, assistant)
+	return PersistPlazaChatTurn(conv, releaseID, query, assistant, runs...)
 }

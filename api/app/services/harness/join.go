@@ -130,7 +130,7 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 	}
 	if session.Answer != "" {
 		if r.Origin == model.OriginPlaza {
-			if err = chatMessage(tx, *r, session, msg.RoleAssistant, session.Answer); err != nil {
+			if err = chatMessage(tx, *r, session, msg.RoleAssistant, session.Answer, false); err != nil {
 				return err
 			}
 		}
@@ -162,6 +162,18 @@ func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn
 		}
 		childID := snowflake.GetStringID()
 		switch c.Name {
+		case viewImage, listImages:
+			// These built-ins only touch rows under this run lock. Commit the
+			// selection and the continuation together, even for mixed tool batches.
+			a.ImageCalls++
+			result, err := a.imageCall(tx, r, id, c)
+			if err != nil {
+				return err
+			}
+			if err = a.deliver(runID, nil, id, i, result, false); err != nil {
+				return err
+			}
+			continue
 		case loadSkill, readSkill, runScript, createDraft:
 			if err := a.planSkill(tx, r, id, childID, i, c); err != nil {
 				return err

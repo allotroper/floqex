@@ -9,6 +9,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	"github.com/allotroper/floqex/api/app/models/core_app_release"
 	"github.com/allotroper/floqex/api/app/models/core_app_workflow"
+	"github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"github.com/allotroper/floqex/api/library/database"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -53,6 +54,12 @@ func PublishAppWorkflow(app core_app.CoreApp, userID string) (core_app_release.C
 	err = database.DB.Session(&gorm.Session{Logger: logger.Discard}).Transaction(func(tx *gorm.DB) error {
 		var current core_app.CoreApp
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id").Where("id=? AND workspace_id=? AND mode=?", app.ID, app.WorkspaceId, core_app.AppModeWorkflow).Take(&current).Error; err != nil {
+			return err
+		}
+		if err := workflowruntime.BindImages(tx, appWorkflow.GraphData, app.WorkspaceId, nil); err != nil {
+			return err
+		}
+		if err := workflowruntime.BindDocuments(appWorkflow.GraphData, nil); err != nil {
 			return err
 		}
 		if err := appWorkflow.GraphData.PrepareSkills(tx, app.WorkspaceId, userID); err != nil {

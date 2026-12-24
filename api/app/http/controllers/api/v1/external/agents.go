@@ -10,6 +10,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_app"
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	"github.com/allotroper/floqex/api/app/services/apikey"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/external"
 	"github.com/allotroper/floqex/api/app/services/harness"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
@@ -20,6 +21,7 @@ func RegisterAgents(v1 *gin.RouterGroup) {
 	agents := v1.Group("/external/agents", noStore)
 	agents.GET("", authorized(apikey.ScopeRead, listAgents))
 	agents.POST("/:app_id/runs", authorized(apikey.ScopeRun, submit))
+	agents.POST("/:app_id/files", authorized(apikey.ScopeRun, uploadFile))
 	agents.GET("/:app_id/runs/:run_id", authorized(apikey.ScopeRunsRead, result))
 	agents.POST("/:app_id/runs/:run_id/approvals/:approval_id", authorized(apikey.ScopeRunsApprove, decide))
 }
@@ -62,6 +64,10 @@ func listAgents(c *gin.Context, principal apikey.Principal) {
 }
 
 func runError(c *gin.Context, err error) {
+	if code := attachments.Status(err); code != 500 {
+		c.AbortWithStatusJSON(code, gin.H{"status": 1, "message": err.Error()})
+		return
+	}
 	if input, ok := errors.AsType[external.InputError](err); ok {
 		reject(c, http.StatusUnprocessableEntity, input.Error())
 		return

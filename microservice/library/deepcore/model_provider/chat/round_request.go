@@ -4,7 +4,7 @@ import "fmt"
 
 // addRound extends the same native endpoints and settings as text generation.
 // Historical outputs are tool results only, never fresh system instructions.
-func addRound(provider string, body object, user string, tools []Tool, history []Turn) {
+func addRound(provider string, body object, tools []Tool, history []Turn) {
 	defs := make([]object, 0, len(tools))
 	for _, t := range tools {
 		f := object{"name": t.Name, "description": t.Description}
@@ -48,7 +48,11 @@ func addRound(provider string, body object, user string, tools []Tool, history [
 	case "openai-responses":
 		// No previous_response_id: a resumed run must work with store=false.
 		body["include"] = []string{"reasoning.encrypted_content"}
-		items := []object{{"role": "user", "content": user}}
+		// Preserve structured input_image blocks created by responsesRequest.
+		items, ok := body["input"].([]object)
+		if !ok {
+			items = []object{{"role": "user", "content": body["input"]}}
+		}
 		for _, h := range history {
 			for _, opaque := range h.EncryptedReasoning {
 				items = append(items, object{"type": "reasoning", "encrypted_content": opaque, "summary": []object{}})

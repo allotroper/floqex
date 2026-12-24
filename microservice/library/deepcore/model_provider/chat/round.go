@@ -140,15 +140,15 @@ func GenerateRoundWithPreviews(ctx context.Context, provider string, raw base.Ch
 	}
 	i, err := parseInput(raw)
 	if err != nil {
+		if errors.Is(err, ErrImageLimit) {
+			return Turn{}, err
+		}
 		return Turn{}, ErrRoundInput
 	}
 	stream := onText != nil
-	spec, err := p.request(i, stream)
-	if err != nil {
-		return Turn{}, ErrRoundInput
-	}
-	addRound(provider, spec.body, i.user, tools, history)
-	body, err := p.send(ctx, roundClient, i, spec, stream)
+	body, err := p.open(ctx, i, stream, func(body object) {
+		addRound(provider, body, tools, history)
+	})
 	if err != nil {
 		return Turn{}, err
 	}

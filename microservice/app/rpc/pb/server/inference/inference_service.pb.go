@@ -20,26 +20,99 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type ImageInput struct {
+	state         protoimpl.MessageState
+	sizeCache     protoimpl.SizeCache
+	unknownFields protoimpl.UnknownFields
+
+	MimeType string `protobuf:"bytes,1,opt,name=mime_type,json=mimeType,proto3" json:"mime_type,omitempty"`
+	Data     []byte `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
+	// "turn" or "history:<turn number>". No URL, storage key or file ID.
+	Source  string `protobuf:"bytes,3,opt,name=source,proto3" json:"source,omitempty"`
+	Ordinal int32  `protobuf:"varint,4,opt,name=ordinal,proto3" json:"ordinal,omitempty"` // One-based position in the original user message.
+}
+
+func (x *ImageInput) Reset() {
+	*x = ImageInput{}
+	if protoimpl.UnsafeEnabled {
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[0]
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		ms.StoreMessageInfo(mi)
+	}
+}
+
+func (x *ImageInput) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ImageInput) ProtoMessage() {}
+
+func (x *ImageInput) ProtoReflect() protoreflect.Message {
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[0]
+	if protoimpl.UnsafeEnabled && x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ImageInput.ProtoReflect.Descriptor instead.
+func (*ImageInput) Descriptor() ([]byte, []int) {
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{0}
+}
+
+func (x *ImageInput) GetMimeType() string {
+	if x != nil {
+		return x.MimeType
+	}
+	return ""
+}
+
+func (x *ImageInput) GetData() []byte {
+	if x != nil {
+		return x.Data
+	}
+	return nil
+}
+
+func (x *ImageInput) GetSource() string {
+	if x != nil {
+		return x.Source
+	}
+	return ""
+}
+
+func (x *ImageInput) GetOrdinal() int32 {
+	if x != nil {
+		return x.Ordinal
+	}
+	return 0
+}
+
 type ChatGenerateWorkerRequest struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
 	unknownFields protoimpl.UnknownFields
 
-	Provider     string  `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
-	Host         string  `protobuf:"bytes,2,opt,name=host,proto3" json:"host,omitempty"`
-	SecretKey    string  `protobuf:"bytes,3,opt,name=secretKey,proto3" json:"secretKey,omitempty"`
-	Model        string  `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
-	SystemPrompt string  `protobuf:"bytes,5,opt,name=systemPrompt,proto3" json:"systemPrompt,omitempty"`
-	UserPrompt   string  `protobuf:"bytes,6,opt,name=userPrompt,proto3" json:"userPrompt,omitempty"`
-	Prompt       string  `protobuf:"bytes,7,opt,name=prompt,proto3" json:"prompt,omitempty"`
-	Temperature  float32 `protobuf:"fixed32,8,opt,name=temperature,proto3" json:"temperature,omitempty"`
-	ModelConfigs string  `protobuf:"bytes,9,opt,name=modelConfigs,proto3" json:"modelConfigs,omitempty"`
+	Provider     string        `protobuf:"bytes,1,opt,name=provider,proto3" json:"provider,omitempty"`
+	Host         string        `protobuf:"bytes,2,opt,name=host,proto3" json:"host,omitempty"`
+	SecretKey    string        `protobuf:"bytes,3,opt,name=secretKey,proto3" json:"secretKey,omitempty"`
+	Model        string        `protobuf:"bytes,4,opt,name=model,proto3" json:"model,omitempty"`
+	SystemPrompt string        `protobuf:"bytes,5,opt,name=systemPrompt,proto3" json:"systemPrompt,omitempty"`
+	UserPrompt   string        `protobuf:"bytes,6,opt,name=userPrompt,proto3" json:"userPrompt,omitempty"`
+	Prompt       string        `protobuf:"bytes,7,opt,name=prompt,proto3" json:"prompt,omitempty"`
+	Temperature  float32       `protobuf:"fixed32,8,opt,name=temperature,proto3" json:"temperature,omitempty"`
+	ModelConfigs string        `protobuf:"bytes,9,opt,name=modelConfigs,proto3" json:"modelConfigs,omitempty"`
+	Images       []*ImageInput `protobuf:"bytes,10,rep,name=images,proto3" json:"images,omitempty"`
 }
 
 func (x *ChatGenerateWorkerRequest) Reset() {
 	*x = ChatGenerateWorkerRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_protobuf_server_inference_service_proto_msgTypes[0]
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[1]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -52,7 +125,7 @@ func (x *ChatGenerateWorkerRequest) String() string {
 func (*ChatGenerateWorkerRequest) ProtoMessage() {}
 
 func (x *ChatGenerateWorkerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protobuf_server_inference_service_proto_msgTypes[0]
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[1]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -65,7 +138,7 @@ func (x *ChatGenerateWorkerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatGenerateWorkerRequest.ProtoReflect.Descriptor instead.
 func (*ChatGenerateWorkerRequest) Descriptor() ([]byte, []int) {
-	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{0}
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *ChatGenerateWorkerRequest) GetProvider() string {
@@ -131,6 +204,13 @@ func (x *ChatGenerateWorkerRequest) GetModelConfigs() string {
 	return ""
 }
 
+func (x *ChatGenerateWorkerRequest) GetImages() []*ImageInput {
+	if x != nil {
+		return x.Images
+	}
+	return nil
+}
+
 type ChatGenerateWorkerResponse struct {
 	state         protoimpl.MessageState
 	sizeCache     protoimpl.SizeCache
@@ -147,7 +227,7 @@ type ChatGenerateWorkerResponse struct {
 func (x *ChatGenerateWorkerResponse) Reset() {
 	*x = ChatGenerateWorkerResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_protobuf_server_inference_service_proto_msgTypes[1]
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[2]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -160,7 +240,7 @@ func (x *ChatGenerateWorkerResponse) String() string {
 func (*ChatGenerateWorkerResponse) ProtoMessage() {}
 
 func (x *ChatGenerateWorkerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protobuf_server_inference_service_proto_msgTypes[1]
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[2]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -173,7 +253,7 @@ func (x *ChatGenerateWorkerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChatGenerateWorkerResponse.ProtoReflect.Descriptor instead.
 func (*ChatGenerateWorkerResponse) Descriptor() ([]byte, []int) {
-	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{1}
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *ChatGenerateWorkerResponse) GetAnswer() string {
@@ -232,7 +312,7 @@ type CodeExecuteWorkerRequest struct {
 func (x *CodeExecuteWorkerRequest) Reset() {
 	*x = CodeExecuteWorkerRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_protobuf_server_inference_service_proto_msgTypes[2]
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[3]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -245,7 +325,7 @@ func (x *CodeExecuteWorkerRequest) String() string {
 func (*CodeExecuteWorkerRequest) ProtoMessage() {}
 
 func (x *CodeExecuteWorkerRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protobuf_server_inference_service_proto_msgTypes[2]
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[3]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -258,7 +338,7 @@ func (x *CodeExecuteWorkerRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodeExecuteWorkerRequest.ProtoReflect.Descriptor instead.
 func (*CodeExecuteWorkerRequest) Descriptor() ([]byte, []int) {
-	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{2}
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *CodeExecuteWorkerRequest) GetLanguage() string {
@@ -303,7 +383,7 @@ type CodeExecuteWorkerResponse struct {
 func (x *CodeExecuteWorkerResponse) Reset() {
 	*x = CodeExecuteWorkerResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_protobuf_server_inference_service_proto_msgTypes[3]
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[4]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -316,7 +396,7 @@ func (x *CodeExecuteWorkerResponse) String() string {
 func (*CodeExecuteWorkerResponse) ProtoMessage() {}
 
 func (x *CodeExecuteWorkerResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protobuf_server_inference_service_proto_msgTypes[3]
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[4]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -329,7 +409,7 @@ func (x *CodeExecuteWorkerResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CodeExecuteWorkerResponse.ProtoReflect.Descriptor instead.
 func (*CodeExecuteWorkerResponse) Descriptor() ([]byte, []int) {
-	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{3}
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *CodeExecuteWorkerResponse) GetResultJson() string {
@@ -373,7 +453,7 @@ type HarnessTool struct {
 func (x *HarnessTool) Reset() {
 	*x = HarnessTool{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_protobuf_server_inference_service_proto_msgTypes[4]
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[5]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -386,7 +466,7 @@ func (x *HarnessTool) String() string {
 func (*HarnessTool) ProtoMessage() {}
 
 func (x *HarnessTool) ProtoReflect() protoreflect.Message {
-	mi := &file_protobuf_server_inference_service_proto_msgTypes[4]
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[5]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -399,7 +479,7 @@ func (x *HarnessTool) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HarnessTool.ProtoReflect.Descriptor instead.
 func (*HarnessTool) Descriptor() ([]byte, []int) {
-	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{4}
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *HarnessTool) GetName() string {
@@ -437,7 +517,7 @@ type HarnessCall struct {
 func (x *HarnessCall) Reset() {
 	*x = HarnessCall{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_protobuf_server_inference_service_proto_msgTypes[5]
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[6]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -450,7 +530,7 @@ func (x *HarnessCall) String() string {
 func (*HarnessCall) ProtoMessage() {}
 
 func (x *HarnessCall) ProtoReflect() protoreflect.Message {
-	mi := &file_protobuf_server_inference_service_proto_msgTypes[5]
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[6]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -463,7 +543,7 @@ func (x *HarnessCall) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HarnessCall.ProtoReflect.Descriptor instead.
 func (*HarnessCall) Descriptor() ([]byte, []int) {
-	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{5}
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *HarnessCall) GetId() string {
@@ -509,7 +589,7 @@ type HarnessTurn struct {
 func (x *HarnessTurn) Reset() {
 	*x = HarnessTurn{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_protobuf_server_inference_service_proto_msgTypes[6]
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[7]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -522,7 +602,7 @@ func (x *HarnessTurn) String() string {
 func (*HarnessTurn) ProtoMessage() {}
 
 func (x *HarnessTurn) ProtoReflect() protoreflect.Message {
-	mi := &file_protobuf_server_inference_service_proto_msgTypes[6]
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[7]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -535,7 +615,7 @@ func (x *HarnessTurn) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HarnessTurn.ProtoReflect.Descriptor instead.
 func (*HarnessTurn) Descriptor() ([]byte, []int) {
-	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{6}
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *HarnessTurn) GetText() string {
@@ -581,7 +661,7 @@ type HarnessRoundRequest struct {
 func (x *HarnessRoundRequest) Reset() {
 	*x = HarnessRoundRequest{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_protobuf_server_inference_service_proto_msgTypes[7]
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[8]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -594,7 +674,7 @@ func (x *HarnessRoundRequest) String() string {
 func (*HarnessRoundRequest) ProtoMessage() {}
 
 func (x *HarnessRoundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_protobuf_server_inference_service_proto_msgTypes[7]
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[8]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -607,7 +687,7 @@ func (x *HarnessRoundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HarnessRoundRequest.ProtoReflect.Descriptor instead.
 func (*HarnessRoundRequest) Descriptor() ([]byte, []int) {
-	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{7}
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *HarnessRoundRequest) GetModel() *ChatGenerateWorkerRequest {
@@ -654,7 +734,7 @@ type HarnessRoundResponse struct {
 func (x *HarnessRoundResponse) Reset() {
 	*x = HarnessRoundResponse{}
 	if protoimpl.UnsafeEnabled {
-		mi := &file_protobuf_server_inference_service_proto_msgTypes[8]
+		mi := &file_protobuf_server_inference_service_proto_msgTypes[9]
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		ms.StoreMessageInfo(mi)
 	}
@@ -667,7 +747,7 @@ func (x *HarnessRoundResponse) String() string {
 func (*HarnessRoundResponse) ProtoMessage() {}
 
 func (x *HarnessRoundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_protobuf_server_inference_service_proto_msgTypes[8]
+	mi := &file_protobuf_server_inference_service_proto_msgTypes[9]
 	if protoimpl.UnsafeEnabled && x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -680,7 +760,7 @@ func (x *HarnessRoundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HarnessRoundResponse.ProtoReflect.Descriptor instead.
 func (*HarnessRoundResponse) Descriptor() ([]byte, []int) {
-	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{8}
+	return file_protobuf_server_inference_service_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *HarnessRoundResponse) GetTurn() *HarnessTurn {
@@ -717,25 +797,35 @@ var file_protobuf_server_inference_service_proto_rawDesc = []byte{
 	0x0a, 0x27, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x62, 0x75, 0x66, 0x2f, 0x73, 0x65, 0x72, 0x76, 0x65,
 	0x72, 0x2f, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x5f, 0x73, 0x65, 0x72, 0x76,
 	0x69, 0x63, 0x65, 0x2e, 0x70, 0x72, 0x6f, 0x74, 0x6f, 0x12, 0x09, 0x69, 0x6e, 0x66, 0x65, 0x72,
-	0x65, 0x6e, 0x63, 0x65, 0x22, 0xa1, 0x02, 0x0a, 0x19, 0x43, 0x68, 0x61, 0x74, 0x47, 0x65, 0x6e,
-	0x65, 0x72, 0x61, 0x74, 0x65, 0x57, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x52, 0x65, 0x71, 0x75, 0x65,
-	0x73, 0x74, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72, 0x6f, 0x76, 0x69, 0x64, 0x65, 0x72, 0x18, 0x01,
-	0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72, 0x6f, 0x76, 0x69, 0x64, 0x65, 0x72, 0x12, 0x12,
-	0x0a, 0x04, 0x68, 0x6f, 0x73, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x68, 0x6f,
-	0x73, 0x74, 0x12, 0x1c, 0x0a, 0x09, 0x73, 0x65, 0x63, 0x72, 0x65, 0x74, 0x4b, 0x65, 0x79, 0x18,
-	0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x73, 0x65, 0x63, 0x72, 0x65, 0x74, 0x4b, 0x65, 0x79,
-	0x12, 0x14, 0x0a, 0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09, 0x52,
-	0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x12, 0x22, 0x0a, 0x0c, 0x73, 0x79, 0x73, 0x74, 0x65, 0x6d,
-	0x50, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x73, 0x79,
-	0x73, 0x74, 0x65, 0x6d, 0x50, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x12, 0x1e, 0x0a, 0x0a, 0x75, 0x73,
-	0x65, 0x72, 0x50, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0a,
-	0x75, 0x73, 0x65, 0x72, 0x50, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x70, 0x72,
-	0x6f, 0x6d, 0x70, 0x74, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x70, 0x72, 0x6f, 0x6d,
-	0x70, 0x74, 0x12, 0x20, 0x0a, 0x0b, 0x74, 0x65, 0x6d, 0x70, 0x65, 0x72, 0x61, 0x74, 0x75, 0x72,
-	0x65, 0x18, 0x08, 0x20, 0x01, 0x28, 0x02, 0x52, 0x0b, 0x74, 0x65, 0x6d, 0x70, 0x65, 0x72, 0x61,
-	0x74, 0x75, 0x72, 0x65, 0x12, 0x22, 0x0a, 0x0c, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x43, 0x6f, 0x6e,
-	0x66, 0x69, 0x67, 0x73, 0x18, 0x09, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x6d, 0x6f, 0x64, 0x65,
-	0x6c, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x73, 0x22, 0xae, 0x01, 0x0a, 0x1a, 0x43, 0x68, 0x61,
+	0x65, 0x6e, 0x63, 0x65, 0x22, 0x6f, 0x0a, 0x0a, 0x49, 0x6d, 0x61, 0x67, 0x65, 0x49, 0x6e, 0x70,
+	0x75, 0x74, 0x12, 0x1b, 0x0a, 0x09, 0x6d, 0x69, 0x6d, 0x65, 0x5f, 0x74, 0x79, 0x70, 0x65, 0x18,
+	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x6d, 0x69, 0x6d, 0x65, 0x54, 0x79, 0x70, 0x65, 0x12,
+	0x12, 0x0a, 0x04, 0x64, 0x61, 0x74, 0x61, 0x18, 0x02, 0x20, 0x01, 0x28, 0x0c, 0x52, 0x04, 0x64,
+	0x61, 0x74, 0x61, 0x12, 0x16, 0x0a, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x18, 0x03, 0x20,
+	0x01, 0x28, 0x09, 0x52, 0x06, 0x73, 0x6f, 0x75, 0x72, 0x63, 0x65, 0x12, 0x18, 0x0a, 0x07, 0x6f,
+	0x72, 0x64, 0x69, 0x6e, 0x61, 0x6c, 0x18, 0x04, 0x20, 0x01, 0x28, 0x05, 0x52, 0x07, 0x6f, 0x72,
+	0x64, 0x69, 0x6e, 0x61, 0x6c, 0x22, 0xd0, 0x02, 0x0a, 0x19, 0x43, 0x68, 0x61, 0x74, 0x47, 0x65,
+	0x6e, 0x65, 0x72, 0x61, 0x74, 0x65, 0x57, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x52, 0x65, 0x71, 0x75,
+	0x65, 0x73, 0x74, 0x12, 0x1a, 0x0a, 0x08, 0x70, 0x72, 0x6f, 0x76, 0x69, 0x64, 0x65, 0x72, 0x18,
+	0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x08, 0x70, 0x72, 0x6f, 0x76, 0x69, 0x64, 0x65, 0x72, 0x12,
+	0x12, 0x0a, 0x04, 0x68, 0x6f, 0x73, 0x74, 0x18, 0x02, 0x20, 0x01, 0x28, 0x09, 0x52, 0x04, 0x68,
+	0x6f, 0x73, 0x74, 0x12, 0x1c, 0x0a, 0x09, 0x73, 0x65, 0x63, 0x72, 0x65, 0x74, 0x4b, 0x65, 0x79,
+	0x18, 0x03, 0x20, 0x01, 0x28, 0x09, 0x52, 0x09, 0x73, 0x65, 0x63, 0x72, 0x65, 0x74, 0x4b, 0x65,
+	0x79, 0x12, 0x14, 0x0a, 0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x18, 0x04, 0x20, 0x01, 0x28, 0x09,
+	0x52, 0x05, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x12, 0x22, 0x0a, 0x0c, 0x73, 0x79, 0x73, 0x74, 0x65,
+	0x6d, 0x50, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x18, 0x05, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x73,
+	0x79, 0x73, 0x74, 0x65, 0x6d, 0x50, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x12, 0x1e, 0x0a, 0x0a, 0x75,
+	0x73, 0x65, 0x72, 0x50, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x18, 0x06, 0x20, 0x01, 0x28, 0x09, 0x52,
+	0x0a, 0x75, 0x73, 0x65, 0x72, 0x50, 0x72, 0x6f, 0x6d, 0x70, 0x74, 0x12, 0x16, 0x0a, 0x06, 0x70,
+	0x72, 0x6f, 0x6d, 0x70, 0x74, 0x18, 0x07, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x70, 0x72, 0x6f,
+	0x6d, 0x70, 0x74, 0x12, 0x20, 0x0a, 0x0b, 0x74, 0x65, 0x6d, 0x70, 0x65, 0x72, 0x61, 0x74, 0x75,
+	0x72, 0x65, 0x18, 0x08, 0x20, 0x01, 0x28, 0x02, 0x52, 0x0b, 0x74, 0x65, 0x6d, 0x70, 0x65, 0x72,
+	0x61, 0x74, 0x75, 0x72, 0x65, 0x12, 0x22, 0x0a, 0x0c, 0x6d, 0x6f, 0x64, 0x65, 0x6c, 0x43, 0x6f,
+	0x6e, 0x66, 0x69, 0x67, 0x73, 0x18, 0x09, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0c, 0x6d, 0x6f, 0x64,
+	0x65, 0x6c, 0x43, 0x6f, 0x6e, 0x66, 0x69, 0x67, 0x73, 0x12, 0x2d, 0x0a, 0x06, 0x69, 0x6d, 0x61,
+	0x67, 0x65, 0x73, 0x18, 0x0a, 0x20, 0x03, 0x28, 0x0b, 0x32, 0x15, 0x2e, 0x69, 0x6e, 0x66, 0x65,
+	0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x49, 0x6d, 0x61, 0x67, 0x65, 0x49, 0x6e, 0x70, 0x75, 0x74,
+	0x52, 0x06, 0x69, 0x6d, 0x61, 0x67, 0x65, 0x73, 0x22, 0xae, 0x01, 0x0a, 0x1a, 0x43, 0x68, 0x61,
 	0x74, 0x47, 0x65, 0x6e, 0x65, 0x72, 0x61, 0x74, 0x65, 0x57, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x52,
 	0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x16, 0x0a, 0x06, 0x61, 0x6e, 0x73, 0x77, 0x65,
 	0x72, 0x18, 0x01, 0x20, 0x01, 0x28, 0x09, 0x52, 0x06, 0x61, 0x6e, 0x73, 0x77, 0x65, 0x72, 0x12,
@@ -810,7 +900,7 @@ var file_protobuf_server_inference_service_proto_rawDesc = []byte{
 	0x28, 0x09, 0x52, 0x09, 0x74, 0x65, 0x78, 0x74, 0x44, 0x65, 0x6c, 0x74, 0x61, 0x12, 0x25, 0x0a,
 	0x0e, 0x74, 0x68, 0x69, 0x6e, 0x6b, 0x69, 0x6e, 0x67, 0x5f, 0x64, 0x65, 0x6c, 0x74, 0x61, 0x18,
 	0x04, 0x20, 0x01, 0x28, 0x09, 0x52, 0x0d, 0x74, 0x68, 0x69, 0x6e, 0x6b, 0x69, 0x6e, 0x67, 0x44,
-	0x65, 0x6c, 0x74, 0x61, 0x32, 0xea, 0x03, 0x0a, 0x10, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e,
+	0x65, 0x6c, 0x74, 0x61, 0x32, 0xea, 0x06, 0x0a, 0x10, 0x49, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e,
 	0x63, 0x65, 0x53, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x12, 0x4f, 0x0a, 0x0c, 0x48, 0x61, 0x72,
 	0x6e, 0x65, 0x73, 0x73, 0x52, 0x6f, 0x75, 0x6e, 0x64, 0x12, 0x1e, 0x2e, 0x69, 0x6e, 0x66, 0x65,
 	0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x48, 0x61, 0x72, 0x6e, 0x65, 0x73, 0x73, 0x52, 0x6f, 0x75,
@@ -841,6 +931,30 @@ var file_protobuf_server_inference_service_proto_rawDesc = []byte{
 	0x73, 0x73, 0x52, 0x6f, 0x75, 0x6e, 0x64, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1f,
 	0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x48, 0x61, 0x72, 0x6e, 0x65,
 	0x73, 0x73, 0x52, 0x6f, 0x75, 0x6e, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x30,
+	0x01, 0x12, 0x63, 0x0a, 0x14, 0x43, 0x68, 0x61, 0x74, 0x47, 0x65, 0x6e, 0x65, 0x72, 0x61, 0x74,
+	0x65, 0x57, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x56, 0x32, 0x12, 0x24, 0x2e, 0x69, 0x6e, 0x66, 0x65,
+	0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x43, 0x68, 0x61, 0x74, 0x47, 0x65, 0x6e, 0x65, 0x72, 0x61,
+	0x74, 0x65, 0x57, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a,
+	0x25, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x43, 0x68, 0x61, 0x74,
+	0x47, 0x65, 0x6e, 0x65, 0x72, 0x61, 0x74, 0x65, 0x57, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x52, 0x65,
+	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x6b, 0x0a, 0x1a, 0x43, 0x68, 0x61, 0x74, 0x47, 0x65,
+	0x6e, 0x65, 0x72, 0x61, 0x74, 0x65, 0x53, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x57, 0x6f, 0x72, 0x6b,
+	0x65, 0x72, 0x56, 0x32, 0x12, 0x24, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65,
+	0x2e, 0x43, 0x68, 0x61, 0x74, 0x47, 0x65, 0x6e, 0x65, 0x72, 0x61, 0x74, 0x65, 0x57, 0x6f, 0x72,
+	0x6b, 0x65, 0x72, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x25, 0x2e, 0x69, 0x6e, 0x66,
+	0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x43, 0x68, 0x61, 0x74, 0x47, 0x65, 0x6e, 0x65, 0x72,
+	0x61, 0x74, 0x65, 0x57, 0x6f, 0x72, 0x6b, 0x65, 0x72, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73,
+	0x65, 0x30, 0x01, 0x12, 0x51, 0x0a, 0x0e, 0x48, 0x61, 0x72, 0x6e, 0x65, 0x73, 0x73, 0x52, 0x6f,
+	0x75, 0x6e, 0x64, 0x56, 0x32, 0x12, 0x1e, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
+	0x65, 0x2e, 0x48, 0x61, 0x72, 0x6e, 0x65, 0x73, 0x73, 0x52, 0x6f, 0x75, 0x6e, 0x64, 0x52, 0x65,
+	0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1f, 0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63,
+	0x65, 0x2e, 0x48, 0x61, 0x72, 0x6e, 0x65, 0x73, 0x73, 0x52, 0x6f, 0x75, 0x6e, 0x64, 0x52, 0x65,
+	0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x12, 0x59, 0x0a, 0x14, 0x48, 0x61, 0x72, 0x6e, 0x65, 0x73,
+	0x73, 0x52, 0x6f, 0x75, 0x6e, 0x64, 0x53, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x56, 0x32, 0x12, 0x1e,
+	0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x48, 0x61, 0x72, 0x6e, 0x65,
+	0x73, 0x73, 0x52, 0x6f, 0x75, 0x6e, 0x64, 0x52, 0x65, 0x71, 0x75, 0x65, 0x73, 0x74, 0x1a, 0x1f,
+	0x2e, 0x69, 0x6e, 0x66, 0x65, 0x72, 0x65, 0x6e, 0x63, 0x65, 0x2e, 0x48, 0x61, 0x72, 0x6e, 0x65,
+	0x73, 0x73, 0x52, 0x6f, 0x75, 0x6e, 0x64, 0x52, 0x65, 0x73, 0x70, 0x6f, 0x6e, 0x73, 0x65, 0x30,
 	0x01, 0x42, 0x47, 0x5a, 0x45, 0x67, 0x69, 0x74, 0x68, 0x75, 0x62, 0x2e, 0x63, 0x6f, 0x6d, 0x2f,
 	0x61, 0x6c, 0x6c, 0x6f, 0x74, 0x72, 0x6f, 0x70, 0x65, 0x72, 0x2f, 0x66, 0x6c, 0x6f, 0x71, 0x65,
 	0x78, 0x2f, 0x6d, 0x69, 0x63, 0x72, 0x6f, 0x73, 0x65, 0x72, 0x76, 0x69, 0x63, 0x65, 0x2f, 0x61,
@@ -861,39 +975,49 @@ func file_protobuf_server_inference_service_proto_rawDescGZIP() []byte {
 	return file_protobuf_server_inference_service_proto_rawDescData
 }
 
-var file_protobuf_server_inference_service_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
+var file_protobuf_server_inference_service_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_protobuf_server_inference_service_proto_goTypes = []interface{}{
-	(*ChatGenerateWorkerRequest)(nil),  // 0: inference.ChatGenerateWorkerRequest
-	(*ChatGenerateWorkerResponse)(nil), // 1: inference.ChatGenerateWorkerResponse
-	(*CodeExecuteWorkerRequest)(nil),   // 2: inference.CodeExecuteWorkerRequest
-	(*CodeExecuteWorkerResponse)(nil),  // 3: inference.CodeExecuteWorkerResponse
-	(*HarnessTool)(nil),                // 4: inference.HarnessTool
-	(*HarnessCall)(nil),                // 5: inference.HarnessCall
-	(*HarnessTurn)(nil),                // 6: inference.HarnessTurn
-	(*HarnessRoundRequest)(nil),        // 7: inference.HarnessRoundRequest
-	(*HarnessRoundResponse)(nil),       // 8: inference.HarnessRoundResponse
+	(*ImageInput)(nil),                 // 0: inference.ImageInput
+	(*ChatGenerateWorkerRequest)(nil),  // 1: inference.ChatGenerateWorkerRequest
+	(*ChatGenerateWorkerResponse)(nil), // 2: inference.ChatGenerateWorkerResponse
+	(*CodeExecuteWorkerRequest)(nil),   // 3: inference.CodeExecuteWorkerRequest
+	(*CodeExecuteWorkerResponse)(nil),  // 4: inference.CodeExecuteWorkerResponse
+	(*HarnessTool)(nil),                // 5: inference.HarnessTool
+	(*HarnessCall)(nil),                // 6: inference.HarnessCall
+	(*HarnessTurn)(nil),                // 7: inference.HarnessTurn
+	(*HarnessRoundRequest)(nil),        // 8: inference.HarnessRoundRequest
+	(*HarnessRoundResponse)(nil),       // 9: inference.HarnessRoundResponse
 }
 var file_protobuf_server_inference_service_proto_depIdxs = []int32{
-	5,  // 0: inference.HarnessTurn.calls:type_name -> inference.HarnessCall
-	0,  // 1: inference.HarnessRoundRequest.model:type_name -> inference.ChatGenerateWorkerRequest
-	4,  // 2: inference.HarnessRoundRequest.tools:type_name -> inference.HarnessTool
-	6,  // 3: inference.HarnessRoundRequest.history:type_name -> inference.HarnessTurn
-	6,  // 4: inference.HarnessRoundResponse.turn:type_name -> inference.HarnessTurn
-	7,  // 5: inference.InferenceService.HarnessRound:input_type -> inference.HarnessRoundRequest
-	0,  // 6: inference.InferenceService.ChatGenerateStreamWorker:input_type -> inference.ChatGenerateWorkerRequest
-	0,  // 7: inference.InferenceService.ChatGenerateWorker:input_type -> inference.ChatGenerateWorkerRequest
-	2,  // 8: inference.InferenceService.CodeExecuteWorker:input_type -> inference.CodeExecuteWorkerRequest
-	7,  // 9: inference.InferenceService.HarnessRoundStream:input_type -> inference.HarnessRoundRequest
-	8,  // 10: inference.InferenceService.HarnessRound:output_type -> inference.HarnessRoundResponse
-	1,  // 11: inference.InferenceService.ChatGenerateStreamWorker:output_type -> inference.ChatGenerateWorkerResponse
-	1,  // 12: inference.InferenceService.ChatGenerateWorker:output_type -> inference.ChatGenerateWorkerResponse
-	3,  // 13: inference.InferenceService.CodeExecuteWorker:output_type -> inference.CodeExecuteWorkerResponse
-	8,  // 14: inference.InferenceService.HarnessRoundStream:output_type -> inference.HarnessRoundResponse
-	10, // [10:15] is the sub-list for method output_type
-	5,  // [5:10] is the sub-list for method input_type
-	5,  // [5:5] is the sub-list for extension type_name
-	5,  // [5:5] is the sub-list for extension extendee
-	0,  // [0:5] is the sub-list for field type_name
+	0,  // 0: inference.ChatGenerateWorkerRequest.images:type_name -> inference.ImageInput
+	6,  // 1: inference.HarnessTurn.calls:type_name -> inference.HarnessCall
+	1,  // 2: inference.HarnessRoundRequest.model:type_name -> inference.ChatGenerateWorkerRequest
+	5,  // 3: inference.HarnessRoundRequest.tools:type_name -> inference.HarnessTool
+	7,  // 4: inference.HarnessRoundRequest.history:type_name -> inference.HarnessTurn
+	7,  // 5: inference.HarnessRoundResponse.turn:type_name -> inference.HarnessTurn
+	8,  // 6: inference.InferenceService.HarnessRound:input_type -> inference.HarnessRoundRequest
+	1,  // 7: inference.InferenceService.ChatGenerateStreamWorker:input_type -> inference.ChatGenerateWorkerRequest
+	1,  // 8: inference.InferenceService.ChatGenerateWorker:input_type -> inference.ChatGenerateWorkerRequest
+	3,  // 9: inference.InferenceService.CodeExecuteWorker:input_type -> inference.CodeExecuteWorkerRequest
+	8,  // 10: inference.InferenceService.HarnessRoundStream:input_type -> inference.HarnessRoundRequest
+	1,  // 11: inference.InferenceService.ChatGenerateWorkerV2:input_type -> inference.ChatGenerateWorkerRequest
+	1,  // 12: inference.InferenceService.ChatGenerateStreamWorkerV2:input_type -> inference.ChatGenerateWorkerRequest
+	8,  // 13: inference.InferenceService.HarnessRoundV2:input_type -> inference.HarnessRoundRequest
+	8,  // 14: inference.InferenceService.HarnessRoundStreamV2:input_type -> inference.HarnessRoundRequest
+	9,  // 15: inference.InferenceService.HarnessRound:output_type -> inference.HarnessRoundResponse
+	2,  // 16: inference.InferenceService.ChatGenerateStreamWorker:output_type -> inference.ChatGenerateWorkerResponse
+	2,  // 17: inference.InferenceService.ChatGenerateWorker:output_type -> inference.ChatGenerateWorkerResponse
+	4,  // 18: inference.InferenceService.CodeExecuteWorker:output_type -> inference.CodeExecuteWorkerResponse
+	9,  // 19: inference.InferenceService.HarnessRoundStream:output_type -> inference.HarnessRoundResponse
+	2,  // 20: inference.InferenceService.ChatGenerateWorkerV2:output_type -> inference.ChatGenerateWorkerResponse
+	2,  // 21: inference.InferenceService.ChatGenerateStreamWorkerV2:output_type -> inference.ChatGenerateWorkerResponse
+	9,  // 22: inference.InferenceService.HarnessRoundV2:output_type -> inference.HarnessRoundResponse
+	9,  // 23: inference.InferenceService.HarnessRoundStreamV2:output_type -> inference.HarnessRoundResponse
+	15, // [15:24] is the sub-list for method output_type
+	6,  // [6:15] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_protobuf_server_inference_service_proto_init() }
@@ -903,7 +1027,7 @@ func file_protobuf_server_inference_service_proto_init() {
 	}
 	if !protoimpl.UnsafeEnabled {
 		file_protobuf_server_inference_service_proto_msgTypes[0].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ChatGenerateWorkerRequest); i {
+			switch v := v.(*ImageInput); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -915,7 +1039,7 @@ func file_protobuf_server_inference_service_proto_init() {
 			}
 		}
 		file_protobuf_server_inference_service_proto_msgTypes[1].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*ChatGenerateWorkerResponse); i {
+			switch v := v.(*ChatGenerateWorkerRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -927,7 +1051,7 @@ func file_protobuf_server_inference_service_proto_init() {
 			}
 		}
 		file_protobuf_server_inference_service_proto_msgTypes[2].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*CodeExecuteWorkerRequest); i {
+			switch v := v.(*ChatGenerateWorkerResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -939,7 +1063,7 @@ func file_protobuf_server_inference_service_proto_init() {
 			}
 		}
 		file_protobuf_server_inference_service_proto_msgTypes[3].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*CodeExecuteWorkerResponse); i {
+			switch v := v.(*CodeExecuteWorkerRequest); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -951,7 +1075,7 @@ func file_protobuf_server_inference_service_proto_init() {
 			}
 		}
 		file_protobuf_server_inference_service_proto_msgTypes[4].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*HarnessTool); i {
+			switch v := v.(*CodeExecuteWorkerResponse); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -963,7 +1087,7 @@ func file_protobuf_server_inference_service_proto_init() {
 			}
 		}
 		file_protobuf_server_inference_service_proto_msgTypes[5].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*HarnessCall); i {
+			switch v := v.(*HarnessTool); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -975,7 +1099,7 @@ func file_protobuf_server_inference_service_proto_init() {
 			}
 		}
 		file_protobuf_server_inference_service_proto_msgTypes[6].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*HarnessTurn); i {
+			switch v := v.(*HarnessCall); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -987,7 +1111,7 @@ func file_protobuf_server_inference_service_proto_init() {
 			}
 		}
 		file_protobuf_server_inference_service_proto_msgTypes[7].Exporter = func(v interface{}, i int) interface{} {
-			switch v := v.(*HarnessRoundRequest); i {
+			switch v := v.(*HarnessTurn); i {
 			case 0:
 				return &v.state
 			case 1:
@@ -999,6 +1123,18 @@ func file_protobuf_server_inference_service_proto_init() {
 			}
 		}
 		file_protobuf_server_inference_service_proto_msgTypes[8].Exporter = func(v interface{}, i int) interface{} {
+			switch v := v.(*HarnessRoundRequest); i {
+			case 0:
+				return &v.state
+			case 1:
+				return &v.sizeCache
+			case 2:
+				return &v.unknownFields
+			default:
+				return nil
+			}
+		}
+		file_protobuf_server_inference_service_proto_msgTypes[9].Exporter = func(v interface{}, i int) interface{} {
 			switch v := v.(*HarnessRoundResponse); i {
 			case 0:
 				return &v.state
@@ -1017,7 +1153,7 @@ func file_protobuf_server_inference_service_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: file_protobuf_server_inference_service_proto_rawDesc,
 			NumEnums:      0,
-			NumMessages:   9,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

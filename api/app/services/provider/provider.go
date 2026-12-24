@@ -144,19 +144,48 @@ func credentials(name string, settings json.RawMessage, previous *core_provider.
 	return cfg.GetCredential(), nil
 }
 
-func parseModel(protocol string, data json.RawMessage) (core_provider_model.CoreProviderModel, error) {
+func parseModel(protocol string, data json.RawMessage, previous *core_provider_model.CoreProviderModel) (core_provider_model.CoreProviderModel, error) {
 	cfg, err := model_provider.Register(protocol, &data)
 	if err != nil {
 		return core_provider_model.CoreProviderModel{}, err
 	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(data, &fields) != nil || fields["supports_vision"] != nil && cfg.SupportsVision == nil {
+		return core_provider_model.CoreProviderModel{}, errors.New("图片输入设置必须为布尔值")
+	}
+	// encoding/json matches struct fields case-insensitively. Do not let a
+	// differently cased alias override an explicit false in the same object.
+	for name := range fields {
+		if name != "supports_vision" && strings.EqualFold(name, "supports_vision") {
+			return core_provider_model.CoreProviderModel{}, errors.New("图片输入字段须使用 supports_vision")
+		}
+	}
+	if previous != nil {
+		if cfg.SupportsVision != nil && fields["model_name"] == nil && fields["model_type"] == nil {
+			cfg.Name, cfg.Type = previous.ModelName, previous.ModelType
+		}
+		if cfg.SupportsVision == nil && strings.TrimSpace(cfg.Type) == constant.LLM {
+			cfg.SupportsVision = &previous.SupportsVision
+		}
+	}
 	if err := cfg.Validate(constant.MODEL); err != nil {
 		return core_provider_model.CoreProviderModel{}, err
 	}
+	configs := cfg.GetModel()
+	if previous != nil && previous.ModelType == cfg.Type {
+		// Keep private defaults such as sampling limits when toggling vision.
+		for name, value := range previous.ConfigsData {
+			if _, present := configs[name]; !present {
+				configs[name] = value
+			}
+		}
+	}
 	return core_provider_model.CoreProviderModel{
-		ModelName:   cfg.Name,
-		ModelType:   cfg.Type,
-		ConfigsData: cfg.GetModel(),
-		IsAvailable: true,
+		ModelName:      cfg.Name,
+		ModelType:      cfg.Type,
+		ConfigsData:    configs,
+		SupportsVision: configs["supports_vision"] == true,
+		IsAvailable:    true,
 	}, nil
 }
 
@@ -175,7 +204,7 @@ func CreateProvider(workspaceID, name string, settings json.RawMessage, remark s
 	initial := make([]core_provider_model.CoreProviderModel, 0, len(models))
 	seen := make(map[base.Model]bool)
 	for _, data := range models {
-		model, err := parseModel(name, data)
+		model, err := parseModel(name, data, nil)
 		if err != nil {
 			return core_provider.CoreProvider{}, err
 		}
@@ -299,7 +328,7 @@ func checkDuplicate(tx *gorm.DB, model core_provider_model.CoreProviderModel) er
 func AddProviderModel(id, workspaceID string, data json.RawMessage) (core_provider_model.CoreProviderModel, error) {
 	var created core_provider_model.CoreProviderModel
 	err := withProvider(workspaceID, id, func(tx *gorm.DB, cp *core_provider.CoreProvider) error {
-		model, err := parseModel(cp.ProviderName, data)
+		model, err := parseModel(cp.ProviderName, data, nil)
 		if err != nil {
 			return err
 		}
@@ -330,11 +359,12 @@ func UpdateProviderModel(providerID, workspaceID, modelID string, data json.RawM
 		if err != nil {
 			return ErrStorage
 		}
-		next, err := parseModel(cp.ProviderName, data)
+		next, err := parseModel(cp.ProviderName, data, &model)
 		if err != nil {
 			return err
 		}
 		model.ModelName, model.ModelType, model.ConfigsData = next.ModelName, next.ModelType, next.ConfigsData
+		model.SupportsVision = next.SupportsVision
 		if isAvailable != nil {
 			model.IsAvailable = *isAvailable
 		}

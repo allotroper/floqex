@@ -27,6 +27,11 @@ type InferenceServiceClient interface {
 	ChatGenerateWorker(ctx context.Context, in *ChatGenerateWorkerRequest, opts ...grpc.CallOption) (*ChatGenerateWorkerResponse, error)
 	CodeExecuteWorker(ctx context.Context, in *CodeExecuteWorkerRequest, opts ...grpc.CallOption) (*CodeExecuteWorkerResponse, error)
 	HarnessRoundStream(ctx context.Context, in *HarnessRoundRequest, opts ...grpc.CallOption) (InferenceService_HarnessRoundStreamClient, error)
+	// Image calls require V2. An older server must fail instead of ignoring field 10.
+	ChatGenerateWorkerV2(ctx context.Context, in *ChatGenerateWorkerRequest, opts ...grpc.CallOption) (*ChatGenerateWorkerResponse, error)
+	ChatGenerateStreamWorkerV2(ctx context.Context, in *ChatGenerateWorkerRequest, opts ...grpc.CallOption) (InferenceService_ChatGenerateStreamWorkerV2Client, error)
+	HarnessRoundV2(ctx context.Context, in *HarnessRoundRequest, opts ...grpc.CallOption) (*HarnessRoundResponse, error)
+	HarnessRoundStreamV2(ctx context.Context, in *HarnessRoundRequest, opts ...grpc.CallOption) (InferenceService_HarnessRoundStreamV2Client, error)
 }
 
 type inferenceServiceClient struct {
@@ -128,6 +133,88 @@ func (x *inferenceServiceHarnessRoundStreamClient) Recv() (*HarnessRoundResponse
 	return m, nil
 }
 
+func (c *inferenceServiceClient) ChatGenerateWorkerV2(ctx context.Context, in *ChatGenerateWorkerRequest, opts ...grpc.CallOption) (*ChatGenerateWorkerResponse, error) {
+	out := new(ChatGenerateWorkerResponse)
+	err := c.cc.Invoke(ctx, "/inference.InferenceService/ChatGenerateWorkerV2", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *inferenceServiceClient) ChatGenerateStreamWorkerV2(ctx context.Context, in *ChatGenerateWorkerRequest, opts ...grpc.CallOption) (InferenceService_ChatGenerateStreamWorkerV2Client, error) {
+	stream, err := c.cc.NewStream(ctx, &InferenceService_ServiceDesc.Streams[2], "/inference.InferenceService/ChatGenerateStreamWorkerV2", opts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &inferenceServiceChatGenerateStreamWorkerV2Client{stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+type InferenceService_ChatGenerateStreamWorkerV2Client interface {
+	Recv() (*ChatGenerateWorkerResponse, error)
+	grpc.ClientStream
+}
+
+type inferenceServiceChatGenerateStreamWorkerV2Client struct {
+	grpc.ClientStream
+}
+
+func (x *inferenceServiceChatGenerateStreamWorkerV2Client) Recv() (*ChatGenerateWorkerResponse, error) {
+	m := new(ChatGenerateWorkerResponse)
+	if err := x.ClientStream.RecvMsg(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (c *inferenceServiceClient) HarnessRoundV2(ctx context.Context, in *HarnessRoundRequest, opts ...grpc.CallOption) (*HarnessRoundResponse, error) {
+	out := new(HarnessRoundResponse)
+	err := c.cc.Invoke(ctx, "/inference.InferenceService/HarnessRoundV2", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *inferenceServiceClient) HarnessRoundStreamV2(ctx context.Context, in *HarnessRoundRequest, opts ...grpc.CallOption) (InferenceService_HarnessRoundStreamV2Client, error) {
+	stream, err := c.cc.NewStream(ctx, &InferenceService_ServiceDesc.Streams[3], "/inference.InferenceService/HarnessRoundStreamV2", opts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &inferenceServiceHarnessRoundStreamV2Client{stream}
+	if err := x.ClientStream.SendMsg(in); err != nil {
+		return nil, err
+	}
+	if err := x.ClientStream.CloseSend(); err != nil {
+		return nil, err
+	}
+	return x, nil
+}
+
+type InferenceService_HarnessRoundStreamV2Client interface {
+	Recv() (*HarnessRoundResponse, error)
+	grpc.ClientStream
+}
+
+type inferenceServiceHarnessRoundStreamV2Client struct {
+	grpc.ClientStream
+}
+
+func (x *inferenceServiceHarnessRoundStreamV2Client) Recv() (*HarnessRoundResponse, error) {
+	m := new(HarnessRoundResponse)
+	if err := x.ClientStream.RecvMsg(m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
 // InferenceServiceServer is the server API for InferenceService service.
 // All implementations must embed UnimplementedInferenceServiceServer
 // for forward compatibility
@@ -137,6 +224,11 @@ type InferenceServiceServer interface {
 	ChatGenerateWorker(context.Context, *ChatGenerateWorkerRequest) (*ChatGenerateWorkerResponse, error)
 	CodeExecuteWorker(context.Context, *CodeExecuteWorkerRequest) (*CodeExecuteWorkerResponse, error)
 	HarnessRoundStream(*HarnessRoundRequest, InferenceService_HarnessRoundStreamServer) error
+	// Image calls require V2. An older server must fail instead of ignoring field 10.
+	ChatGenerateWorkerV2(context.Context, *ChatGenerateWorkerRequest) (*ChatGenerateWorkerResponse, error)
+	ChatGenerateStreamWorkerV2(*ChatGenerateWorkerRequest, InferenceService_ChatGenerateStreamWorkerV2Server) error
+	HarnessRoundV2(context.Context, *HarnessRoundRequest) (*HarnessRoundResponse, error)
+	HarnessRoundStreamV2(*HarnessRoundRequest, InferenceService_HarnessRoundStreamV2Server) error
 	mustEmbedUnimplementedInferenceServiceServer()
 }
 
@@ -158,6 +250,18 @@ func (UnimplementedInferenceServiceServer) CodeExecuteWorker(context.Context, *C
 }
 func (UnimplementedInferenceServiceServer) HarnessRoundStream(*HarnessRoundRequest, InferenceService_HarnessRoundStreamServer) error {
 	return status.Errorf(codes.Unimplemented, "method HarnessRoundStream not implemented")
+}
+func (UnimplementedInferenceServiceServer) ChatGenerateWorkerV2(context.Context, *ChatGenerateWorkerRequest) (*ChatGenerateWorkerResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ChatGenerateWorkerV2 not implemented")
+}
+func (UnimplementedInferenceServiceServer) ChatGenerateStreamWorkerV2(*ChatGenerateWorkerRequest, InferenceService_ChatGenerateStreamWorkerV2Server) error {
+	return status.Errorf(codes.Unimplemented, "method ChatGenerateStreamWorkerV2 not implemented")
+}
+func (UnimplementedInferenceServiceServer) HarnessRoundV2(context.Context, *HarnessRoundRequest) (*HarnessRoundResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method HarnessRoundV2 not implemented")
+}
+func (UnimplementedInferenceServiceServer) HarnessRoundStreamV2(*HarnessRoundRequest, InferenceService_HarnessRoundStreamV2Server) error {
+	return status.Errorf(codes.Unimplemented, "method HarnessRoundStreamV2 not implemented")
 }
 func (UnimplementedInferenceServiceServer) mustEmbedUnimplementedInferenceServiceServer() {}
 
@@ -268,6 +372,84 @@ func (x *inferenceServiceHarnessRoundStreamServer) Send(m *HarnessRoundResponse)
 	return x.ServerStream.SendMsg(m)
 }
 
+func _InferenceService_ChatGenerateWorkerV2_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ChatGenerateWorkerRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InferenceServiceServer).ChatGenerateWorkerV2(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/inference.InferenceService/ChatGenerateWorkerV2",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InferenceServiceServer).ChatGenerateWorkerV2(ctx, req.(*ChatGenerateWorkerRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InferenceService_ChatGenerateStreamWorkerV2_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(ChatGenerateWorkerRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(InferenceServiceServer).ChatGenerateStreamWorkerV2(m, &inferenceServiceChatGenerateStreamWorkerV2Server{stream})
+}
+
+type InferenceService_ChatGenerateStreamWorkerV2Server interface {
+	Send(*ChatGenerateWorkerResponse) error
+	grpc.ServerStream
+}
+
+type inferenceServiceChatGenerateStreamWorkerV2Server struct {
+	grpc.ServerStream
+}
+
+func (x *inferenceServiceChatGenerateStreamWorkerV2Server) Send(m *ChatGenerateWorkerResponse) error {
+	return x.ServerStream.SendMsg(m)
+}
+
+func _InferenceService_HarnessRoundV2_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(HarnessRoundRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(InferenceServiceServer).HarnessRoundV2(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/inference.InferenceService/HarnessRoundV2",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(InferenceServiceServer).HarnessRoundV2(ctx, req.(*HarnessRoundRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _InferenceService_HarnessRoundStreamV2_Handler(srv interface{}, stream grpc.ServerStream) error {
+	m := new(HarnessRoundRequest)
+	if err := stream.RecvMsg(m); err != nil {
+		return err
+	}
+	return srv.(InferenceServiceServer).HarnessRoundStreamV2(m, &inferenceServiceHarnessRoundStreamV2Server{stream})
+}
+
+type InferenceService_HarnessRoundStreamV2Server interface {
+	Send(*HarnessRoundResponse) error
+	grpc.ServerStream
+}
+
+type inferenceServiceHarnessRoundStreamV2Server struct {
+	grpc.ServerStream
+}
+
+func (x *inferenceServiceHarnessRoundStreamV2Server) Send(m *HarnessRoundResponse) error {
+	return x.ServerStream.SendMsg(m)
+}
+
 // InferenceService_ServiceDesc is the grpc.ServiceDesc for InferenceService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -287,6 +469,14 @@ var InferenceService_ServiceDesc = grpc.ServiceDesc{
 			MethodName: "CodeExecuteWorker",
 			Handler:    _InferenceService_CodeExecuteWorker_Handler,
 		},
+		{
+			MethodName: "ChatGenerateWorkerV2",
+			Handler:    _InferenceService_ChatGenerateWorkerV2_Handler,
+		},
+		{
+			MethodName: "HarnessRoundV2",
+			Handler:    _InferenceService_HarnessRoundV2_Handler,
+		},
 	},
 	Streams: []grpc.StreamDesc{
 		{
@@ -297,6 +487,16 @@ var InferenceService_ServiceDesc = grpc.ServiceDesc{
 		{
 			StreamName:    "HarnessRoundStream",
 			Handler:       _InferenceService_HarnessRoundStream_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "ChatGenerateStreamWorkerV2",
+			Handler:       _InferenceService_ChatGenerateStreamWorkerV2_Handler,
+			ServerStreams: true,
+		},
+		{
+			StreamName:    "HarnessRoundStreamV2",
+			Handler:       _InferenceService_HarnessRoundStreamV2_Handler,
 			ServerStreams: true,
 		},
 	},

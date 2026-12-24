@@ -17,7 +17,7 @@ func messagesRequest(i input, stream bool) (request, error) {
 	r := request{
 		path:    "/messages",
 		headers: http.Header{"X-Api-Key": {i.key}, "Anthropic-Version": {"2023-06-01"}},
-		body:    object{"model": i.model, "max_tokens": i.MaxTokens, "messages": []object{{"role": "user", "content": i.user}}},
+		body:    object{"model": i.model, "max_tokens": i.MaxTokens, "messages": []object{{"role": "user", "content": i.userContent("anthropic")}}},
 	}
 	if i.system != "" {
 		r.body["system"] = i.system

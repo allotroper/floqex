@@ -20,7 +20,7 @@ func geminiRequest(i input, stream bool) (request, error) {
 	}
 	r := request{
 		path: "/models/" + url.PathEscape(model) + action, headers: http.Header{"X-Goog-Api-Key": {i.key}},
-		body: object{"contents": []object{{"role": "user", "parts": []object{{"text": i.user}}}}},
+		body: object{"contents": []object{{"role": "user", "parts": i.userContent("gemini")}}},
 	}
 	if i.system != "" {
 		r.body["systemInstruction"] = object{"parts": []object{{"text": i.system}}}

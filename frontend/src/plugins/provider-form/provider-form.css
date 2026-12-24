@@ -55,3 +55,5 @@
 .provider-connection-test .btn { padding: 6px 10px; font-size: inherit; }
 .provider-connection-test [data-state='error'] { color: var(--color-error); }
 .provider-connection-test [data-state='success'] { color: var(--color-success); }
+.provider-dialog .provider-vision { grid-column: 1 / -1; display: grid; gap: 6px; }
+.provider-dialog .provider-vision small { color: var(--color-text-muted); font-size: 12px; line-height: 1.5; }

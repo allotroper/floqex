@@ -42,7 +42,7 @@ function buildGroupsAndMeta(
           .filter((m) => m?.is_available !== false && m.model_type === modelType)
           .map((m) => ({
             value: m.id,
-            label: m.model_name,
+            label: m.model_name + (m.supports_vision === true && modelType === 'llm' ? ' · 视觉' : ''),
           })) ?? []
       return {
         key: p.id,

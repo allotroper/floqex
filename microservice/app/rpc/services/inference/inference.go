@@ -2,6 +2,7 @@ package inference
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 
@@ -20,7 +21,7 @@ type Service struct {
 var _ inference.InferenceServiceServer = (*Service)(nil)
 
 func chatInput(req *inference.ChatGenerateWorkerRequest) base.ChatGenerateInput {
-	return base.ChatGenerateInput{
+	input := base.ChatGenerateInput{
 		Host:         req.GetHost(),
 		SecretKey:    req.GetSecretKey(),
 		Model:        req.GetModel(),
@@ -29,11 +30,38 @@ func chatInput(req *inference.ChatGenerateWorkerRequest) base.ChatGenerateInput 
 		UserPrompt:   req.GetUserPrompt(),
 		Prompt:       req.GetPrompt(),
 	}
+	for _, image := range req.GetImages() {
+		input.Images = append(input.Images, base.ImageInput{
+			MimeType: image.GetMimeType(), Data: image.GetData(),
+			Source: image.GetSource(), Ordinal: image.GetOrdinal(),
+		})
+	}
+	return input
+}
+
+func validateVersion(model *inference.ChatGenerateWorkerRequest, vision bool) error {
+	n := len(model.GetImages())
+	if (n != 0) != vision || n > chat.MaxImages {
+		return status.Error(codes.InvalidArgument, "invalid image count for inference method")
+	}
+	if vision {
+		var cfg map[string]json.RawMessage
+		if json.Unmarshal([]byte(model.GetModelConfigs()), &cfg) != nil || string(cfg["supports_vision"]) != "true" {
+			return status.Error(codes.FailedPrecondition, "model image input is disabled")
+		}
+	}
+	return nil
 }
 
 // Preserve useful status categories across RPC without sending upstream bodies.
 func chatError(err error) error {
 	var upstream chat.HTTPError
+	if errors.Is(err, chat.ErrImageInput) {
+		return status.Error(codes.InvalidArgument, err.Error())
+	}
+	if errors.Is(err, chat.ErrImageLimit) {
+		return status.Error(codes.ResourceExhausted, err.Error())
+	}
 	if errors.Is(err, chat.ErrUnreachable) {
 		return status.Error(codes.Unavailable, err.Error())
 	}
@@ -55,6 +83,17 @@ func chatError(err error) error {
 }
 
 func (p *Service) ChatGenerateWorker(ctx context.Context, req *inference.ChatGenerateWorkerRequest) (*inference.ChatGenerateWorkerResponse, error) {
+	return generate(ctx, req, false)
+}
+
+func (p *Service) ChatGenerateWorkerV2(ctx context.Context, req *inference.ChatGenerateWorkerRequest) (*inference.ChatGenerateWorkerResponse, error) {
+	return generate(ctx, req, true)
+}
+
+func generate(ctx context.Context, req *inference.ChatGenerateWorkerRequest, vision bool) (*inference.ChatGenerateWorkerResponse, error) {
+	if err := validateVersion(req, vision); err != nil {
+		return nil, err
+	}
 	cp, err := model_provider.MakeChatProvider(req.GetProvider())
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
@@ -67,6 +106,17 @@ func (p *Service) ChatGenerateWorker(ctx context.Context, req *inference.ChatGen
 }
 
 func (p *Service) ChatGenerateStreamWorker(req *inference.ChatGenerateWorkerRequest, stream inference.InferenceService_ChatGenerateStreamWorkerServer) error {
+	return generateStream(req, stream, false)
+}
+
+func (p *Service) ChatGenerateStreamWorkerV2(req *inference.ChatGenerateWorkerRequest, stream inference.InferenceService_ChatGenerateStreamWorkerV2Server) error {
+	return generateStream(req, stream, true)
+}
+
+func generateStream(req *inference.ChatGenerateWorkerRequest, stream inference.InferenceService_ChatGenerateStreamWorkerServer, vision bool) error {
+	if err := validateVersion(req, vision); err != nil {
+		return err
+	}
 	cp, err := model_provider.MakeChatProvider(req.GetProvider())
 	if err != nil {
 		return status.Error(codes.InvalidArgument, err.Error())

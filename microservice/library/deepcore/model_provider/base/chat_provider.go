@@ -2,6 +2,13 @@ package base
 
 import "context"
 
+type ImageInput struct {
+	MimeType string
+	Data     []byte
+	Source   string
+	Ordinal  int32
+}
+
 type ChatGenerateInput struct {
 	Host         string
 	SecretKey    string
@@ -10,6 +17,7 @@ type ChatGenerateInput struct {
 	SystemPrompt string
 	UserPrompt   string
 	Prompt       string
+	Images       []ImageInput `json:"-"`
 }
 
 type ChatProviderInterface interface {

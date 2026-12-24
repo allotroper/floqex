@@ -4,7 +4,7 @@ import { getApiErrorMessage } from '@/api/client'
 import type { Provider } from '@/api/workspace'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { showToast } from '@/utils/toast'
-import ModelEditor, { type ModelRow } from './ModelEditor'
+import ModelEditor, { modelInput, sameModel, type ModelRow } from './ModelEditor'
 import ProviderDialog from './ProviderDialog'
 import { validateModels } from './plateValidation'
 import { useProviderProtocols } from './useProviderProtocols'
@@ -51,8 +51,7 @@ function ModelsForm({
   function testUnavailable(row: ModelRow) {
     const saved = provider.models?.find((m) => m.id === row.id)
     if (!provider.is_available) return '请先启用供应'
-    if (!saved || row.model_type !== 'llm' || saved.model_type !== row.model_type ||
-      saved.model_name !== row.model_name || saved.is_available !== row.is_available) return '请先保存更改'
+    if (!saved || row.model_type !== 'llm' || !sameModel(row, saved)) return '请先保存更改'
     if (!saved.is_available) return '请先启用模型'
     return ''
   }
@@ -134,20 +133,22 @@ function ModelsForm({
     try {
       for (const row of rows) {
         index++
-        const model = { model_name: row.model_name.trim(), model_type: row.model_type }
+        const model = modelInput(row)
         if (row.id) {
           const original = provider.models?.find((m) => m.id === row.id)
-          if (original && original.model_name === model.model_name &&
-            original.model_type === model.model_type && original.is_available === row.is_available) continue
-          await providerApi.updateProviderModel(workspaceId, provider.id, row.id, {
+          if (original && sameModel({ ...row, ...model }, original)) continue
+          const { data } = await providerApi.updateProviderModel(workspaceId, provider.id, row.id, {
             model, is_available: row.is_available !== false,
           })
+          if (data.data?.id !== row.id || !!data.data.supports_vision !== model.supports_vision)
+            throw new Error('模型保存结果不一致，请刷新后核对图片输入设置')
         } else {
           const { data } = await providerApi.addProviderModel(workspaceId, provider.id, { model })
           if (!active.current) return
           if (!data.data?.id) throw new Error('未收到模型 ID，请刷新后核对')
           // 中途失败后重试时使用已成功写入的模型 ID，避免再次创建。
-          setRows((current) => current.map((item) => item === row ? data.data : item))
+          setRows((current) => current.map((item) => item === row ? { ...data.data, ...model } : item))
+          if (!!data.data.supports_vision !== model.supports_vision) throw new Error('模型已创建，请刷新后核对图片输入设置')
         }
         if (!active.current) return
         changed = true

@@ -5,7 +5,7 @@ import type { Provider } from '@/api/workspace'
 import Select from '@/components/Select'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
 import { showToast } from '@/utils/toast'
-import ModelEditor, { type ModelRow } from './ModelEditor'
+import ModelEditor, { modelInput, type ModelRow } from './ModelEditor'
 import ProviderDialog from './ProviderDialog'
 import { normalizeHost, validateHost, validateKey, validateModels } from './plateValidation'
 import { useProviderProtocols } from './useProviderProtocols'
@@ -84,7 +84,7 @@ function ProviderForm({
 
     const models = rows.length === 1 && !rows[0].model_name.trim() && !defaultModelTypeForNew
       ? []
-      : rows.map(({ model_name, model_type }) => ({ model_name: model_name.trim(), model_type }))
+      : rows.map(modelInput)
     const invalid = validateModels(existing?.models ?? models, protocol)
     if (invalid) {
       setError(invalid)
@@ -103,6 +103,7 @@ function ProviderForm({
     setSaving(true)
     try {
       let createdModels: CreatedProviderModelRef[] = []
+      let matches = true
       if (existing) {
         await providerApi.updateProvider(workspaceId, existing.id, {
           ...payload, is_available: existing.is_available,
@@ -110,10 +111,14 @@ function ProviderForm({
       } else {
         const { data } = await providerApi.createProvider(workspaceId, { ...payload, models })
         if (data.status !== 0 || !data.data?.id) throw new Error('未收到供应 ID，请刷新后核对')
-        createdModels = (data.data.models ?? []).map(({ id, model_type }) => ({ id, model_type }))
+        const saved = data.data.models ?? []
+        matches = saved.length === models.length && models.every(model => saved.some(item =>
+          item.model_name === model.model_name && item.model_type === model.model_type &&
+          !!item.supports_vision === model.supports_vision))
+        createdModels = saved.map(({ id, model_type }) => ({ id, model_type }))
       }
       if (!active.current) return
-      if (!existing && createdModels.length !== models.length) {
+      if (!matches) {
         showToast('供应已创建，请在「管理模型」中核对模型配置', 'error')
       } else {
         showToast(existing ? '保存成功' : '创建成功', 'success')

@@ -2,6 +2,14 @@ syntax = "proto3";
 package inference;
 option go_package = "github.com/allotroper/floqex/api/app/rpc/pb/client/inference";
 
+message ImageInput {
+  string mime_type = 1;
+  bytes data = 2;
+  // "turn" or "history:<turn number>". No URL, storage key or file ID.
+  string source = 3;
+  int32 ordinal = 4; // One-based position in the original user message.
+}
+
 message ChatGenerateWorkerRequest{
   string provider = 1;
   string host = 2;
@@ -12,6 +20,7 @@ message ChatGenerateWorkerRequest{
   string prompt = 7;
   float temperature = 8;
   string modelConfigs = 9;
+  repeated ImageInput images = 10;
 }
 
 message ChatGenerateWorkerResponse{
@@ -81,5 +90,10 @@ service InferenceService{
   rpc ChatGenerateWorker(ChatGenerateWorkerRequest) returns (ChatGenerateWorkerResponse);
   rpc CodeExecuteWorker(CodeExecuteWorkerRequest) returns (CodeExecuteWorkerResponse);
   rpc HarnessRoundStream(HarnessRoundRequest) returns (stream HarnessRoundResponse);
+  // Image calls require V2. An older server must fail instead of ignoring field 10.
+  rpc ChatGenerateWorkerV2(ChatGenerateWorkerRequest) returns (ChatGenerateWorkerResponse);
+  rpc ChatGenerateStreamWorkerV2(ChatGenerateWorkerRequest) returns (stream ChatGenerateWorkerResponse);
+  rpc HarnessRoundV2(HarnessRoundRequest) returns (HarnessRoundResponse);
+  rpc HarnessRoundStreamV2(HarnessRoundRequest) returns (stream HarnessRoundResponse);
 }
 

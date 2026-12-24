@@ -44,7 +44,7 @@ func completionsRequest(i input, stream bool) (request, error) {
 	if i.system != "" {
 		messages = append(messages, object{"role": "system", "content": i.system})
 	}
-	r.body["messages"] = append(messages, object{"role": "user", "content": i.user})
+	r.body["messages"] = append(messages, object{"role": "user", "content": i.userContent("openai")})
 	// Preserve the existing custom Chat gateway contract, including an
 	// explicit false. The official OpenAI endpoint rejects these extensions.
 	standard := strings.EqualFold(i.baseURL.Hostname(), "api.openai.com") || strings.HasPrefix(strings.ToLower(i.model), "gpt-") || i.openAIReasoning()

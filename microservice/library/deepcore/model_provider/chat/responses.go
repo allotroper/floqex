@@ -8,6 +8,9 @@ import (
 func responsesRequest(i input, stream bool) (request, error) {
 	r := openAIRequest(i, "/responses", stream)
 	r.body["input"] = i.user
+	if len(i.images) > 0 {
+		r.body["input"] = []object{{"role": "user", "content": i.userContent("openai-responses")}}
+	}
 	r.body["store"] = false
 	if i.system != "" {
 		r.body["instructions"] = i.system

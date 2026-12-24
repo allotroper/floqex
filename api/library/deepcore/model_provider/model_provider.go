@@ -58,7 +58,7 @@ func Plates(section string) map[string]map[string][]string {
 		case constant.CREDENTIAL:
 			result[protocol.name] = map[string][]string{"host": {"url"}, "secret_key": {"string"}}
 		case constant.MODEL:
-			result[protocol.name] = map[string][]string{"model_name": {"string"}, "model_type": {"provider_type"}}
+			result[protocol.name] = map[string][]string{"model_name": {"string"}, "model_type": {"provider_type"}, "supports_vision": {"boolean"}}
 		}
 	}
 	return result
@@ -96,6 +96,9 @@ func (p *Configuration) Validate(section string) error {
 func ValidateModel(protocol string, model base.Model) error {
 	if !SupportsModelType(protocol, model.Type) {
 		return errors.New("该协议不支持此模型类型")
+	}
+	if model.SupportsVision != nil && *model.SupportsVision && model.Type != constant.LLM {
+		return errors.New("只有语言模型可以开启图片输入")
 	}
 	if protocol == constant.GEMINI {
 		// Gemini places the model ID in a single path segment.

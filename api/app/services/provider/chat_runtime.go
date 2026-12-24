@@ -39,11 +39,8 @@ func NewChatRequestDB(ctx context.Context, db *gorm.DB, workspaceID, providerID,
 		ModelName    string
 		Configs      json.RawMessage
 	}
-	err := db.WithContext(ctx).Table("core_providers AS p").
+	err := chatModelQuery(db.WithContext(ctx), workspaceID, providerID, modelID).
 		Select("p.provider_name, p.secret_config, m.model_name, m.configs").
-		Joins("JOIN core_provider_models AS m ON m.provider_id = p.id").
-		Where("p.workspace_id = ? AND p.id = ? AND p.is_available = ?", workspaceID, providerID, true).
-		Where("m.id = ? AND m.model_type = ? AND m.is_available = ?", modelID, constant.LLM, true).
 		Take(&row).Error
 	if err != nil {
 		if ctx.Err() != nil {
@@ -74,11 +71,23 @@ func NewChatRequestDB(ctx context.Context, db *gorm.DB, workspaceID, providerID,
 
 // GenerateChat requires a complete unary reply before a node consumes its text.
 func GenerateChat(ctx context.Context, req *inference.ChatGenerateWorkerRequest) (*inference.ChatGenerateWorkerResponse, error) {
+	if err := CheckVisionRequest(req, req); err != nil {
+		return nil, err
+	}
 	if grpc.Connection == nil {
 		return nil, status.Error(codes.Unavailable, "inference is unavailable")
 	}
-	resp, err := inference.NewInferenceServiceClient(grpc.Connection).ChatGenerateWorker(ctx, req)
+	client := inference.NewInferenceServiceClient(grpc.Connection)
+	call := client.ChatGenerateWorker
+	vision := len(req.GetImages()) != 0
+	if vision {
+		call = client.ChatGenerateWorkerV2
+	}
+	resp, err := call(ctx, req)
 	if err != nil {
+		if vision {
+			return nil, VisionRPCError(ctx, err)
+		}
 		return nil, err
 	}
 	if ctx.Err() != nil {
@@ -96,13 +105,23 @@ func GenerateChat(ctx context.Context, req *inference.ChatGenerateWorkerRequest)
 // StreamChat forwards deltas, then requires a single completion marker and
 // clean RPC termination. A late gRPC error invalidates an earlier done frame.
 func StreamChat(ctx context.Context, req *inference.ChatGenerateWorkerRequest, consume func(*inference.ChatGenerateWorkerResponse) error) error {
+	if err := CheckVisionRequest(req, req); err != nil {
+		return err
+	}
 	if grpc.Connection == nil {
 		return status.Error(codes.Unavailable, "inference is unavailable")
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	client := inference.NewInferenceServiceClient(grpc.Connection)
-	stream, err := client.ChatGenerateStreamWorker(ctx, req)
+	vision := len(req.GetImages()) != 0
+	var stream inference.InferenceService_ChatGenerateStreamWorkerClient
+	var err error
+	if vision {
+		stream, err = client.ChatGenerateStreamWorkerV2(ctx, req)
+	} else {
+		stream, err = client.ChatGenerateStreamWorker(ctx, req)
+	}
 	received, done := false, false
 	for err == nil {
 		var resp *inference.ChatGenerateWorkerResponse
@@ -129,6 +148,9 @@ func StreamChat(ctx context.Context, req *inference.ChatGenerateWorkerRequest, c
 	}
 	// Only retry a server that explicitly lacks streaming support. A transport
 	// failure or any partial response may have already triggered generation.
+	if vision {
+		return VisionRPCError(ctx, err)
+	}
 	if received || status.Code(err) != codes.Unimplemented {
 		return err
 	}

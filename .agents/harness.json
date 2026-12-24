@@ -10,6 +10,7 @@
   },
   "frontend": {
     "requiredTests": [
+      "tests/plugins/provider-form/ModelEditor.spec.tsx",
       "tests/api/apiManagement.spec.ts",
       "tests/api/apiDebug.spec.ts",
       "tests/pages/api-management/operations.spec.ts",
@@ -39,6 +40,9 @@
   },
   "api": {
     "requiredTests": [
+      "tests/app/http/controllers/api/v1/provider/TestModelVisionCapability",
+      "tests/library/deepcore/harnessmodel/TestVisionDispatch",
+      "tests/library/deepcore/harnessmodel/TestVisionRejectsLegacyAndOverBudget",
       "tests/app/console/commands/TestAirReloadMigration",
       "tests/routes/TestExternalAgentAPI",
       "tests/routes/TestExternalAllApps",
@@ -331,6 +335,9 @@
   },
   "microservice": {
     "requiredTests": [
+      "tests/app/rpc/services/inference/TestImageProtocols",
+      "tests/app/rpc/services/inference/TestImageRequestValidation",
+      "tests/app/rpc/services/inference/TestImageEncodedBodyLimit",
       "tests/app/rpc/services/inference/TestCodeExecuteWorkerDisabled",
       "tests/app/rpc/services/inference/TestHarnessRounds",
       "tests/app/rpc/services/inference/TestHarnessRoundStream",

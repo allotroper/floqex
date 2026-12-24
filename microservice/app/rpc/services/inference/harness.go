@@ -11,10 +11,22 @@ import (
 )
 
 func (p *Service) HarnessRound(ctx context.Context, req *pb.HarnessRoundRequest) (*pb.HarnessRoundResponse, error) {
-	return harnessRound(ctx, req, nil, nil)
+	return harnessRound(ctx, req, false, nil, nil)
+}
+
+func (p *Service) HarnessRoundV2(ctx context.Context, req *pb.HarnessRoundRequest) (*pb.HarnessRoundResponse, error) {
+	return harnessRound(ctx, req, true, nil, nil)
 }
 
 func (p *Service) HarnessRoundStream(req *pb.HarnessRoundRequest, stream pb.InferenceService_HarnessRoundStreamServer) error {
+	return harnessRoundStream(req, stream, false)
+}
+
+func (p *Service) HarnessRoundStreamV2(req *pb.HarnessRoundRequest, stream pb.InferenceService_HarnessRoundStreamV2Server) error {
+	return harnessRoundStream(req, stream, true)
+}
+
+func harnessRoundStream(req *pb.HarnessRoundRequest, stream pb.InferenceService_HarnessRoundStreamServer, vision bool) error {
 	// Old workers treat an unknown delta as an invalid empty frame. This
 	// capability flag never changes what we ask the model to generate.
 	var onThinking func(string) error
@@ -23,7 +35,7 @@ func (p *Service) HarnessRoundStream(req *pb.HarnessRoundRequest, stream pb.Infe
 			return stream.Send(&pb.HarnessRoundResponse{ThinkingDelta: text})
 		}
 	}
-	final, err := harnessRound(stream.Context(), req, func(text string) error {
+	final, err := harnessRound(stream.Context(), req, vision, func(text string) error {
 		return stream.Send(&pb.HarnessRoundResponse{TextDelta: text})
 	}, onThinking)
 	if err != nil {
@@ -32,8 +44,11 @@ func (p *Service) HarnessRoundStream(req *pb.HarnessRoundRequest, stream pb.Infe
 	return stream.Send(final)
 }
 
-func harnessRound(ctx context.Context, req *pb.HarnessRoundRequest, onText, onThinking func(string) error) (*pb.HarnessRoundResponse, error) {
+func harnessRound(ctx context.Context, req *pb.HarnessRoundRequest, vision bool, onText, onThinking func(string) error) (*pb.HarnessRoundResponse, error) {
 	model := req.GetModel()
+	if err := validateVersion(model, vision); err != nil {
+		return nil, err
+	}
 	var tools []chat.Tool
 	for _, t := range req.GetTools() {
 		tools = append(tools, chat.Tool{Name: t.GetName(), Description: t.GetDescription(), Schema: t.GetSchema()})

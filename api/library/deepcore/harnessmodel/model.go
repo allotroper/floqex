@@ -21,7 +21,8 @@ import (
 
 type Request struct {
 	WorkspaceID, ProviderID, ModelID, System, Query string
-	ModelParams                                     base.ChatParams `json:"model_params,omitzero"`
+	ModelParams                                     base.ChatParams  `json:"model_params,omitzero"`
+	Images                                          []*pb.ImageInput `json:"-"`
 	Tools                                           []Tool
 	History                                         []Turn
 }
@@ -89,7 +90,7 @@ func generate(ctx context.Context, db *gorm.DB, req Request, onText, onThinking 
 	if err := ctx.Err(); err != nil {
 		return Turn{}, err
 	}
-	if strings.TrimSpace(req.Query) == "" || len(req.Tools) > 128 || len(req.History) > 128 {
+	if (strings.TrimSpace(req.Query) == "" && len(req.Images) == 0) || len(req.Tools) > 128 || len(req.History) > 128 {
 		return Turn{}, ErrInvalid
 	}
 	wire := &pb.HarnessRoundRequest{IncludeThinking: onThinking != nil}
@@ -121,8 +122,11 @@ func generate(ctx context.Context, db *gorm.DB, req Request, onText, onThinking 
 	if err != nil || grpc.Connection == nil {
 		return Turn{}, ErrUnavailable
 	}
-	model.SystemPrompt, model.UserPrompt = req.System, req.Query
+	model.SystemPrompt, model.UserPrompt, model.Images = req.System, req.Query, req.Images
 	wire.Model = model
+	if err := provider.CheckVisionRequest(model, wire); err != nil {
+		return Turn{}, err
+	}
 	resp, err := receiveRound(ctx, pb.NewInferenceServiceClient(grpc.Connection), wire, onText, onThinking)
 	if ctx.Err() != nil {
 		return Turn{}, ctx.Err()

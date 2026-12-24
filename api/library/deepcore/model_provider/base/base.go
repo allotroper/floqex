@@ -1,6 +1,11 @@
 package base
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"maps"
+
+	"github.com/allotroper/floqex/api/library/deepcore/model_provider/constant"
+)
 
 type Credential struct {
 	Host      string `json:"host"`
@@ -8,8 +13,9 @@ type Credential struct {
 }
 
 type Model struct {
-	Name string `json:"model_name"`
-	Type string `json:"model_type"`
+	Name           string `json:"model_name"`
+	Type           string `json:"model_type"`
+	SupportsVision *bool  `json:"supports_vision,omitempty"`
 }
 
 type BaseProvider struct {
@@ -19,7 +25,7 @@ type BaseProvider struct {
 
 func (p *BaseProvider) GetConfig() map[string]any {
 	cfg := p.GetCredential()
-	cfg["model_name"], cfg["model_type"] = p.Name, p.Type
+	maps.Copy(cfg, p.GetModel())
 	return cfg
 }
 
@@ -28,7 +34,11 @@ func (p *BaseProvider) GetCredential() map[string]any {
 }
 
 func (p *BaseProvider) GetModel() map[string]any {
-	return map[string]any{"model_name": p.Name, "model_type": p.Type}
+	model := map[string]any{"model_name": p.Name, "model_type": p.Type}
+	if p.Type == constant.LLM {
+		model["supports_vision"] = p.SupportsVision != nil && *p.SupportsVision
+	}
+	return model
 }
 
 // ChatParams keeps omitted sampling options distinct from explicit zeroes

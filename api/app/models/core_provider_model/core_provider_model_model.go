@@ -2,17 +2,18 @@ package core_provider_model
 
 import (
 	"encoding/json"
-	"gorm.io/gorm"
 	"github.com/allotroper/floqex/api/app/models"
 	"github.com/allotroper/floqex/api/library/database"
+	"gorm.io/gorm"
 )
 
 type CoreProviderModel struct {
 	models.BaseModel
 
-	ProviderId string `json:"provider_id"`
-	ModelName  string `json:"model_name"`
-	ModelType  string `json:"model_type"`
+	ProviderId     string `json:"provider_id"`
+	ModelName      string `json:"model_name"`
+	ModelType      string `json:"model_type"`
+	SupportsVision bool   `json:"supports_vision" gorm:"-"`
 
 	Configs     json.RawMessage        `json:"-"`
 	ConfigsData map[string]interface{} `json:"configs" gorm:"-"`

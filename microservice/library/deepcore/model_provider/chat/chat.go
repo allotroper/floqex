@@ -1,4 +1,4 @@
-// Package chat translates Floqex's text generation calls to native provider
+// Package chat translates Floqex's generation calls to native provider
 // protocols. Only this layer handles upstream HTTP, credentials and SSE.
 package chat
 
@@ -52,6 +52,7 @@ type settings struct {
 type input struct {
 	model, system, user, key string
 	baseURL                  *url.URL
+	images                   []base.ImageInput
 	settings
 }
 
@@ -61,11 +62,15 @@ func parseInput(raw base.ChatGenerateInput) (input, error) {
 		system: strings.TrimSpace(raw.SystemPrompt),
 		user:   strings.TrimSpace(raw.UserPrompt),
 		key:    strings.TrimSpace(raw.SecretKey),
+		images: raw.Images,
+	}
+	if err := validateImages(i.images); err != nil {
+		return i, err
 	}
 	if i.user == "" {
 		i.user = strings.TrimSpace(raw.Prompt)
 	}
-	if i.model == "" || i.user == "" || i.key == "" || strings.ContainsAny(i.key, "\r\n") {
+	if i.model == "" || (i.user == "" && len(i.images) == 0) || i.key == "" || strings.ContainsAny(i.key, "\r\n") {
 		return i, errors.New("model, prompt and API key are required")
 	}
 	host := strings.TrimRight(strings.TrimSpace(raw.Host), "/")
@@ -130,7 +135,7 @@ var (
 	errUpstream    = errors.New("provider reported a generation error")
 	errIncomplete  = errors.New("generation interrupted or output limit reached")
 	chatClient     = &http.Client{Timeout: 10 * time.Minute, CheckRedirect: rejectRedirect}
-	// Both streaming and unary Harness rounds follow the caller's deadline.
+	// Text-only Harness rounds follow the caller's deadline.
 	roundClient = &http.Client{CheckRedirect: rejectRedirect}
 )
 
@@ -149,6 +154,9 @@ func (p protocol) send(ctx context.Context, client *http.Client, i input, spec r
 	payload, err := json.Marshal(spec.body)
 	if err != nil {
 		return nil, err
+	}
+	if len(i.images) > 0 && len(payload) > maxImageBodyBytes {
+		return nil, ErrImageLimit
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, i.baseURL.String()+spec.path, bytes.NewReader(payload))
 	if err != nil {
@@ -181,11 +189,7 @@ func (p protocol) generate(ctx context.Context, raw base.ChatGenerateInput, stre
 	if err != nil {
 		return "", "", err
 	}
-	spec, err := p.request(i, stream)
-	if err != nil {
-		return "", "", fmt.Errorf("%s: %w", p.name, err)
-	}
-	body, err := p.send(ctx, chatClient, i, spec, stream)
+	body, err := p.open(ctx, i, stream, nil)
 	if err != nil {
 		return "", "", err
 	}

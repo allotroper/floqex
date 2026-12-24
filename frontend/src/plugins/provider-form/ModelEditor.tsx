@@ -1,12 +1,23 @@
 import { useId, type ReactNode } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import type { ProviderModelInput, ProviderModelType, ProviderProtocol } from '@/api/provider'
+import Checkbox from '@/components/Checkbox'
 import Select from '@/components/Select'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
 
 export interface ModelRow extends ProviderModelInput {
   id?: string
   is_available?: boolean
+}
+
+export function modelInput(row: ModelRow): ProviderModelInput {
+  return { model_name: row.model_name.trim(), model_type: row.model_type,
+    supports_vision: row.model_type === 'llm' && row.supports_vision === true }
+}
+
+export function sameModel(row: ModelRow, saved: ModelRow) {
+  return saved.model_type === row.model_type && saved.model_name === row.model_name &&
+    saved.is_available === row.is_available && !!saved.supports_vision === !!row.supports_vision
 }
 
 interface ModelEditorProps {
@@ -98,9 +109,14 @@ export default function ModelEditor({
                   value={row.model_type}
                   options={protocol.modelTypes.map((value) => ({ value, label: getModelTypeLabel(value) }))}
                   disabled={protocol.modelTypes.length === 1}
-                  onChange={(model_type) => update(index, { model_type })}
+                  onChange={(model_type) => update(index, { model_type, supports_vision: false })}
                 />
               </div>
+              {row.model_type === 'llm' && <div className="provider-vision">
+                <Checkbox label="支持图片输入" checked={row.supports_vision === true}
+                  onChange={supports_vision => update(index, { supports_vision })} />
+                <small>仅为可识别图片的模型开启。连接测试只验证文本请求。</small>
+              </div>}
               {renderFooter?.(row)}
             </div>
           )

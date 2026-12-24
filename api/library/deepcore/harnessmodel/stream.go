@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	pb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	"github.com/allotroper/floqex/api/app/services/provider"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -18,9 +19,17 @@ const (
 
 func receiveRound(ctx context.Context, client pb.InferenceServiceClient, req *pb.HarnessRoundRequest, onText, onThinking func(string) error) (*pb.HarnessRoundResponse, error) {
 	limit := grpc.MaxCallRecvMsgSize(maxRoundBytes)
+	vision := len(req.GetModel().GetImages()) != 0
 	unary := func() (*pb.HarnessRoundResponse, error) {
-		resp, err := client.HarnessRound(ctx, req, limit)
+		call := client.HarnessRound
+		if vision {
+			call = client.HarnessRoundV2
+		}
+		resp, err := call(ctx, req, limit)
 		if err != nil {
+			if vision {
+				return nil, provider.VisionRPCError(ctx, err)
+			}
 			return nil, ErrUnavailable
 		}
 		return resp, nil
@@ -33,7 +42,13 @@ func receiveRound(ctx context.Context, client pb.InferenceServiceClient, req *pb
 	// Cancel on every early exit, including a failed callback.
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	stream, err := client.HarnessRoundStream(ctx, req, limit)
+	var stream pb.InferenceService_HarnessRoundStreamClient
+	var err error
+	if vision {
+		stream, err = client.HarnessRoundStreamV2(ctx, req, limit)
+	} else {
+		stream, err = client.HarnessRoundStream(ctx, req, limit)
+	}
 	var text strings.Builder
 	var thinkingBytes int
 	var final *pb.HarnessRoundResponse
@@ -52,6 +67,9 @@ func receiveRound(ctx context.Context, client pb.InferenceServiceClient, req *pb
 			return final, nil
 		}
 		if err != nil {
+			if vision {
+				return nil, provider.VisionRPCError(ctx, err)
+			}
 			// An older server may reject this method before sending any
 			// frames. Never replay a partially received model invocation.
 			if final == nil && text.Len() == 0 && thinkingBytes == 0 && status.Code(err) == codes.Unimplemented {

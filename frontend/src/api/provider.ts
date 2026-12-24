@@ -5,6 +5,7 @@ export type ProviderModelType = 'llm' | 'text-embedding' | 'reranker'
 export interface ProviderModelInput {
   model_name: string
   model_type: string
+  supports_vision?: boolean
 }
 
 export interface ProviderProtocol {

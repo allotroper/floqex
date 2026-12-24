@@ -97,6 +97,7 @@ export interface ProviderModel {
   provider_id: string
   model_name: string
   model_type: string
+  supports_vision?: boolean
   configs?: Record<string, unknown>
   is_available: boolean
   created_at?: string

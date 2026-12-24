@@ -50,6 +50,7 @@ export function paramsForAgent(agent?: ReleasedAgent): DebugParams {
   return {
     ...emptyParams,
     appId: agent?.id ?? '',
+    accepts_images: agent?.accepts_images === true,
     mode: agent?.mode,
     stream: agent?.stream ?? false,
     async: agent?.async ?? false,
@@ -61,7 +62,7 @@ export function paramsForAgent(agent?: ReleasedAgent): DebugParams {
 
 export function followUpParams(previous: DebugParams, conversationId: string): DebugParams {
   // A follow-up starts a new run, even when it repeats the previous question.
-  return { ...previous, conversationId, query: '', requestId: '', runId: '' }
+  return { ...previous, conversationId, query: '', requestId: '', runId: '', attachments: undefined }
 }
 
 export const inputExamples: Record<WorkflowInputField['type'], string> = {
@@ -88,8 +89,8 @@ export function exampleCode(base: string, id: DebugEndpoint, params: DebugParams
   const sample = sampleParams(params.mode, params.inputFields)
   const example: DebugParams = {
     ...params,
-    query: params.query.trim() ? params.query : sample.query,
-    inputs: params.inputs ?? (params.query.trim() ? undefined : sample.inputs),
+    query: params.query.trim() || params.attachments?.length ? params.query : sample.query,
+    inputs: params.inputs ?? (params.query.trim() || params.attachments?.length ? undefined : sample.inputs),
   }
   if (id === 'decide') {
     example.decision ??= 'reject'
@@ -102,6 +103,9 @@ export function exampleCode(base: string, id: DebugEndpoint, params: DebugParams
   }
   const error = id === 'run' && params.appId ? debugInputError(id, example) : ''
   if (error) return { curl: '', node: '', error }
+  // Keep links, including signed query strings, out of the copyable examples.
+  if (example.attachments) example.attachments = example.attachments.map((item, index) => 'url' in item
+    ? { type: 'image', url: 'https://example.com/image-' + (index + 1) + '.png' } : item)
   const { method, path, body } = debugRequest(id, example)
   const url = base + path.replace('{app_id}', '$AGENT_ID').replace('{run_id}', '$RUN_ID').replace('{approval_id}', '$APPROVAL_ID')
   const curlOptions = unbuffered ? '-N -i -sS' : id === 'run' ? '-i -sS' : '-sS'

@@ -4,7 +4,11 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Braces, CircleAlert, LoaderCircle, Play, Square } from 'lucide-react'
 import { apiKeys, apiResponseMode, documentationBaseURL, scopesForApp, type KeyCatalog } from '@/api/apiManagement'
-import { debugInputError, debugKeyError, debugRequest, sendDebug, type DebugEndpoint, type DebugParams, type DebugResponse, type PendingApproval } from '@/api/apiDebug'
+import {
+  debugDraftError, debugKeyError, debugPreviewParams, debugRequest, DebugUploadExpired,
+  needsDebugUpload, prepareDebugRun, sendDebug, submittedDebugDraft,
+  type DebugDraft, type DebugEndpoint, type DebugResponse, type PendingApproval,
+} from '@/api/apiDebug'
 import Checkbox from '@/components/Checkbox'
 import Select from '@/components/Select'
 import ConfirmDialog from '@/components/ConfirmDialog'
@@ -13,6 +17,7 @@ import { Address, CodeBlock, CopyButton, Documentation, ErrorCodes, Examples } f
 import { agentsFor, emptyParams, followUpParams, operations, paramsForAgent, sampleParams } from './operations'
 import ApiDirectory from './ApiDirectory'
 import DebugIdentity, { debugKeyOptions } from './DebugIdentity'
+import DebugImages from './DebugImages'
 import WorkflowInputs from './WorkflowInputs'
 import RunSteps from './RunSteps'
 import { ApprovalItems, DecisionFields, decisionParams } from './ApprovalDebug'
@@ -45,12 +50,13 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
   const unavailable = !!keyId && !options.some(option => option.value === keyId && !option.disabled)
   const [base, setBase] = useState(configured)
   const [secret, setSecret] = useState('')
-  const [drafts, setDrafts] = useState<Partial<Record<DebugEndpoint, DebugParams>>>({})
+  const [drafts, setDrafts] = useState<Partial<Record<DebugEndpoint, DebugDraft>>>({})
   const [tab, setTab] = useState<Tab>('接口文档')
   const [error, setError] = useState('')
   const [failure, setFailure] = useState('')
   const [response, setResponse] = useState<DebugResponse>()
-  const [confirm, setConfirm] = useState<{ target: DebugEndpoint; input: DebugParams }>()
+  const [confirm, setConfirm] = useState<{ target: DebugEndpoint; input: DebugDraft; uploads: number }>()
+  const [uploading, setUploading] = useState<number>()
   const [busy, setBusy] = useState(false)
   const request = useRef<AbortController>()
   const output = useRef<HTMLElement>(null)
@@ -58,7 +64,8 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
   useEffect(() => () => request.current?.abort(), [])
 
   const agents = useMemo(() => agentsFor(id, catalog.apps, grant), [id, catalog.apps, grant])
-  const params = drafts[id] ?? paramsForAgent(agents[0])
+  const draft: DebugDraft = drafts[id] ?? paramsForAgent(agents[0])
+  const params = debugPreviewParams(draft)
   const { method, path } = debugRequest(id, { ...emptyParams, appId: params.appId, runId: params.runId, approvalId: params.approvalId })
   const crossOrigin = new URL(base).origin !== window.location.origin
   const missing = id !== 'list' && !agents.length
@@ -68,6 +75,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
   const canApprove = params.mode === 'harness' && canRun && (!scopes || scopes.includes('runs:approve'))
   const deciding = confirm?.target === 'decide' ? confirm.input : undefined
   const approve = deciding?.decision === 'approve'
+  const pendingImages = confirm?.uploads
   const warning = crossOrigin ? '本次将把 API Key 和请求参数发送至 ' + new URL(base).origin + '。请确认此地址由你信任的服务提供。' : ''
   const waiting = id === 'run' && response?.outcome === 'pending' && response.status === 'waiting_approval'
   const canReplay = waiting && !!params.requestId && (!params.async || !!response.stream)
@@ -87,10 +95,10 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
     setSelected(next)
   }
 
-  function change(update: Partial<DebugParams>) {
+  function change(update: Partial<DebugDraft>) {
     resetResult()
     const reset = update.appId !== undefined || (id === 'decide' && update.runId !== undefined)
-    const current = reset ? paramsForAgent(agents.find(app => app.id === (update.appId ?? params.appId))) : params
+    const current = reset ? paramsForAgent(agents.find(app => app.id === (update.appId ?? params.appId))) : draft
     setDrafts({ ...drafts, [id]: { ...current, ...update } })
   }
 
@@ -105,7 +113,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
       fresh.query = params.query
       fresh.inputs = params.inputs
     }
-    setDrafts({ [id]: sameAgent && !keyId && !secret ? params : fresh })
+    setDrafts({ [id]: sameAgent && !keyId && !secret ? draft : fresh })
     setKeyId(next)
     setSecret('')
     resetResult()
@@ -123,16 +131,17 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
     output.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
   }
 
-  async function execute(target: DebugEndpoint, input: DebugParams) {
+  async function execute(target: DebugEndpoint, input: DebugDraft, confirmedCount?: number) {
     if (request.current) return
     setConfirm(undefined)
-    if (target !== id || input !== params) {
+    if (target !== id || input !== draft) {
       setSelected(target)
       setDrafts({ ...drafts, [target]: input })
     }
     const controller = new AbortController()
     request.current = controller
-    const timeout = window.setTimeout(() => controller.abort('timeout'), 310_000)
+    let timeout = window.setTimeout(() => controller.abort('timeout'), 310_000)
+    let currentUpload: number | undefined
     setBusy(true)
     setFailure('')
     setResponse(undefined)
@@ -143,13 +152,45 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
       // local to this attempt, outside React state and code examples.
       const credential = grant ? await apiKeys(workspace).reveal(grant, controller.signal) : secret
       controller.signal.throwIfAborted()
+      const ready = target === 'run'
+        ? await prepareDebugRun(base, input, credential, controller.signal, (index, receipt) => {
+          if (!receipt) {
+            currentUpload = index
+            setUploading(index)
+            window.clearTimeout(timeout)
+            timeout = window.setTimeout(() => controller.abort('timeout'), 60_000)
+            return
+          }
+          setDrafts(previous => {
+            const run = previous.run
+            if (!run) return previous
+            const attachments = run.attachments?.map((item, i) =>
+              i === index && 'file' in item ? { ...item, receipt } : item)
+            return { ...previous, run: { ...run, attachments } }
+          })
+        }, confirmedCount) : debugPreviewParams(input)
+      controller.signal.throwIfAborted()
+      if (target === 'run' && input.attachments?.some(item => 'file' in item)) {
+        setDrafts(previous => previous.run ? { ...previous, run: submittedDebugDraft(previous.run) } : previous)
+      }
+      if (currentUpload !== undefined) {
+        setUploading(undefined)
+        window.clearTimeout(timeout)
+        timeout = window.setTimeout(() => controller.abort('timeout'), 310_000)
+      }
       sent = true
-      const result = await sendDebug(base, target, input, credential, controller.signal, progress => {
+      const result = await sendDebug(base, target, ready, credential, controller.signal, progress => {
         if (!controller.signal.aborted && request.current === controller) setResponse(progress)
       })
       if (!controller.signal.aborted) setResponse(result)
-    } catch {
-      if (!sent) {
+    } catch (error) {
+      if (error instanceof DebugUploadExpired) {
+        setFailure('待发送图片在等待期间到期，未发起运行。请重新发起调用，届时仅补传缺少有效回执的图片。')
+      } else if (!sent && currentUpload !== undefined) {
+        const reason = !controller.signal.aborted ? '上传失败，请检查图片格式、密钥权限和服务地址。'
+          : controller.signal.reason === 'timeout' ? '上传超时。' : '上传已取消。'
+        setFailure('图片 ' + (currentUpload + 1) + ' ' + reason + '未发起运行，已保留草稿，可重新发起调用。')
+      } else if (!sent) {
         setFailure(controller.signal.aborted ? '已停止等待。调试请求未发送。'
           : '无法读取所选 API Key，请刷新接口列表核对权限，或改用手动输入。')
       } else if (controller.signal.aborted) {
@@ -162,17 +203,20 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
     } finally {
       window.clearTimeout(timeout)
       request.current = undefined
+      setUploading(undefined)
       setBusy(false)
     }
   }
 
-  function submit(target = id, input = params) {
+  function submit(target = id, input = draft) {
     const keyError = keyId === null ? debugKeyError(secret) : !grant || unavailable ? '请选择可用的 API Key。' : ''
-    const problem = keyError || debugInputError(target, input)
+    const problem = keyError || debugDraftError(target, input)
     if (problem) return setError(problem)
     setError('')
-    if (crossOrigin || target === 'decide') setConfirm({ target, input })
-    else void execute(target, input)
+    if (crossOrigin || target === 'decide') {
+      const uploads = input.attachments?.filter(item => needsDebugUpload(item)).length ?? 0
+      setConfirm({ target, input, uploads })
+    } else void execute(target, input)
   }
 
   function chooseApproval(item: PendingApproval) {
@@ -190,7 +234,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
     const previous = drafts.run?.appId === params.appId ? drafts.run : paramsForAgent(agents.find(app => app.id === params.appId))
     resetResult()
     setSelected('run')
-    setDrafts({ ...drafts, run: followUpParams(previous, conversationId) })
+    setDrafts({ ...drafts, run: followUpParams(debugPreviewParams(previous), conversationId) })
     window.requestAnimationFrame(() => question.current?.focus())
   }
 
@@ -210,7 +254,11 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
         </div>
         <h3>身份验证</h3>
         <DebugIdentity options={options} keyId={keyId} secret={secret} busy={busy} crossOrigin={crossOrigin}
-          onSelect={chooseKey} onInput={value => { setSecret(value); resetResult() }} />
+          onSelect={chooseKey} onInput={value => {
+            setSecret(value)
+            if (!debugKeyError(secret) && drafts.run?.attachments?.length) setDrafts({ ...drafts, run: { ...drafts.run, attachments: undefined } })
+            resetResult()
+          }} />
         {unavailable && <p role="alert">所选密钥无法调用此接口，请切换密钥或手动输入。</p>}
         <h3>请求参数</h3>
         {id === 'list' ? <p>此接口无需其他参数。</p> : <>
@@ -245,14 +293,16 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
           </> : <>
             <div className="api-input">
               <div className="api-query-label">
-                <label htmlFor="debug-query">问题 <em>*</em> <code>query</code></label>
+                <label htmlFor="debug-query">问题 {!params.accepts_images && <em>*</em>} <code>query</code></label>
                 <button type="button" className="api-text-button" disabled={busy}
                   title={params.inputFields?.length ? '用示例填入问题和开始节点参数' : '填入示例问题'}
                   onClick={() => change(sampleParams(params.mode, params.inputFields))}>填入示例</button>
               </div>
               <textarea ref={question} id="debug-query" disabled={busy} rows={3} value={params.query}
-                placeholder="输入要发送给智能体的问题" onChange={e => change({ query: e.target.value })} />
+                placeholder={params.accepts_images ? "输入问题或直接发送图片" : "输入要发送给智能体的问题"} onChange={e => change({ query: e.target.value })} />
             </div>
+            {params.accepts_images && <DebugImages sources={draft.attachments} disabled={busy || missing || unavailable}
+              uploading={uploading} change={attachments => change({ attachments })} onError={setError} />}
             <div className="api-input">
               <label htmlFor="debug-conversation">会话 ID <code>conversation_id</code></label>
               <input id="debug-conversation" inputMode="numeric" placeholder="选填，留空创建新会话" disabled={busy}
@@ -296,7 +346,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
         {tab === '接口文档' && <Documentation operation={operation} base={configured} />}
         {tab === '代码示例' && <Examples id={id} base={base} params={params} />}
         {tab === '错误码' && <ErrorCodes />}
-        {tab === '调用结果' && <CallResult id={id} response={response} failure={failure} busy={busy} canReplay={canReplay}
+        {tab === '调用结果' && <CallResult id={id} response={response} failure={failure} busy={busy} uploading={uploading} canReplay={canReplay}
           continueChat={canRun ? continueChat : undefined}
           chooseApproval={canApprove ? chooseApproval : undefined}
           queryRun={canRead && (!response?.stream || params.mode === 'harness') ? (runId, conversationId = '', resumeStream = false) => submit('result', {
@@ -305,11 +355,11 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
       </article>
     </section>
     <ConfirmDialog open={!!confirm}
-      title={deciding ? approve ? '批准本次 MCP 工具调用？' : '拒绝调用并终止运行？' : '确认跨域调用？'}
+      title={pendingImages ? '确认跨域上传图片并调用？' : deciding ? approve ? '批准本次 MCP 工具调用？' : '拒绝调用并终止运行？' : '确认跨域调用？'}
       confirmText={deciding ? approve ? '确认批准' : '确认拒绝' : '确认调用'}
       variant={deciding && !approve ? 'danger' : 'primary'} onCancel={() => setConfirm(undefined)}
-      onConfirm={() => { if (confirm) void execute(confirm.target, confirm.input) }}
-      description={deciding ? '运行 ' + deciding.runId + '，审批 ' + deciding.approvalId +
+      onConfirm={() => { if (confirm) void execute(confirm.target, confirm.input, confirm.uploads) }}
+      description={pendingImages ? '将先上传 ' + pendingImages + ' 张本地图片，全部成功后再发起调用。' + warning : deciding ? '运行 ' + deciding.runId + '，审批 ' + deciding.approvalId +
         (deciding.toolName ? '，工具 ' + deciding.toolName : '') + '。' +
         (approve ? '工具可能写入外部系统。流式任务将直接继续返回响应。' : '本次调用不会执行，原任务将终止。') + warning : warning} />
   </div>
@@ -339,11 +389,12 @@ function StreamingAnswer({ text, busy }: { text: string; busy: boolean }) {
   </section>
 }
 
-export function CallResult({ id, response, failure, busy, canReplay, continueChat, queryRun, chooseApproval }: {
+export function CallResult({ id, response, failure, busy, uploading, canReplay, continueChat, queryRun, chooseApproval }: {
   id: DebugEndpoint
   response?: DebugResponse
   failure: string
   busy: boolean
+  uploading?: number
   canReplay?: boolean
   continueChat?: (id: string) => void
   queryRun?: (runId: string, conversationId?: string, resumeStream?: boolean) => void
@@ -362,7 +413,8 @@ export function CallResult({ id, response, failure, busy, canReplay, continueCha
     <p role="alert">{failure}</p>
     {recovery}
   </>
-  if (busy && !response) return <div className="api-result-placeholder" role="status"><LoaderCircle size={24} />正在等待响应…</div>
+  if (busy && !response) return <div className="api-result-placeholder" role="status"><LoaderCircle size={24} />
+    {uploading === undefined ? '正在等待响应…' : '正在上传图片 ' + (uploading + 1) + '…'}</div>
   if (!response) return <div className="api-result-placeholder"><Braces size={26} />发起调用后，在这里查看响应内容。</div>
   const { httpStatus, elapsedMs, text, outcome, runId, conversationId, stream, mcpError, answer, events, completedSteps } = response
   const display = stream && busy ? response.steps ? undefined : text : outcome === 'success' ? answer : undefined

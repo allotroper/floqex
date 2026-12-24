@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { DebugResponse } from '@/api/apiDebug'
+import { debugPreviewParams, type DebugResponse } from '@/api/apiDebug'
+import DebugImages from '@/pages/api-management/DebugImages'
 import { CallResult } from '@/pages/api-management/ApiDocs'
 import { Documentation, ErrorCodes, Examples } from '@/pages/api-management/ApiReference'
 import { emptyParams, operations, paramsForAgent } from '@/pages/api-management/operations'
@@ -449,4 +450,26 @@ test('调试结果分别展示步骤正文、思考和最终回答，过程中�
   assert.match(render({ ...done, stream: false }), /过程节点.*智能体回答.*最终回答.*查看 JSON 响应/s)
   assert.match(render({ status: 'waiting_approval' }), /等待审批.*恢复 SSE.*过程节点/s)
   assert.doesNotMatch(render({ steps: undefined, ...done }), /过程节点/)
+})
+
+test('本地图片只出现在调试草稿中，示例不包含文件信息，结果区区分上传和运行', () => {
+  const file = new File(['private-content'], 'private-file-name.png', { type: 'image/png' })
+  const sources = [{ type: 'image' as const, file }]
+  const html = renderToStaticMarkup(<DebugImages sources={sources} disabled={false} change={() => {}} onError={() => {}} />)
+  assert.match(html, /待发送.*private-file-name.png.*选择图片.*发起调用时/s)
+  const params = debugPreviewParams({ ...emptyParams, appId: '1', accepts_images: true, attachments: sources })
+  const example = renderToStaticMarkup(<Examples id="run" params={params} base={base} />)
+  assert.match(example, /file_upload_1/)
+  assert.doesNotMatch(example, /private-|blob:/)
+  const progress = renderToStaticMarkup(<CallResult id="run" busy uploading={0} failure="" />)
+  assert.match(progress, /正在上传图片 1/)
+  assert.doesNotMatch(progress, /正在等待响应/)
+})
+
+test('公开文档覆盖上传、纯图、图文、顺序、有效期及查询审批恢复', () => {
+  const html = renderToStaticMarkup(<Documentation operation={operations.find(op => op.id === 'run')!} base={base} />)
+  assert.match(html, /POST \/agents\/\{app_id\}\/files/)
+  assert.match(html, /multipart\/form-data/)
+  assert.match(html, /attachments.*file_id.*url/s)
+  assert.match(html, /仅发图.*图文混合.*到期.*恢复审批.*换序/s)
 })

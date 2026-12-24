@@ -40,6 +40,7 @@ export interface WorkflowInputField {
 }
 
 export interface ReleasedAgent extends ApiResponseSettings {
+  accepts_images?: boolean
   id: string
   name: string
   mode: 'workflow' | 'harness'
@@ -122,7 +123,7 @@ function checkedAgent(app: ReleasedAgent): ReleasedAgent {
     throw new Error(mismatch)
   }
   const agent: ReleasedAgent = { id: app.id, name: app.name, mode: app.mode }
-  for (const flag of ['stream', 'async'] as const) {
+  for (const flag of ['stream', 'async', 'accepts_images'] as const) {
     if (app[flag] === undefined) continue
     if (typeof app[flag] !== 'boolean') throw new Error(mismatch)
     agent[flag] = app[flag]

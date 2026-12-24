@@ -1,6 +1,10 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
-import { debugInputError, debugKeyError, debugRequest, sendDebug, type DebugParams, type DebugResponse } from '@/api/apiDebug'
+import {
+  debugDraftError, debugImageError, debugInputError, debugKeyError, debugPreviewParams, debugRequest,
+  DebugUploadExpired, needsDebugUpload, prepareDebugRun, sendDebug, submittedDebugDraft,
+  type DebugDraft, type DebugParams, type DebugResponse,
+} from '@/api/apiDebug'
 import type { WorkflowInputField } from '@/api/apiManagement'
 
 const base = 'https://gateway.example.com:8443/gw/api/v1/external'
@@ -975,4 +979,158 @@ test('过程快照保留待审批和失败终态，JSON 查询和同步结果按
   assert.equal((await read()).outcome, 'failed')
   response = Response.json({ status: 0, data: { ...harnessIds, status: 'queued' } }, { status: 202 })
   assert.equal((await read()).outcome, 'pending')
+})
+
+test('纯图、图文和混合来源按序发送，示例和调试响应隐藏图片地址，追问不重发', async t => {
+  const { exampleCode, followUpParams } = await import('@/pages/api-management/operations')
+  const url = 'https://example.com/before.png?sig=private_source'
+  const attachments = [{ type: 'image' as const, url }, { type: 'image' as const, file_id: 'file_after' }]
+  const input = { ...params, query: '', accepts_images: true, attachments }
+  for (const mode of ['harness', 'workflow'] as const) {
+    const draft = { ...input, mode }
+    assert.equal(debugInputError('run', draft), '')
+    const body = debugRequest('run', draft).body
+    assert.ok(!('query' in body))
+    assert.deepEqual(body.attachments, attachments)
+    assert.deepEqual(debugRequest('run', { ...draft, query: '比较图片' }).body, { ...body, query: '比较图片' })
+    const examples = exampleCode(base, 'run', draft)
+    assert.match(examples.curl, /file_after/)
+    assert.doesNotMatch(examples.curl + examples.node, /private_source|"query":/)
+    assert.equal(followUpParams(draft, '99').attachments, undefined)
+  }
+  for (const invalid of [null, [null], Array(5).fill(attachments[0]), [{ ...attachments[1], url }],
+    [{ type: 'image', url: 'data:image/png;base64,1234' }], [{ type: 'image', url: 'http://example.com/red.png' }]]) {
+    assert.match(debugInputError('run', { ...input, attachments: invalid as DebugParams['attachments'] }), /attachments/)
+  }
+  assert.match(debugInputError('run', { ...input, accepts_images: false }), /不支持/)
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    assert.deepEqual(JSON.parse(String(init.body)).attachments, attachments)
+    return Response.json({ status: 1, message: '拒绝读取 ' + url }, { status: 422 })
+  })
+  assert.doesNotMatch(JSON.stringify(await sendDebug(base, 'run', input, key, signal)), /private_source/)
+})
+
+test('本地草稿与示例不上传，提交时才逐张上传，失败时保留顺序和已成功的回执供重试', async t => {
+  const { exampleCode } = await import('@/pages/api-management/operations')
+  const first = new File(['first-bytes'], 'private-first.png', { type: 'image/png' })
+  const second = new File(['second-bytes'], 'private-second.png', { type: 'image/png' })
+  const link = { type: 'image' as const, url: 'https://example.com/pic.png?sig=private-link' }
+  const existing = { type: 'image' as const, file_id: 'file_existing' }
+  const draft: DebugDraft = { ...params, query: '', accepts_images: true, attachments: [
+    { type: 'image', file: first }, link, { type: 'image', file: second }, existing,
+  ] }
+  const files: File[] = []
+  const requests: unknown[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url === base + runPath) {
+      requests.push(JSON.parse(String(init.body)))
+      return Response.json({ status: 0, data: { run_id: params.runId, conversation_id: params.conversationId, answer: 'ok' } })
+    }
+    assert.equal(url, base + '/agents/' + params.appId + '/files')
+    assert.ok(init.body instanceof FormData)
+    const file = init.body.get('file') as File
+    files.push(file)
+    if (files.length === 2) return new Response('', { status: 422 })
+    return Response.json({ status: 0, data: { type: 'image', file_id: file === first ? 'receipt_one' : 'receipt_two',
+      width: 2, height: 1, size_bytes: file.size, mime_type: file.type, expires_at: Date.now() + 5000, expired: false } })
+  })
+  function checkExample() {
+    const preview = debugPreviewParams(draft)
+    assert.equal(debugDraftError('run', draft), '')
+    const example = exampleCode(base, 'run', preview)
+    assert.match(example.curl, /file_upload_1.*image-2.png.*file_upload_3.*file_existing/s)
+    assert.doesNotMatch(example.curl + example.node, /private-|first-bytes|second-bytes|receipt_|blob:|"query":/)
+  }
+  checkExample()
+  assert.deepEqual(files, [])
+  const call = async () => {
+    const ready = await prepareDebugRun(base, draft, key, signal, (i, receipt) => {
+      const item = draft.attachments![i]
+      assert.ok('file' in item)
+      if (receipt) draft.attachments![i] = { ...item, receipt }
+    })
+    return sendDebug(base, 'run', ready, key, signal)
+  }
+  await assert.rejects(call(), /422/)
+  assert.deepEqual(files, [first, second])
+  assert.deepEqual(requests, [])
+  checkExample()
+  await call()
+  await call()
+  assert.deepEqual(files, [first, second, second])
+  const expected = { conversation_id: params.conversationId, request_id: params.requestId, attachments: [
+    { type: 'image', file_id: 'receipt_one' }, link, { type: 'image', file_id: 'receipt_two' }, existing,
+  ] }
+  assert.deepEqual(requests, [expected, expected])
+  checkExample()
+})
+
+test('未运行的草稿仅补传过期图片，跨域确认期间到期须重新确认，已发送的 request_id 重试保持原 ID', async t => {
+  const first = new File(['stale'], 'stale.png', { type: 'image/png' })
+  const second = new File(['valid'], 'valid.png', { type: 'image/png' })
+  const now = Date.now()
+  const draft: DebugDraft = { ...params, accepts_images: true, attachments: [
+    { type: 'image', file: first, receipt: { file_id: 'original', expires_at: now - 1 } },
+    { type: 'image', file: second, receipt: { file_id: 'retained', expires_at: now + 60000 } },
+  ] }
+  const oldIDs = [{ type: 'image', file_id: 'original' }, { type: 'image', file_id: 'retained' }]
+  const uploaded: File[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    assert.ok(init.body instanceof FormData)
+    uploaded.push(init.body.get('file') as File)
+    return Response.json({ status: 0, data: { type: 'image', file_id: 'new', width: 1, height: 1,
+      mime_type: first.type, size_bytes: first.size, expires_at: now + 60000, expired: false } })
+  })
+  assert.equal(needsDebugUpload(draft.attachments![0], now), true)
+  await assert.rejects(prepareDebugRun(base, draft, key, signal, () => {}, 0), DebugUploadExpired)
+  const sent = submittedDebugDraft(draft)
+  assert.equal(needsDebugUpload(sent.attachments![0], now), false)
+  const retry = await prepareDebugRun(base, sent, key, signal, () => {}, 0)
+  assert.equal(retry.requestId, params.requestId)
+  assert.deepEqual(retry.attachments, oldIDs)
+  assert.deepEqual(uploaded, [])
+  const refreshed = await prepareDebugRun(base, draft, key, signal, () => {}, 1)
+  assert.deepEqual(uploaded, [first])
+  assert.deepEqual(refreshed.attachments, [{ type: 'image', file_id: 'new' }, oldIDs[1]])
+})
+
+test('图片草稿校验涵盖混合来源、批次总大小、必填输入和中止，在校验通过前不访问上传接口', async t => {
+  const file = new File(['png'], 'pic.png', { type: 'image/png' })
+  const image = { type: 'image' as const, file }
+  const large = { type: 'image' as const, file: new File([new Uint8Array(5 * 1024 * 1024)], 'large.png', { type: 'image/png' }) }
+  const draft: DebugDraft = { ...params, query: '', accepts_images: true, attachments: [image] }
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected request') })
+  assert.match(debugImageError([large, large, large]), /12 MiB/)
+  assert.match(debugImageError([image, image, image, image, { type: 'image', file_id: 'existing' }]), /最多/)
+  for (const change of [
+    { accepts_images: false },
+    { inputFields: [{ type: 'string' as const, name: 'memo', required: true }] },
+    { attachments: [image, { type: 'image' as const, url: 'http://example.com/image.png' }] },
+    { attachments: [image, { type: 'image' as const, file: new File(['txt'], 'text.txt', { type: 'text/plain' }) }] },
+  ]) {
+    await assert.rejects(prepareDebugRun(base, { ...draft, ...change }, key, signal, () => {}))
+  }
+  await assert.rejects(prepareDebugRun(base, draft, '', signal, () => {}), /API Key/)
+  await assert.rejects(prepareDebugRun(base, draft, key, AbortSignal.abort(), () => {}), { name: 'AbortError' })
+  assert.equal(fetch.mock.callCount(), 0)
+})
+
+test('外部上传只使用授权 Key 和 file 字段，拒绝无效回执', async t => {
+  const { uploadDebugImage } = await import('@/api/apiDebug')
+  const file = new File(['image'], 'image.png', { type: 'image/png' })
+  const data = { type: 'image', file_id: 'file_uploaded', width: 2, height: 1, size_bytes: 5,
+    mime_type: file.type, expires_at: Date.now() + 5000, expired: false }
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(url, base + '/agents/' + params.appId + '/files')
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.redirect, 'error')
+    assert.deepEqual(init.headers, { Authorization: 'Bearer ' + key })
+    assert.ok(init.body instanceof FormData)
+    assert.deepEqual([...init.body.keys()], ['file'])
+    assert.equal(init.body.get('file'), file)
+    return Response.json({ status: 0, data })
+  })
+  assert.deepEqual(await uploadDebugImage(base, params.appId, file, key, signal), data)
+  data.expired = true
+  await assert.rejects(uploadDebugImage(base, params.appId, file, key, signal), /核对/)
 })

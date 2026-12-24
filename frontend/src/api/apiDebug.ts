@@ -1,3 +1,4 @@
+import { imageSelectionError, isChatImage, maxAttachments, type ChatImage, type ImageSource } from './chatAttachments'
 import { parseValue } from './workflowValue'
 import type { ApiResponseSettings, ReleasedAgent, WorkflowInputField } from './apiManagement'
 import { streamEvents } from './sse'
@@ -17,6 +18,8 @@ export interface PendingApproval {
 }
 
 export interface DebugParams extends ApiResponseSettings {
+  accepts_images?: boolean
+  attachments?: ImageSource[]
   include_steps?: boolean
   appId: string
   query: string
@@ -32,6 +35,41 @@ export interface DebugParams extends ApiResponseSettings {
   mode?: ReleasedAgent['mode']
   inputFields?: WorkflowInputField[]
   inputs?: Record<string, string>
+}
+
+// Browser-only drafts. Neither request builders nor copyable examples accept File objects.
+type DebugReceipt = Pick<ChatImage, 'file_id' | 'expires_at'> & { submitted?: boolean }
+export type DebugImageDraft = ImageSource | { type: 'image'; file: File; receipt?: DebugReceipt }
+export type DebugDraft = Omit<DebugParams, 'attachments'> & { attachments?: DebugImageDraft[] }
+
+// The server changes the retention period when a run binds a file. Never
+// replace that ID on a retry, even if the client did not receive the response.
+export function submittedDebugDraft(draft: DebugDraft): DebugDraft {
+  return { ...draft, attachments: draft.attachments?.map(item => 'file' in item && item.receipt
+    ? { ...item, receipt: { ...item.receipt, submitted: true } } : item) }
+}
+
+export function needsDebugUpload(item: DebugImageDraft, now = Date.now()) {
+  return 'file' in item && (!item.receipt || (!item.receipt.submitted && item.receipt.expires_at <= now))
+}
+
+export class DebugUploadExpired extends Error {}
+
+export function debugPreviewParams(draft: DebugDraft): DebugParams {
+  const { attachments, ...params } = draft
+  if (!attachments) return params
+  return { ...params, attachments: attachments.map((item, index) => 'file' in item
+    ? { type: 'image', file_id: 'file_upload_' + (index + 1) } : item) }
+}
+
+export function debugImageError(images: DebugImageDraft[]) {
+  if (images.length > maxAttachments) return '每次最多发送 4 张图片，请减少本次选择的数量。'
+  return imageSelectionError(images.flatMap(item => 'file' in item ? [item.file] : []))
+}
+
+export function debugDraftError(endpoint: DebugEndpoint, draft: DebugDraft) {
+  return (endpoint === 'run' && debugImageError(draft.attachments ?? [])) ||
+    debugInputError(endpoint, debugPreviewParams(draft))
 }
 
 export interface DebugResponse extends Partial<StepView> {
@@ -69,14 +107,17 @@ export function debugAccept(id: DebugEndpoint, params: DebugParams): string | un
 }
 
 interface RunBody {
-  query: string
+  query?: string
+  attachments?: ImageSource[]
   conversation_id?: string
   request_id?: string
   inputs?: Record<string, unknown>
 }
 
 function requestBody(params: DebugParams) {
-  const body: RunBody = { query: params.query }
+  const body: RunBody = params.query || !params.attachments?.length ? { query: params.query } : {}
+  if (params.attachments?.length) body.attachments = params.attachments.map(item => 'file_id' in item
+    ? { type: 'image', file_id: item.file_id } : { type: 'image', url: item.url })
   if (params.conversationId.trim()) body.conversation_id = params.conversationId.trim()
   if (params.requestId) body.request_id = params.requestId
   if (params.mode === 'harness') {
@@ -162,7 +203,19 @@ export function debugInputError(endpoint: DebugEndpoint, params: DebugParams): s
     }
     return ''
   }
-  if (!params.query.trim()) return '请填写问题（query）。'
+  const attachments = params.attachments
+  if (attachments !== undefined) {
+    if (!Array.isArray(attachments) || attachments.length > maxAttachments) return 'attachments 最多允许 4 张图片。'
+    if (attachments.length && !params.accepts_images) return '此发布版本不支持图片输入。'
+    for (const [index, item] of attachments.entries()) {
+      if (item?.type !== 'image' || Object.keys(item).length !== 2 ||
+        ('file_id' in item ? typeof item.file_id !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(item.file_id)
+          : !validImageURL(item.url))) {
+        return '请检查 attachments[' + index + ']，每张图片只能填写文件 ID 或公网 HTTPS 地址。'
+      }
+    }
+  }
+  if (!params.query.trim() && !attachments?.length) return '请填写问题（query）' + (params.accepts_images ? '或添加图片。' : '。')
   if (params.query.includes('\0') || utf8.encode(params.query).length > 32 * 1024) {
     return '问题（query）不能包含空字符，最多 32 KiB。'
   }
@@ -176,6 +229,72 @@ export function debugInputError(endpoint: DebugEndpoint, params: DebugParams): s
   if (error) return error
   if (utf8.encode(JSON.stringify(body)).length > 128 * 1024) return 'JSON 请求体不能超过 128 KiB。'
   return ''
+}
+
+function validImageURL(raw: string) {
+  if (typeof raw !== 'string' || !/^https:\/\//i.test(raw) || /[#\\\s\p{Cc}]/u.test(raw) || utf8.encode(raw).length > 8192) return false
+  try {
+    const url = new URL(raw)
+    return !url.username && !url.password && !url.port && url.hostname.includes('.') && !/^[\d.]+$/.test(url.hostname)
+  } catch { return false }
+}
+
+export async function uploadDebugImage(base: string, appId: string, file: File, secret: string, signal: AbortSignal): Promise<ChatImage> {
+  const error = debugKeyError(secret) || imageSelectionError([file])
+  if (error || !isID(appId)) throw new Error(error || '请选择已发布的智能体。')
+  const body = new FormData()
+  body.append('file', file)
+  signal.throwIfAborted()
+  const response = await fetch(requestURL(base, '/agents/' + appId + '/files'), {
+    method: 'POST', body, signal, headers: { Authorization: 'Bearer ' + secret.trim() },
+    credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+  })
+  if (!response.ok) throw new Error('上传失败（HTTP ' + response.status + '），请核对权限和图片格式。')
+  const result = await response.json()
+  signal.throwIfAborted()
+  if (result?.status !== 0 || !isChatImage(result.data) || result.data.expired || result.data.file_id.includes(secret.trim())) {
+    throw new Error('无法核对图片上传结果。')
+  }
+  return result.data
+}
+
+// Called only after the user submits and confirms the target. Commit each
+// receipt immediately so a retry keeps the same IDs, even after a partial failure.
+export async function prepareDebugRun(
+  base: string, draft: DebugDraft, secret: string, signal: AbortSignal,
+  onUpload: (index: number, receipt?: DebugReceipt) => void, confirmedCount?: number,
+): Promise<DebugParams> {
+  const error = debugKeyError(secret) || debugDraftError('run', draft)
+  if (error) throw new Error(error)
+  const { attachments, ...params } = draft
+  if (!attachments?.length) return params
+  const now = Date.now()
+  // A file may expire while the cross-origin dialog is open. Ask again
+  // instead of uploading more images than the user agreed to send.
+  if (confirmedCount !== undefined && attachments.filter(item => needsDebugUpload(item, now)).length !== confirmedCount) {
+    throw new DebugUploadExpired()
+  }
+  let deadline = Infinity
+  const resolved: ImageSource[] = []
+  for (const [index, item] of attachments.entries()) {
+    signal.throwIfAborted()
+    if (!('file' in item)) {
+      resolved.push(item)
+      continue
+    }
+    let receipt = item.receipt
+    if (!receipt || needsDebugUpload(item, now)) {
+      onUpload(index)
+      const { file_id, expires_at } = await uploadDebugImage(base, params.appId, item.file, secret, signal)
+      receipt = { file_id, expires_at }
+      onUpload(index, receipt)
+    }
+    if (!receipt.submitted) deadline = Math.min(deadline, receipt.expires_at)
+    resolved.push({ type: 'image', file_id: receipt.file_id })
+  }
+  signal.throwIfAborted()
+  if (deadline <= Date.now()) throw new DebugUploadExpired()
+  return { ...params, attachments: resolved }
 }
 
 function requestURL(base: string, path: string): string {
@@ -323,7 +442,7 @@ type Progress = (response: DebugResponse) => void
 
 // Store a bounded trace separately from the preview. Mask across delta
 // boundaries without moving ordinary text (e.g. a trailing "f") between events.
-function streamTrace(key: string) {
+function streamTrace(key: string, privateURLs: string[]) {
   const frames: { event: StreamFrame; name: string }[] = []
   let remaining = 128 * 1024
   let deltas = ''
@@ -340,6 +459,10 @@ function streamTrace(key: string) {
     finish(final: StreamFrame, finalName: string) {
       const clipped = remaining < 0
       let safe = deltas.split(key).join('*'.repeat(key.length))
+      for (const url of privateURLs) {
+        safe = safe.split(url).join('*'.repeat(url.length))
+        if (clipped) safe = safe.slice(0, safe.length - keyPrefixLength(safe, url))
+      }
       if (clipped) safe = safe.slice(0, safe.length - keyPrefixLength(safe, key))
       let offset = 0
       const lines = frames.map(({ event, name }) => {
@@ -365,7 +488,7 @@ async function readRunStream(
   const transcript = stepStream(key)
   let includeSteps: boolean | undefined
   let messageStarted = false
-  const trace = streamTrace(key)
+  const trace = streamTrace(key, imageURLs(params))
   function snapshot(outcome: DebugResponse['outcome'], text: string): DebugResponse {
     return {
       ...ids, ...transcript.current, httpStatus: response.status, stream: true, elapsedMs: Math.round(performance.now() - start),
@@ -460,12 +583,31 @@ async function readRunStream(
   return interrupted()
 }
 
+function imageURLs(params: DebugParams) {
+  return params.attachments?.flatMap(item => 'url' in item ? [item.url] : []) ?? []
+}
+
+// A gateway may echo a signed image source. Redact it from the response,
+// copyable trace and incremental preview, including partial stream suffixes.
+function hideImageSources(result: DebugResponse, sources: string[]): DebugResponse {
+  if (!sources.length) return result
+  const clean = (text: string) => {
+    for (const url of sources) {
+      text = text.split(url).join('[已隐藏图片地址]')
+      if (result.outcome === 'pending') text = text.slice(0, text.length - keyPrefixLength(text, url))
+    }
+    return text
+  }
+  return JSON.parse(JSON.stringify(result, (_, value) => typeof value === 'string' ? clean(value) : value))
+}
+
 export async function sendDebug(
   base: string, endpoint: DebugEndpoint, params: DebugParams, secret: string, signal: AbortSignal, onProgress?: Progress,
 ): Promise<DebugResponse> {
   const error = debugKeyError(secret) || debugInputError(endpoint, params)
   if (error) throw new Error(error)
   const key = secret.trim()
+  const sources = imageURLs(params)
   const { method, path, body } = debugRequest(endpoint, params)
   const url = requestURL(base, path)
   const headers: Record<string, string> = { Authorization: 'Bearer ' + key }
@@ -491,11 +633,13 @@ export async function sendDebug(
         return { httpStatus: response.status, elapsedMs: Math.round(performance.now() - start),
           text: '预期返回 JSON，收到意外的 SSE 响应。', outcome: 'failed' }
       }
-      return await readRunStream(response, params, endpoint !== 'run', start, key, signal, onProgress)
+      const result = await readRunStream(response, params, endpoint !== 'run', start, key, signal,
+        onProgress && (progress => onProgress(hideImageSources(progress, sources))))
+      return hideImageSources(result, sources)
     }
     const raw = await response.text()
     signal.throwIfAborted()
-    return parseResponse(endpoint, params, response.status, Math.round(performance.now() - start), raw, key)
+    return hideImageSources(parseResponse(endpoint, params, response.status, Math.round(performance.now() - start), raw, key), sources)
   } catch {
     if (signal.aborted) throw new DOMException('请求已取消。', 'AbortError')
     throw new Error('无法读取响应，请检查网络、服务器地址和跨域配置。')

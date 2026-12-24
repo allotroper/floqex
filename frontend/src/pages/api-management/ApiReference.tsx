@@ -61,7 +61,7 @@ const responses = {
   decide: { run_id: exampleReceipt.run_id, approval_id: exampleApprovals[0].approval_id, status: 'rejected' },
   list: { agents: [
     {
-      id: '2100000000000000004', name: '产品推荐', mode: 'workflow', stream: true,
+      id: '2100000000000000004', name: '产品推荐', mode: 'workflow', stream: true, accepts_images: true,
       input_fields: [
         { name: 'category', type: 'string', required: true },
         { name: 'limit', type: 'int', required: false, has_default: true },
@@ -102,6 +102,7 @@ const notes = {
   decide: <>HTTP 200 且顶层 <code>status</code> 为 0 表示已记录决定。核对 <code>data.run_id</code> 和 <code>data.approval_id</code>。<code>data.status</code> 为 <code>approved</code> 表示允许执行该次调用，<code>rejected</code> 表示已拒绝。收到批准回执后可用原运行 ID 查询最终结果，需 <code>runs:read</code> 权限。</>,
   list: <>从 <code>data.agents</code> 读取智能体列表。<code>id</code> 用作 app_id，<code>mode</code> 为 <code>harness</code> 表示 Agent，为 <code>workflow</code> 表示工作流。<code>stream</code> 为 true 表示流式 SSE，<code>async</code> 为 true 表示异步 JSON。两项互斥，都为 false 或缺省时返回同步 JSON。
     Agent 的 <code>include_steps</code> 表示是否输出过程节点内容。<code>true</code> 表示开启，<code>false</code> 表示关闭。
+    <code>accepts_images</code> 为 true 表示该发布版本接收用户图片。
     工作流的 <code>input_fields</code> 列出开始节点的自定义参数。按 <code>name</code> 和 <code>type</code> 构造请求中的 <code>inputs</code> 对象。
     <code>required</code> 表示是否必填，<code>has_default</code> 为 true 表示已配置默认值，具体值不会返回。</>,
 }
@@ -217,8 +218,10 @@ function RequestFields({ id }: { id: DebugEndpoint }) {
             <td>审批命令的幂等标识。每次决定使用新标识，仅原样重试时复用。长度为 1–128 字节，不能包含空字符或首尾空白。</td></tr>
         </>}
         {id === 'run' && <>
-          <tr><td><code>query</code><small>正文 · 必填</small></td>
-            <td>发给智能体的问题，最多 32 KiB。JSON 请求体上限为 128 KiB。</td></tr>
+          <tr><td><code>query</code><small>正文 · 有图片时可省略</small></td>
+            <td>发给智能体的问题，最多 32 KiB。至少填写非空白问题或提供一张图片。JSON 请求体上限为 128 KiB。</td></tr>
+          <tr><td><code>attachments</code><small>正文 · 选填</small></td>
+            <td>按发送顺序排列的图片列表。每项 <code>type</code> 为 <code>image</code>，只填写 <code>file_id</code> 和 <code>url</code> 其中一个。省略或传空数组代表本轮不发图，不可传 null、Base64 或 data URI。</td></tr>
           <tr><td><code>conversation_id</code><small>正文 · 选填</small></td>
             <td>正整数字符串。首次调用时省略，服务端会自动分配。追问时传入上一轮返回的 <code>data.conversation_id</code>。</td></tr>
           <tr><td><code>request_id</code><small>正文 · 选填</small></td>
@@ -229,9 +232,14 @@ function RequestFields({ id }: { id: DebugEndpoint }) {
       </tbody>
     </table>
     {id === 'run' && <>
+      <h3>上传和发送图片</h3>
+      <p>先确认发布版本的 <code>accepts_images</code> 为 true。支持静态 JPEG、PNG 和 WebP，每次最多 4 张，单张最多 5 MiB 和 2000 万像素，合计最多 12 MiB。</p>
+      <p>持有 <code>agents:run</code> 权限时，用同一 Key 向 <code>POST /agents/{'{app_id}'}/files</code> 发送 <code>multipart/form-data</code>，每次用 <code>file</code> 字段上传一张。成功后取 <code>data.file_id</code>，<code>data.expires_at</code> 是待发送图片的到期时间戳（Unix 毫秒）。也可直接传公网 HTTPS 图片地址，仅支持 443 端口，不跟随跳转。</p>
+      <p>仅发图时可传 <code>{'{"attachments":[{"type":"image","file_id":"file_before"}]}'}</code>。图文混合时可传 <code>{'{"query":"对比两张图","attachments":[{"type":"image","file_id":"file_before"},{"type":"image","url":"https://example.com/after.png"}]}'}</code>。工作流的其他必填参数仍需通过 <code>inputs</code> 提供。</p>
+      <p>首次受理后图片绑定到调用身份、应用和会话。工作流只读取本轮显式传入的图片。Agent 需获授权才能按需回看同一会话的历史图片。到期后请重新上传。查询异步结果和恢复审批时，使用原运行 ID，无需重新上传。</p>
       <h3>重试与多轮对话</h3>
       <p>Agent 和工作流都支持幂等重试。使用同一 API Key 调用同一智能体，原样重试时复用 <code>request_id</code>，即可沿用首次调用的运行记录、发布版本和响应方式。</p>
-      <p>重试时保留 <code>query</code> 原文、<code>conversation_id</code> 和 <code>inputs</code>。首次省略会话 ID 时，重试也要省略。对象字段顺序不影响匹配。复用标识但修改参数会返回 409。</p>
+      <p>重试时保留 <code>query</code> 原文、<code>conversation_id</code>、<code>inputs</code> 和 <code>attachments</code>。换图、换序或修改图片链接都会改变请求。首次省略会话 ID 时，重试也要省略。对象字段顺序不影响匹配。复用标识但修改参数会返回 409。</p>
       <p>追问时，等待上一轮结束，传回会话 ID，并换用新的请求标识或省略该字段。例如，第二轮请求体可写为 <code>{'{"query":"请举个例子","conversation_id":"2100000000000000002","request_id":"review-02"}'}</code>。</p>
       <p><strong>Agent</strong> 只接受此接口返回的会话 ID，与广场会话隔离。下一轮最多带入最近 8 轮成功对话，总计不超过 32 KiB。会话不存在或无权访问时返回 404。同一会话仍在运行时，提交不同请求会返回 409。</p>
       <p><strong>工作流</strong>的短期记忆按 Key、智能体和会话隔离，长期记忆按 Key 和智能体共享。</p>
@@ -360,7 +368,7 @@ export function Examples({ id, base, params }: { id: DebugEndpoint; base: string
   const accept = debugAccept(id, params)
   return <>
     <h3>调用示例</h3>
-    <p>示例随请求参数更新。{id === 'run' && '未填写问题时使用示例文本。'}请将密钥放入服务端环境变量 <code>FLOQEX_API_KEY</code>，通过 HTTPS 调用。</p>
+    <p>示例随请求参数更新。{id === 'run' && '没有填写问题或图片时使用示例文本。'}请将密钥放入服务端环境变量 <code>FLOQEX_API_KEY</code>，通过 HTTPS 调用。</p>
     {id === 'decide' && <p>{!params.decision && <>示例使用 <code>reject</code>（拒绝）。</>}执行前请核对决定和版本号。每个新决定使用唯一的 <code>command_id</code>，原样重试时保持不变。批准可能触发实际写入，拒绝会终止任务。</p>}
     {id !== 'run' && accept
       ? <p>示例显式请求恢复 SSE。cURL 用 <code>-N</code> 实时显示事件，Node.js 按实际 <code>Content-Type</code> 读取 SSE 或 JSON。遇到下一次审批时仅展示待处理项，需人工核对。</p>
@@ -369,11 +377,16 @@ export function Examples({ id, base, params }: { id: DebugEndpoint; base: string
     {id === 'run' && <p>cURL 显示响应头{(params.stream || accept) && <>，并用 <code>-N</code> 关闭输出缓冲</>}。Node.js 按实际 <code>Content-Type</code> 处理同步 JSON、异步 JSON 或 SSE。收到异步回执后，使用同一 Key 自动查询结果，需 <code>runs:read</code> 权限。遇到待审批状态时停止等待，打印运行 ID 和可见的审批明细。</p>}
     {accept && params.mode === 'harness' && <p>开启「输出过程节点内容」时，Node.js 示例将步骤单独写入标准错误流。最终回答以 <code>data.answer</code> 为准。</p>}
     {id === 'run' && <p>仅原样重试时复用 <code>request_id</code>。追问时传入上次返回的 <code>conversation_id</code>，请求标识请换新或留空。</p>}
-    {id === 'run' && !!params.inputFields?.length && !params.query.trim() && !params.inputs &&
+    {id === 'run' && !!params.inputFields?.length && !params.query.trim() && !params.attachments?.length && !params.inputs &&
       <p>当前 <code>inputs</code> 使用各类型的示例值。点击「填入示例」可在请求区编辑这些参数。</p>}
     {path.includes('{app_id}') && <p>将智能体 ID 设为环境变量 <code>AGENT_ID</code>。</p>}
     {path.includes('{run_id}') && <p>将运行 ID 设为环境变量 <code>RUN_ID</code>。</p>}
     {path.includes('{approval_id}') && <p>将 <code>data.approvals</code> 中选定的审批 ID 设为环境变量 <code>APPROVAL_ID</code>。</p>}
+    {id === 'run' && params.accepts_images && <>
+      <p>调试时，选择的本地图片会在发起调用时上传。自行调用时，请先用以下命令上传，将示例中的本地图片占位 ID 替换为返回的 <code>data.file_id</code>。示例中的远程图片链接也已替换为占位地址。</p>
+      <CodeBlock text={'curl -sS "' + base + path.replace('{app_id}', '$AGENT_ID').replace(/\/runs$/, '/files') +
+        '" -H "Authorization: Bearer $FLOQEX_API_KEY" -F "file=@before.png"'} title="cURL · 上传图片" label="上传图片示例" />
+    </>}
     <CodeBlock text={curl} title="cURL" label="请求示例" />
     {id === 'run' && (params.async || params.mode === 'harness') && <>
       {params.mode === 'harness' && <p>收到 <code>waiting_approval</code> 时，先核对 <code>data.approvals</code>。{params.stream ? '提交批准时可直接接收 SSE，断线后也可用下方命令重连。' : '处理审批后再查询最终结果。'}</p>}
@@ -390,8 +403,9 @@ const errors = [
   ['401', '请使用完整的 API Key，检查 Key 是否已停用、撤销或失效。'],
   ['403', '检查接口权限和智能体授权，确认应用仍在发布中。审批接口需要 runs:approve 和 agents:run。管理员审批须在工作空间处理。'],
   ['404', '检查智能体、运行 ID、会话 ID 和审批 ID。Agent 续聊、查询和审批需使用原 API Key 与智能体。'],
-  ['409', '仅原样重试可复用 request_id。核对问题原文、会话 ID 和工作流 inputs，新请求请换用新标识。同一 Agent 会话仍在运行时，请等待上一轮结束。审批项已处理、失效或 command_id 冲突时，请查询运行记录核对最新状态。'],
-  ['422', '检查 request_id 的字节数、空字符和首尾空白。对照 input_fields 核对 inputs 的字段名、必填项和 JSON 类型。检查已发布的 Agent 及引用角色是否绑定了个人凭据工具、技能脚本，或开启了创建技能草稿。提交审批决定时，检查 decision、expected_revision 和 command_id。'],
+  ['409', '仅原样重试可复用 request_id。核对问题原文、会话 ID、工作流 inputs、图片来源和顺序，新请求请换用新标识。同一 Agent 会话仍在运行时，请等待上一轮结束。审批项已处理、失效或 command_id 冲突时，请查询运行记录核对最新状态。'],
+  ['413', '请减少图片数量或压缩图片，检查单张图片的尺寸和总大小。'],
+  ['422', '检查图片格式、来源和有效期，以及发布配置是否允许接收图片。检查 request_id 的字节数、空字符和首尾空白。对照 input_fields 核对 inputs 的字段名、必填项和 JSON 类型。检查已发布的 Agent 及引用角色是否绑定了个人凭据工具、技能脚本，或开启了创建技能草稿。提交审批决定时，检查 decision、expected_revision 和 command_id。'],
   ['500 / 502 / 504', '服务异常、智能体运行失败或超时，请先排查服务状态。'],
 ]
 

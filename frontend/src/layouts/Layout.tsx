@@ -32,7 +32,6 @@ export default function Layout() {
   const active = getCurrentPage(pathname)
   const isCanvas = /\/(?:workflow|harness)\/?$/.test(pathname)
   const isChat = active === '/plaza'
-  const fullWidth = isCanvas || isChat
   const currentTitle = pages.find(page => page.to === active)?.title
   const name = user?.name?.trim() || '用户'
 
@@ -144,11 +143,11 @@ export default function Layout() {
   )
 
   return (
-    <div className={`app-shell${fullWidth ? ' app-shell--wide' : ''}`}>
-      {!fullWidth && !collapsed && overlay !== 'drawer' && sidebar}
+    <div className={`app-shell${isCanvas ? ' app-shell--wide' : ''}`}>
+      {!isCanvas && !collapsed && overlay !== 'drawer' && sidebar}
       <div className="shell-body">
         <header className="shell-top">
-          {!fullWidth && (
+          {!isCanvas && (
             <button
               className="shell-icon sidebar-toggle"
               aria-label={collapsed ? '展开侧栏' : '收起侧栏'}

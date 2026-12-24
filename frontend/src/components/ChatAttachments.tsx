@@ -1,0 +1,257 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from 'react'
+import { ArrowLeft, ArrowRight, Download, FileText, ImagePlus, LoaderCircle, X } from 'lucide-react'
+import { createAttachmentDraft } from './attachmentDraft'
+import {
+  getChatImagesEnabled, imageFormats, imageHint, maxAttachments, readAttachment,
+  documentFile, documentName, documentTextError, type ChatDocument,
+  type ChatAttachment, type ChatImage,
+} from '@/api/chatAttachments'
+import PlazaDialog from '@/pages/PlazaDialog'
+import './chat-attachments.css'
+
+export function useDebugImageAccess(workspace?: string) {
+  const [access, setAccess] = useState<{ workspace: string; state: 'enabled' | 'disabled' | 'error' }>()
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    if (!workspace) return
+    const request = new AbortController()
+    const { signal } = request
+    getChatImagesEnabled(workspace, signal).then(enabled => {
+      if (!signal.aborted) setAccess({ workspace, state: enabled ? 'enabled' : 'disabled' })
+    }).catch(() => {
+      if (!signal.aborted) setAccess({ workspace, state: 'error' })
+    })
+    return () => request.abort()
+  }, [workspace, revision])
+  const state = workspace && access?.workspace === workspace ? access.state : undefined
+  const notice = state === 'disabled'
+    ? <span className="ci-hint">此工作空间未启用文件输入。可以先保存配置，启用后再上传文件。</span>
+    : state === 'error' ? <span className="ci-hint" role="alert">无法确认文件输入设置。
+      <button type="button" className="btn btn-secondary btn-sm" onClick={() => {
+        setAccess(undefined)
+        setRevision(n => n + 1)
+      }}>重试</button>
+    </span> : null
+  return { enabled: state === 'enabled', notice }
+}
+
+export function useAttachmentDraft(workspace: string, app: string, origin: 'debug' | 'plaza', active = true, visible = true) {
+  const draft = useMemo(() => createAttachmentDraft(workspace, app, origin, active), [workspace, app, origin, active])
+  const { rows, error, notice, checking, uploading } = useSyncExternalStore(draft.subscribe, draft.snapshot, draft.snapshot)
+
+  useLayoutEffect(() => {
+    draft.setVisible(visible)
+    return () => draft.setVisible(false)
+  }, [draft, visible])
+
+  function dropZone(disabled: boolean, select: (files: File[]) => void = draft.append) {
+    return {
+      onDragOver(event: DragEvent) {
+        if (event.dataTransfer.types.includes('Files')) event.preventDefault()
+      },
+      onDrop(event: DragEvent) {
+        if (!event.dataTransfer.files.length) return
+        event.preventDefault()
+        if (!disabled) void select(Array.from(event.dataTransfer.files))
+      },
+      onPaste(event: ClipboardEvent) {
+        if (!event.clipboardData.files.length) return
+        event.preventDefault()
+        if (!disabled) void select(Array.from(event.clipboardData.files))
+      },
+    }
+  }
+
+  const receipts = rows.flatMap(row => row.receipt ? [row.receipt] : [])
+  const limitError = documentTextError(receipts)
+  return { ...draft, rows, receipts, error, notice, checking, uploading, limitError, dropZone,
+    blocked: checking || uploading || !!error || !!limitError, retryAction: origin === 'plaza' ? '发送' : '运行' }
+}
+
+function Thumbnail({ src, label }: { src: string; label: string }) {
+  const [open, setOpen] = useState(false)
+  return <>
+    <button type="button" className="ci-thumb" aria-label={'预览' + label} onClick={() => setOpen(true)}>
+      <img src={src} alt={label} />
+    </button>
+    {open && <PlazaDialog label={label} className="ci-lightbox" onDismiss={() => setOpen(false)}>
+      <img src={src} alt={label} />
+      <button type="button" aria-label="关闭图片预览" onClick={() => setOpen(false)}><X size={20} /></button>
+    </PlazaDialog>}
+  </>
+}
+
+function DocumentSummary({ name, bytes, status }: { name: string; bytes: number; status?: string }) {
+  return <div className="ci-doc-summary">
+    <FileText size={21} aria-hidden />
+    <span><b title={name} dir="auto">{name}</b>
+      <small>{status || (bytes < 1024 ? bytes + ' B' : bytes < 1048576
+        ? Math.ceil(bytes / 1024) + ' KiB' : (bytes / 1048576).toFixed(1) + ' MiB')}</small>
+    </span>
+  </div>
+}
+
+export default function ChatAttachments({ draft, disabled: busy, canAdd = true, previewOnly = false }: {
+  draft: ReturnType<typeof useAttachmentDraft>
+  disabled: boolean
+  canAdd?: boolean
+  previewOnly?: boolean
+}) {
+  const input = useRef<HTMLInputElement>(null)
+  const disabled = busy || draft.checking
+  return <div className="ci-picker">
+    {draft.rows.length > 0 && <div className="ci-strip">
+      {draft.rows.map((row, index) => {
+        const doc = documentFile(row.file)
+        const number = '第 ' + (index + 1) + (doc ? ' 个文档' : ' 张图片')
+        return <div className={doc ? 'ci-draft ci-doc' : 'ci-draft'} key={row.id}>
+          {doc ? <DocumentSummary name={documentName(row.file.name)} bytes={row.file.size}
+            status={draft.uploading && !row.error && !row.receipt ? '上传并提取文字…' : undefined} /> :
+            row.url && <Thumbnail src={row.url} label={number} />}
+          <button type="button" className="ci-remove" aria-label={'移除' + number} title="移除" disabled={disabled}
+            onClick={() => draft.remove(row)}><X size={13} /></button>
+          <div className="ci-controls">
+            {draft.rows.length > 1 && <button type="button" aria-label={'前移' + number} disabled={disabled || index === 0}
+              onClick={() => draft.move(index, index - 1)}><ArrowLeft size={13} /></button>}
+            {draft.uploading && !row.error && !row.receipt
+              ? <LoaderCircle className="ci-spin" size={14} aria-label="上传中" /> : index + 1}
+            {draft.rows.length > 1 && <button type="button" aria-label={'后移' + number} disabled={disabled || index === draft.rows.length - 1}
+              onClick={() => draft.move(index, index + 1)}><ArrowRight size={13} /></button>}
+          </div>
+        </div>
+      })}
+    </div>}
+    {draft.uploading && <div className="ci-progress" role="status">
+      正在准备附件 {draft.receipts.length}/{draft.rows.length}
+      <button type="button" onClick={draft.cancel}>取消上传</button>
+    </div>}
+    {draft.checking && <div className="ci-progress" role="status">
+      正在检查附件
+      <button type="button" onClick={draft.cancel}>取消检查</button>
+    </div>}
+    {draft.notice && <div className="ci-hint" role="status">{draft.notice}</div>}
+    {canAdd && !previewOnly && <>
+      <input ref={input} type="file" hidden multiple accept={imageFormats.join(',')} disabled={busy}
+        onChange={event => { void draft.append(Array.from(event.target.files ?? [])); event.target.value = '' }} />
+      <button type="button" className="ci-add" disabled={busy || draft.rows.length >= maxAttachments}
+        title={imageHint} onClick={() => input.current?.click()}><ImagePlus size={16} />添加图片</button>
+      <span className="ci-hint">{draft.rows.length ? draft.rows.length + ' / ' + maxAttachments : '可拖拽或粘贴，最多 4 张'}
+        {!draft.uploading && draft.rows.length > draft.receipts.length && ' · 运行时上传'}</span>
+    </>}
+    {draft.rows.map((row, index) => row.error && <div role="alert" key={row.id}>
+      第 {index + 1} 项 · {row.error} 再次点击「{draft.retryAction}」重试。
+    </div>)}
+    {draft.limitError && <div role="alert">{draft.limitError}</div>}
+    {draft.error && <div role="alert">{draft.error} <button type="button" onClick={draft.dismiss}>知道了</button></div>}
+  </div>
+}
+
+function useExpired(file: ChatAttachment) {
+  const [expired, setExpired] = useState(false)
+  const deadline = file.expires_at
+  useEffect(() => {
+    let timer: number
+    function check() {
+      const left = deadline - Date.now()
+      setExpired(left <= 0)
+      if (left > 0) timer = window.setTimeout(check, Math.min(left, 2_147_483_647))
+    }
+    check()
+    return () => window.clearTimeout(timer)
+  }, [deadline])
+  return file.expired || expired || deadline <= Date.now()
+}
+
+function SavedDocument({ workspace, app, file }: { workspace: string; app: string; file: ChatDocument }) {
+  const unavailable = useExpired(file)
+  const request = useRef<AbortController>()
+  const [busy, setBusy] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const name = documentName(file.name)
+  useEffect(() => () => request.current?.abort(), [workspace, app, file.file_id, unavailable])
+  async function download() {
+    if (request.current || unavailable) return
+    const controller = new AbortController()
+    request.current = controller
+    setBusy(true)
+    setFailed(false)
+    try {
+      const blob = await readAttachment(workspace, app, file, controller.signal)
+      if (controller.signal.aborted) return
+      const link = document.createElement('a')
+      const url = URL.createObjectURL(blob)
+      try {
+        link.href = url
+        link.download = name
+        link.click()
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
+    } catch {
+      if (!controller.signal.aborted) setFailed(true)
+    } finally {
+      request.current = undefined
+      if (!controller.signal.aborted) setBusy(false)
+    }
+  }
+  return <div className="ci-saved ci-doc">
+    <DocumentSummary name={name} bytes={file.size_bytes} status={unavailable ? '文件已过期' : failed ? '下载失败，请重试' : undefined} />
+    {!unavailable && <button type="button" aria-label={'下载 ' + name} title="下载文件" disabled={busy} onClick={() => void download()}>
+      {busy ? <LoaderCircle className="ci-spin" size={16} /> : <Download size={16} />}
+    </button>}
+  </div>
+}
+
+function SavedImage({ workspace, app, image, index }: { workspace: string; app: string; image: ChatImage; index: number }) {
+  const [src, setSrc] = useState('')
+  const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const element = useRef<HTMLDivElement>(null)
+  const unavailable = useExpired(image)
+  const { file_id, mime_type, size_bytes } = image
+  useEffect(() => {
+    if (unavailable) return
+    const controller = new AbortController()
+    let url: string | undefined
+    let loading = false
+    function load() {
+      if (loading || controller.signal.aborted) return
+      loading = true
+      readAttachment(workspace, app, { type: 'image', file_id, mime_type, size_bytes }, controller.signal).then(blob => {
+        if (!controller.signal.aborted) {
+          url = URL.createObjectURL(blob)
+          setSrc(url)
+        }
+      }).catch(() => { if (!controller.signal.aborted) setFailed(true) })
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) {
+        observer.disconnect()
+        load()
+      }
+    }, { rootMargin: '120px' })
+    observer.observe(element.current!)
+    return () => {
+      observer.disconnect()
+      controller.abort()
+      if (url) URL.revokeObjectURL(url)
+    }
+  }, [workspace, app, file_id, mime_type, size_bytes, retry, unavailable])
+  const label = '第 ' + (index + 1) + ' 张图片'
+  return <div className="ci-saved" ref={element}>
+    {unavailable ? <span>{label}已过期</span> : failed ?
+      <button type="button" aria-label={'重试加载' + label} onClick={() => { setFailed(false); setRetry(n => n + 1) }}>加载失败<br />重试</button>
+      : src ? <Thumbnail src={src} label={label} /> : <span>{label}</span>}
+  </div>
+}
+
+export function AttachmentHistory({ workspace, app, attachments }: { workspace: string; app: string; attachments?: ChatAttachment[] }) {
+  if (!attachments?.length) return null
+  return <div className="ci-strip" aria-label="消息附件">{attachments.map((file, index) => {
+    const key = workspace + ':' + app + ':' + file.file_id + ':' + index
+    return file.type === 'document'
+      ? <SavedDocument key={key} workspace={workspace} app={app} file={file} />
+      : <SavedImage key={key} workspace={workspace} app={app} image={file} index={index} />
+  })}
+  </div>
+}

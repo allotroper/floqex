@@ -1,3 +1,4 @@
+import type { ImageRef } from './chatAttachments'
 import { canonical, parseValue } from './workflowValue'
 import { api, postStream, type ApiResponse } from './client'
 import type { ApiResponseSettings } from './apiManagement'
@@ -44,6 +45,8 @@ export function workflowNodeIconSrc(node: Pick<WorkflowNode, 'icon_svg' | 'icon_
 }
 
 export interface WorkflowNode extends ApiResponseSettings {
+  receive_documents?: boolean
+  vision?: { enable?: boolean; source?: string; Enable?: boolean; Source?: string; [key: string]: unknown }
   id: string
   name: string
   description: string
@@ -67,6 +70,27 @@ export interface WorkflowEdge {
 export interface WorkflowGraph {
   nodes: WorkflowNode[]
   edges: WorkflowEdge[]
+}
+
+export function receivesTurnImages(node: WorkflowNode) {
+  const { vision } = node
+  return node.slug === 'llm' && (vision?.enable ?? vision?.Enable) === true &&
+    (vision?.source ?? vision?.Source) === 'turn.attachments'
+}
+
+export function setTurnImages(node: WorkflowNode, enable: boolean) {
+  const vision = { ...node.vision, enable, source: enable ? 'turn.attachments' : undefined }
+  delete vision.Enable
+  delete vision.Source
+  return { vision }
+}
+
+export function sameAttachmentNodes(before: WorkflowGraph, after?: WorkflowGraph) {
+  const access = (graph: WorkflowGraph) => graph.nodes
+    .filter(node => receivesTurnImages(node) || (node.slug === 'llm' && node.receive_documents))
+    .map(node => [node.id, receivesTurnImages(node), !!node.receive_documents] as const)
+    .sort(([a], [b]) => a.localeCompare(b))
+  return !!after && JSON.stringify(access(before)) === JSON.stringify(access(after))
 }
 
 export function migrateLegacyStartNodeFields(graph: WorkflowGraph): WorkflowGraph {
@@ -165,11 +189,23 @@ export function sameReturnFields(draft: WorkflowGraph, saved?: WorkflowGraph) {
   return !!saved && fields(draft) === fields(saved)
 }
 
+// Match CheckTurnInputs before uploading. Attachments can replace the chat
+// text, while required business inputs still need a value.
+export function missingAttachmentInput(fields: WorkflowNodeInput[], raw?: Record<string, string>) {
+  return fields.find(field => {
+    if (!field.required || !field.name || field.name === 'text' || field.name === 'conversation_id') return false
+    const value = raw && Object.prototype.hasOwnProperty.call(raw, field.name) ? raw[field.name] : field.value
+    return value == null || (typeof value === 'string' && !value.trim())
+  })?.name
+}
+
 // The debug form uses text boxes. Send native types for structured outputs
 // and exclude stale values left by renamed or deleted start parameters.
-export function workflowDebugInputs(graph: WorkflowGraph, raw: Record<string, string>) {
-  if (!graph.nodes.some(node => node.return_fields?.length)) return raw
+export function workflowDebugInputs(graph: WorkflowGraph, raw: Record<string, string>, hasAttachments = false) {
   const fields = graph.nodes.find(n => n.slug === 'start')?.inputs?.data ?? []
+  const missing = hasAttachments && missingAttachmentInput(fields, raw)
+  if (missing) throw new Error('请填写开始参数「' + missing + '」')
+  if (!graph.nodes.some(node => node.return_fields?.length)) return raw
   const values = new Map(Object.entries(raw))
   const data = fields.flatMap(f => {
     const text = values.get(f.name) ?? ''
@@ -209,8 +245,8 @@ export const workflowApi = {
   getNodeObjects: () =>
     api.get<ApiResponse<WorkflowNode[]>>(`/v1/workflows/node-objects`),
 
-  runWorkflow: (workspaceId: string, appId: string, inputs: Record<string, unknown>) =>
-    postStream(`/v1/workspace/${workspaceId}/apps/${appId}/workflows/draws/run`, { inputs }),
+  runWorkflow: (workspaceId: string, appId: string, inputs: Record<string, unknown>, attachments?: ImageRef[]) =>
+    postStream(`/v1/workspace/${workspaceId}/apps/${appId}/workflows/draws/run`, { inputs, attachments }),
 
   stopWorkflowRun: (workspaceId: string, appId: string, runId: string) =>
     api.post<ApiResponse<{ run_id: string }>>(
@@ -250,6 +286,8 @@ interface StreamHandlers {
 type RunResult = {
   status: 'succeeded' | 'failed' | 'canceled'
   message: string
+  /** 提交或执行结果未知，不可直接断言服务端未执行。 */
+  interrupted?: boolean
   /** 服务端错误细节只在工作流调试日志中展示。 */
   detail?: string
 }
@@ -267,12 +305,13 @@ export async function consumeWorkflowStream(response: Response, handlers: Stream
   if (!response.ok) {
     const payload = await response.json().catch(() => null)
     const detail = typeof payload?.message === 'string' ? payload.message.trim() : ''
-    return { status: 'failed', message: `运行失败（HTTP ${response.status}）`, detail }
+    return { status: 'failed', message: `运行失败（HTTP ${response.status}）`, detail,
+      interrupted: response.status === 408 || response.status >= 500 }
   }
-  if (!response.body) return { status: 'failed', message: '无法读取响应流' }
+  if (!response.body) return { status: 'failed', message: '无法读取响应流', interrupted: true }
 
   let nodes: WorkflowRunNode[] = []
-  let result: RunResult = { status: 'failed', message: '响应中断，未收到完整运行结果，请重试' }
+  let result: RunResult = { status: 'failed', message: '响应中断，未收到完整运行结果，请重试', interrupted: true }
   try {
     for await (const { event } of streamEvents<WorkflowEvent>(response.body)) {
       const data = event.data

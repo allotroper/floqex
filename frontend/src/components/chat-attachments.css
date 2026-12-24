@@ -1,0 +1,120 @@
+.ci-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-width: 0;
+  gap: 6px 10px;
+  padding-block: 5px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.ci-picker input[hidden] { display: none; }
+.ci-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 6px 0;
+  flex-basis: 100%;
+}
+.ci-picker button, .ci-saved button, .ci-lightbox button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  font: inherit;
+}
+.ci-picker .ci-add {
+  border: 1px dashed var(--color-border-strong);
+  padding: 6px 9px;
+  font-weight: 500;
+}
+.ci-picker button:not(:disabled):hover, .ci-saved button:hover {
+  color: var(--color-accent-light);
+  background: var(--accent-soft);
+}
+.ci-picker button:disabled { cursor: not-allowed; opacity: .45; }
+.ci-picker [role=alert] { width: 100%; color: var(--color-error); overflow-wrap: anywhere; }
+.ci-picker [role=alert] button { text-decoration: underline; }
+.ci-progress { display: flex; flex-basis: 100%; align-items: center; gap: 10px; }
+.ci-progress button { color: var(--color-accent-light); text-decoration: underline; }
+.ci-draft, .ci-saved {
+  position: relative;
+  width: 74px;
+  border: 1px solid var(--color-border);
+  border-radius: 9px;
+  background: var(--color-bg);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.ci-saved { display: grid; place-items: center; text-align: center; width: 100px; height: 100px; }
+.ci-strip .ci-thumb { display: block; cursor: zoom-in; width: 100%; height: 100%; overflow: hidden; }
+.ci-draft .ci-thumb { height: 70px; }
+.ci-strip .ci-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.ci-draft .ci-remove, .ci-lightbox button {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 21px;
+  height: 21px;
+  background: rgb(0 0 0 / .7);
+  color: white;
+  border-radius: 50%;
+}
+.ci-draft .ci-remove:not(:disabled):hover, .ci-lightbox button:hover { color: white; background: black; }
+.ci-controls { display: flex; align-items: center; justify-content: space-evenly; min-height: 24px; }
+.ci-controls button { width: 22px; height: 24px; }
+.ci-hint { color: var(--color-text-muted); }
+.ci-picker button:focus-visible, .ci-strip button:focus-visible, .ci-lightbox button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.plaza-dialog.ci-lightbox {
+  position: fixed;
+  padding: 0;
+  margin: auto;
+  background: var(--color-bg);
+  border: 0;
+  border-radius: 12px;
+  max-width: 94vw;
+  max-height: 90dvh;
+}
+.ci-lightbox::backdrop { background: rgb(0 0 0 / .7); }
+.ci-lightbox img { display: block; object-fit: contain; max-height: 90dvh; max-width: 94vw; min-width: 48px; min-height: 48px; }
+.ci-lightbox button { width: 32px; height: 32px; top: 8px; right: 8px; }
+.ci-vision { display: grid; gap: 8px; margin-block: 10px; }
+.ci-vision span.ci-hint { font-size: 12px; line-height: 1.6; white-space: normal; }
+.ci-vision [role=alert] { color: var(--color-error); font-size: 12px; }
+@media (prefers-reduced-motion: no-preference) {
+  .ci-spin { animation: ci-spin .9s linear infinite; }
+  @keyframes ci-spin { to { transform: rotate(360deg); } }
+}
+
+.ci-doc {
+  width: min(100%, 172px);
+  flex: none;
+  text-align: left;
+  background: var(--color-bg);
+  overflow: hidden;
+}
+.ci-doc-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+}
+.ci-doc-summary > svg { flex: none; color: var(--color-accent-light); }
+.ci-doc-summary > span { display: grid; gap: 3px; min-width: 0; }
+.ci-doc-summary b, .ci-doc-summary small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ci-doc-summary b { color: var(--color-text); font-size: 13px; font-weight: 500; }
+.ci-doc-summary small { color: var(--color-text-muted); font-size: 11px; }
+.ci-draft.ci-doc .ci-doc-summary { height: 70px; padding-right: 25px; }
+.ci-saved.ci-doc { display: flex; align-items: center; width: min(100%, 228px); height: 64px; align-self: center; }
+.ci-saved.ci-doc button { flex: none; width: 32px; height: 32px; margin: 0 5px 0 auto; }
+.ci-saved.ci-doc button:focus-visible { outline-offset: -2px; }

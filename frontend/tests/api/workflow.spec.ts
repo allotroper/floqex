@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import {
-  consumeWorkflowStream, migrateLegacyStartNodeFields, sameReturnFields, typedReturnFields, workflowDebugInputs,
+  consumeWorkflowStream, migrateLegacyStartNodeFields, missingAttachmentInput, sameReturnFields, typedReturnFields, workflowDebugInputs,
   type WorkflowGraph,
 } from '@/api/workflow'
 
@@ -68,6 +68,25 @@ test('结构化调试按声明传参，保留空文本、零和 false，忽略�
   assert.deepEqual(workflowDebugInputs(old, raw), raw)
 })
 
+test('广场与调试在上传前检查必填业务参数，允许纯附件、零和 false', () => {
+  const draft = graph()
+  const fields = draft.nodes[0].inputs!.data
+  fields.push({ name: 'customer', type: 'string', required: true, value: ' ' })
+  fields[0].required = true
+  fields.push({ name: 'conversation_id', type: 'string', required: true })
+  assert.equal(missingAttachmentInput(fields), 'customer')
+  for (const value of [false, 0, '0']) {
+    fields[4].value = value
+    assert.equal(missingAttachmentInput(fields), undefined)
+  }
+  const invalid = { text: '', customer: ' ' }
+  assert.throws(() => workflowDebugInputs(draft, invalid, true), /customer/)
+  delete draft.nodes[1].return_fields
+  assert.throws(() => workflowDebugInputs(draft, invalid, true), /customer/)
+  assert.deepEqual(workflowDebugInputs(draft, invalid), invalid)
+  assert.deepEqual(workflowDebugInputs(draft, { text: '', customer: '0' }, true), { text: '', customer: '0' })
+})
+
 test('仅调试成功的终态展示结构化返回值', async () => {
   for (const status of ['succeeded', 'failed', 'canceled']) {
     const fields = { accepted: false, amount: 0 }
@@ -80,5 +99,36 @@ test('仅调试成功的终态展示结构化返回值', async () => {
     })
     assert.equal(result.status, status)
     assert.deepEqual(seen, status === 'succeeded' ? fields : undefined)
+  }
+})
+
+test('只有明确绑定本轮图片的 LLM 节点接收图片，保留旧版设置并校验保存结果', async () => {
+  const { setTurnImages, receivesTurnImages, sameAttachmentNodes } = await import('@/api/workflow')
+  const node = { ...graph().nodes[0], slug: 'llm', vision: { Enable: true, Configs: { Resolution: 'high' } } }
+  assert.ok(!receivesTurnImages(node))
+  const next = { ...node, ...setTurnImages(node, true) }
+  assert.ok(receivesTurnImages(next))
+  assert.deepEqual(next.vision, { enable: true, source: 'turn.attachments', Configs: node.vision.Configs })
+  assert.ok(!receivesTurnImages({ ...next, ...setTurnImages(next, false) }))
+  assert.ok(!receivesTurnImages({ ...next, slug: 'start' }))
+  assert.ok(!sameAttachmentNodes({ nodes: [node], edges: [] }, { nodes: [next], edges: [] }))
+})
+
+test('文档接收开关独立保存，首轮中断能够区分是否已收到会话标识', async () => {
+  const { sameAttachmentNodes } = await import('@/api/workflow')
+  const node = { ...graph().nodes[0], slug: 'llm' }
+  const before = { nodes: [{ ...node, receive_documents: true }], edges: [] }
+  assert.equal(sameAttachmentNodes(before, { nodes: [node], edges: [] }), false)
+  assert.equal(sameAttachmentNodes(before, before), true)
+  const conversation = { event: 'node_finished', data: {
+    node_type: 'start', node_id: 's', status: 'succeeded', outputs: { conversation_id: '74' } } }
+  for (const include of [false, true]) {
+    const body = include ? 'data: ' + JSON.stringify(conversation) + '\n\n' : ''
+    let known = ''
+    const result = await consumeWorkflowStream(new Response(body), {
+      onConversation(id) { known = id }, onNodes() {}, onMessage() {},
+    })
+    assert.equal(result.interrupted, true)
+    assert.equal(known, include ? '74' : '')
   }
 })

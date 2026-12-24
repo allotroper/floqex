@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type ReactNode } from 'react'
 import { CircleAlert, LocateFixed, ChevronRight } from 'lucide-react'
 import { getNodeFailures, isFailureCurrent, type NodeFailure } from './workflowFailures'
 import WorkflowReturnFields from './WorkflowReturnFields'
@@ -6,11 +6,15 @@ import { showToast } from '@/utils/toast'
 import { NodeProgress, workflowProgress } from './WorkflowRunProgress'
 import SkillBindings from './skills/SkillBindings'
 import { useParams, Link, useNavigate } from 'react-router-dom'
+import { useAuth } from '@/contexts/AuthContext'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import {
   workflowApi,
   typedReturnFields,
   sameReturnFields,
+  receivesTurnImages,
+  setTurnImages,
+  sameAttachmentNodes,
   workflowDebugInputs,
   consumeWorkflowStream,
   type WorkflowRunNode,
@@ -33,6 +37,9 @@ import {
 import { sameResponseMode } from '@/api/apiManagement'
 import PublishMenu from '@/components/PublishMenu'
 import ApiResponseMode from '@/components/ApiResponseMode'
+import Checkbox from '@/components/Checkbox'
+import { requireImageRefs } from '@/api/chatAttachments'
+import ChatAttachments, { useDebugImageAccess, useAttachmentDraft } from '@/components/ChatAttachments'
 import Select from '@/components/Select'
 import type { GroupedSelectGroup } from '@/components/GroupedSelect'
 import KnowledgeBaseRetrievalSettings from '@/components/KnowledgeBaseRetrievalSettings'
@@ -702,6 +709,7 @@ function ModelParamsPopoverTrigger({
 
 function NodeEditorPanel({
   node,
+  imageNotice,
   failure,
   locating,
   nodeObjects,
@@ -713,6 +721,7 @@ function NodeEditorPanel({
   onClose,
 }: {
   node: WorkflowNode
+  imageNotice: ReactNode
   failure?: NodeFailure
   locating: boolean
   nodeObjects: WorkflowNode[]
@@ -1067,6 +1076,22 @@ function NodeEditorPanel({
             />
           </div>
         )}
+
+        {slug === 'llm' && <div className="wf-editor-section ci-vision" {...fieldProps('vision')}>
+          <div className="wf-editor-section-title">文件输入</div>
+          <Checkbox label="接收开始节点的本轮图片" checked={receivesTurnImages(node)}
+            onChange={value => onUpdate(setTurnImages(node, value))} />
+          {receivesTurnImages(node) && <>
+            <span className="ci-hint">来源为「开始 · 本轮图片」。按发送顺序传给此模型，后续轮次不会自动携带。</span>
+            {!providers.find(p => p.id === providerConfig?.provider_id)?.models?.find(m =>
+              m.id === providerConfig?.model_id)?.supports_vision &&
+              <span role="alert">调试或发布前，请选择支持图片输入的模型。</span>}
+          </>}
+          <Checkbox label="接收本轮文档文字（仅广场）" checked={!!node.receive_documents}
+            onChange={receive_documents => onUpdate({ receive_documents })} />
+          <span className="ci-hint">发布后仅将当前消息中文档提取出的文字传给此节点，无需视觉模型。</span>
+          {imageNotice}
+        </div>}
 
         {/* LLM: 提示词 */}
         {slug === 'llm' && (
@@ -1562,7 +1587,10 @@ function parseStreamContent(text: string): { thinking: string | null; content: s
 
 export default function WorkflowDetail() {
   const { workspaceId, appId } = useParams()
-  return <WorkflowEditor key={`${workspaceId}/${appId}`} workspaceId={workspaceId} appId={appId} />
+  const { user } = useAuth()
+  const { currentId } = useWorkspace()
+  if (!user || currentId !== workspaceId) return null
+  return <WorkflowEditor key={`${user.id}/${workspaceId}/${appId}`} workspaceId={workspaceId} appId={appId} />
 }
 
 function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: string }) {
@@ -1570,7 +1598,6 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   const APP_DESC_MAX_LEN = 200
 
   const navigate = useNavigate()
-  const { currentId } = useWorkspace()
 
   const [graph, setGraph] = useState<WorkflowGraph | null>(null)
   const savedGraph = useRef<WorkflowGraph | null>(null)
@@ -1591,6 +1618,8 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   const [saving, setSaving] = useState(false)
   const [publishing, setPublishing] = useState(false)
   const [running, setRunning] = useState(false)
+  const runPending = useRef(false)
+  useLayoutEffect(() => () => { runPending.current = false }, [])
   const [stopping, setStopping] = useState(false)
   const [currentRunId, setCurrentRunId] = useState('')
   const [runNodeEvents, setRunNodeEvents] = useState<WorkflowRunNode[]>([])
@@ -1608,6 +1637,12 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   const [thinkExpanded, setThinkExpanded] = useState(true)
   const [showRunPanel, setShowRunPanel] = useState(false)
   const [runPanelFullscreen, setRunPanelFullscreen] = useState(false)
+  const imageAccess = useDebugImageAccess(workspaceId)
+  const images = useAttachmentDraft(workspaceId ?? '', appId ?? '', 'debug', imageAccess.enabled)
+  const configuredForImages = !!graph?.nodes.some(receivesTurnImages)
+  const acceptsImages = imageAccess.enabled && configuredForImages
+  const imageMismatch = !acceptsImages && images.rows.length > 0
+  const runBusy = running || saving || images.uploading
   const [startInputs, setStartInputs] = useState<Record<string, string>>({})
 
   const [appMeta, setAppMeta] = useState<App | null>(null)
@@ -1709,7 +1744,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   )
 
   useEffect(() => {
-    if (!workspaceId || !appId || currentId !== workspaceId) return
+    if (!workspaceId || !appId) return
     const load = async () => {
       setLoading(true)
       setError('')
@@ -1746,7 +1781,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
       }
     }
     load()
-  }, [workspaceId, appId, currentId, initStartInputs])
+  }, [workspaceId, appId, initStartInputs])
 
   const streamParsed = useMemo(() => parseStreamContent(runStreamText), [runStreamText])
 
@@ -2081,6 +2116,9 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     try {
       const payload = typedReturnFields(graph)
       const { data } = await workflowApi.saveDraws(workspaceId, appId, payload, true)
+      if (!sameAttachmentNodes(payload, data.data?.graph)) {
+        throw new Error('模型节点的文件输入设置未保存，请刷新并检查服务版本')
+      }
       if (!sameReturnFields(payload, data.data?.graph)) {
         throw new Error('输出消息的返回字段未完整保存，请刷新并检查服务版本')
       }
@@ -2103,17 +2141,33 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   /* ---------- 运行工作流 ---------- */
 
   const handleRun = async () => {
-    if (!workspaceId || !appId || !graph || running) return
+    if (!workspaceId || !appId || !graph || runPending.current || runBusy || publishing) return
+    if (images.blocked || imageMismatch) {
+      setShowRunPanel(true)
+      return
+    }
     let inputs
     try {
-      inputs = workflowDebugInputs(graph, startInputs)
+      inputs = workflowDebugInputs(graph, startInputs, images.rows.length > 0)
     } catch (err) {
       setRunErrors([(err as Error).message])
       setShowRunPanel(true)
       return
     }
+    // Keep one attempt across saving the graph, uploading and reading the stream.
+    // Changing editor unmounts this instance and invalidates the pending attempt.
+    runPending.current = true
     const saved = await handleSave(true)
-    if (!saved) return
+    if (!saved || !runPending.current) {
+      runPending.current = false
+      return
+    }
+    setShowRunPanel(true)
+    const prepared = images.rows.length ? await images.prepare() : { refs: undefined }
+    if (!prepared || !runPending.current) {
+      runPending.current = false
+      return
+    }
     setRunFailures(new Map())
     setReveal(null)
     setRunEdges(graph.edges)
@@ -2131,9 +2185,8 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     setExpandedNodes(new Set())
     setThinkExpanded(true)
     prevIsThinking.current = false
-    setShowRunPanel(true)
     try {
-      const response = await workflowApi.runWorkflow(workspaceId, appId, inputs)
+      const response = await workflowApi.runWorkflow(workspaceId, appId, inputs, requireImageRefs(prepared.refs))
       let events: WorkflowRunNode[] = []
       const result = await consumeWorkflowStream(response, {
         onStart: setCurrentRunId,
@@ -2144,6 +2197,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
         },
         onMessage: (chunk) => setRunStreamText((prev) => prev + chunk),
         onConversation: (cid) => {
+          if (!runPending.current) return
           setStartInputs((prev) => ({ ...prev, conversation_id: cid }))
           if (wfConvStorageKey) {
             try {
@@ -2155,9 +2209,11 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
         },
       })
       if (result.status === 'succeeded') {
+        images.reset()
         setRunFinished(true)
         return
       }
+      images.requireReupload()
       if (result.status === 'failed') {
         const failures = getNodeFailures(events, graph, startInputs)
         const first = failures.values().next().value
@@ -2173,8 +2229,10 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
       const message = result.detail ? `${result.message}（${result.detail}）` : result.message
       setRunErrors((prev) => [...prev, message])
     } catch {
+      images.requireReupload()
       setRunErrors((prev) => [...prev, '无法连接工作流服务，请重试'])
     } finally {
+      runPending.current = false
       setRunning(false)
       setStopping(false)
       setCurrentRunId('')
@@ -2272,8 +2330,6 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     },
     [appMeta],
   )
-
-  if (currentId !== workspaceId) return null
 
   if (loading) {
     return (
@@ -2401,7 +2457,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                 type="button"
                 className="btn btn-secondary btn-sm wf-toolbar-save"
                 onClick={() => void handleSave()}
-                disabled={saving || running || publishing}
+                disabled={runBusy || publishing}
               >
                 {saving ? (
                   '保存中…'
@@ -2431,15 +2487,15 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={running ? handleStopRun : handleRun}
-                disabled={saving || publishing || (running && (!currentRunId || stopping))}
+                disabled={saving || images.uploading || publishing || (running && (!currentRunId || stopping)) || (!running && showRunPanel && (images.blocked || imageMismatch))}
               >
-                {running ? (stopping ? '结束中…' : '■ 结束运行') : '▶ 运行'}
+                {images.uploading ? '上传中…' : running ? (stopping ? '结束中…' : '■ 结束运行') : '▶ 运行'}
               </button>
               {workspaceId && appId && (
                 <PublishMenu
                   workspaceId={workspaceId}
                   appId={appId}
-                  disabled={saving || running}
+                  disabled={runBusy}
                   responseSettings={startNode}
                   dirty={graph !== savedGraph.current}
                   publishing={publishing}
@@ -2718,6 +2774,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
         {selectedNode && (
           <NodeEditorPanel
             node={selectedNode}
+            imageNotice={imageAccess.notice}
             failure={activeFailures.get(selectedNode.id)}
             locating={reveal?.id === selectedNode.id}
             nodeObjects={nodeObjects}
@@ -2766,8 +2823,8 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
               </div>
             </div>
             <div className="wf-run-panel-body">
-              {(startPanelOutputs.length > 0 || showConversationReset) && (
-                <div className="wf-run-inputs">
+              {(startPanelOutputs.length > 0 || showConversationReset || configuredForImages || imageMismatch) && (
+                <div className="wf-run-inputs" {...images.dropZone(runBusy || !acceptsImages)}>
                   <div className="wf-run-inputs-head">
                     <div className="wf-run-inputs-title">开始节点输入</div>
                     {showConversationReset && (
@@ -2775,7 +2832,9 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                         type="button"
                         className="btn btn-secondary btn-sm wf-run-conv-reset"
                         title="清空会话 ID，下次运行将开启新对话"
+                        disabled={runBusy}
                         onClick={() => {
+                          images.reset()
                           setStartInputs((prev) => ({ ...prev, conversation_id: '' }))
                           if (wfConvStorageKey) {
                             try {
@@ -2790,6 +2849,9 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                       </button>
                     )}
                   </div>
+                  {configuredForImages && imageAccess.notice}
+                  {(acceptsImages || imageMismatch) && <ChatAttachments draft={images} canAdd={acceptsImages} disabled={runBusy} />}
+                  {imageMismatch && <div className="wf-run-input-error" role="alert">请移除图片或为 LLM 节点开启图片输入。</div>}
                   {startPanelOutputs.map((o, i) => {
                     const failure = startFailures.get(o.name)
                     return (
@@ -2804,6 +2866,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                             else startInputRefs.current.delete(o.name)
                           }}
                           type="text"
+                          disabled={runBusy}
                           aria-invalid={Boolean(failure)}
                           aria-describedby={failure ? `wf-input-error-${i}` : undefined}
                           value={startInputs[o.name] ?? ''}

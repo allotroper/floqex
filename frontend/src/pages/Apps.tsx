@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
-import { useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowDownWideNarrow, BookOpen, Bot, ClipboardCheck, FilePenLine, FilePlus2, FileText, Info, LayoutGrid, MessagesSquare, NotebookPen, Search, Workflow, X } from 'lucide-react'
+import { useLocation, useNavigate } from 'react-router-dom'
+import { BookOpen, Bot, ClipboardCheck, FilePenLine, FilePlus2, FileText, Info, MessagesSquare, NotebookPen, Workflow, X } from 'lucide-react'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import ResourceList from '@/components/ResourceList'
-import Select from '@/components/Select'
+import { useResourceFilters } from '@/components/useResourceFilters'
 import { workspaceApi, type AgentMode, type AppListOptions } from '@/api/workspace'
 import { getApiErrorMessage } from '@/api/client'
 import { agentModeLabel } from '@/utils/agentModeLabels'
@@ -13,11 +13,11 @@ const agentTypes = [
   { mode: 'workflow', Icon: Workflow, description: '通过可视化编排，按照预设步骤执行任务。' },
 ] as const
 
-const filters = [{ mode: undefined, Icon: LayoutGrid }, ...agentTypes]
-const sortOptions = [
-  { value: 'updated_at', label: '更新时间' },
-  { value: 'created_at', label: '创建时间' },
-]
+const filters = agentTypes.map(({ mode, Icon }) => ({
+  value: mode, Icon, label: agentModeLabel(mode),
+  empty: mode === 'harness' ? '还没有 Agent' : '还没有工作流智能体',
+  hint: '可以创建一个，或切换分类查看其他智能体。',
+}))
 
 const workflowTemplates = [
   {
@@ -85,16 +85,11 @@ async function loadApps(workspaceId: string, page: number, options: AppListOptio
         id: app.id,
         to: `/workspaces/${workspaceId}/apps/${app.id}/${mode}`,
         name: app.name || '未命名智能体',
-        detail: (
-          <span className="agent-detail">
-            {agentModeLabel(mode)}
-            {typeof app.published === 'boolean' && (
-              <span className="agent-status" data-published={app.published}>
-                {app.published ? '已发布' : '未发布'}
-              </span>
-            )}
-          </span>
-        ),
+        detail: agentModeLabel(mode),
+        status: typeof app.published === 'boolean' ? {
+          active: app.published,
+          label: app.published ? '已发布' : '未发布',
+        } : undefined,
         icon: <AgentIcon mode={mode} />,
         creator: app.creator_name?.trim(),
         date: byCreation ? app.created_at : app.updated_at ?? app.updatedAt,
@@ -108,22 +103,12 @@ export default function Apps() {
   const { currentId } = useWorkspace()
   const location = useLocation()
   const navigate = useNavigate()
-  const [params, setParams] = useSearchParams()
-  const filter = filters.find(item => item.mode === params.get('mode')) ?? filters[0]
-  const sort = params.get('sort') === 'created_at' ? 'created_at' : 'updated_at'
-  const q = params.get('q')?.trim() ?? ''
+  const { value: mode, sort, q, listProps } = useResourceFilters('智能体', 'mode', filters)
   const loadPage = useCallback(
-    (id: string, page: number, signal: AbortSignal) => loadApps(id, page, { mode: filter.mode, sort, q, signal }),
-    [filter.mode, sort, q],
+    (id: string, page: number, signal: AbortSignal) => loadApps(id, page, { mode, sort, q, signal }),
+    [mode, sort, q],
   )
   const [createMode, setCreateMode] = useState<AgentMode | null>(null)
-
-  function changeFilter(key: 'mode' | 'q' | 'sort', value?: string) {
-    const next = new URLSearchParams(params)
-    if (value) next.set(key, value)
-    else next.delete(key)
-    setParams(next, { replace: true })
-  }
 
   useEffect(() => {
     if (!location.state?.openCreate) return
@@ -138,76 +123,14 @@ export default function Apps() {
       <ResourceList
         kind="apps"
         loadPage={loadPage}
-        onCreate={() => setCreateMode(filter.mode ?? 'workflow')}
-        filterKey={`${filter.mode ?? 'all'}:${sort}:${q}`}
-        toolbar={
-          <div className="agent-toolbar">
-            <div className="agent-filters" role="group" aria-label="筛选智能体类型">
-              {filters.map(({ mode, Icon }) => (
-                <button type="button" key={mode ?? 'all'} aria-pressed={filter.mode === mode} onClick={() => changeFilter('mode', mode)}>
-                  <Icon size={16} aria-hidden />{mode ? agentModeLabel(mode) : '全部'}
-                </button>
-              ))}
-            </div>
-            <div className="agent-tools">
-              <AppSearch query={q} onSearch={value => changeFilter('q', value)} />
-              <div className="agent-sort">
-                <ArrowDownWideNarrow size={16} aria-hidden />
-                <Select aria-label="排序方式" title="按时间从新到旧排序" options={sortOptions} value={sort}
-                  onChange={value => changeFilter('sort', value === 'updated_at' ? undefined : value)} />
-              </div>
-            </div>
-          </div>
-        }
-        emptyState={q ? {
-          Icon: Search,
-          empty: '没有找到匹配的智能体',
-          hint: '试试其他名称，或清空搜索框。',
-        } : filter.mode && {
-          Icon: filter.Icon,
-          empty: filter.mode === 'harness' ? '还没有 Agent' : '还没有工作流智能体',
-          hint: '可以创建一个，或切换分类查看其他智能体。',
-        }}
+        onCreate={() => setCreateMode(mode ?? 'workflow')}
+        {...listProps}
       />
       {createMode && currentId && (
         <CreateAgentDialog key={currentId} workspaceId={currentId} initialMode={createMode}
           onClose={() => setCreateMode(null)} />
       )}
     </>
-  )
-}
-
-function AppSearch({ query, onSearch }: { query: string; onSearch: (value: string) => void }) {
-  const input = useRef<HTMLInputElement>(null)
-  const [value, setValue] = useState(query)
-  const [composing, setComposing] = useState(false)
-
-  // 同步外部导航，同时保留输入下一段名称前键入的空格。
-  useEffect(() => { setValue(text => text.trim() === query ? text : query) }, [query])
-  useEffect(() => {
-    if (composing || value.trim() === query) return
-    const timer = window.setTimeout(() => onSearch(value.trim()), 250)
-    return () => window.clearTimeout(timer)
-  }, [value, query, composing, onSearch])
-
-  return (
-    <div className="agent-search">
-      <Search size={16} aria-hidden />
-      <input ref={input} type="search" placeholder="搜索智能体名称" aria-label="搜索智能体名称" value={value}
-        onCompositionStart={() => setComposing(true)} onCompositionEnd={() => setComposing(false)}
-        onChange={event => setValue(event.target.value)}
-        onKeyDown={event => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) onSearch(value.trim())
-        }}
-      />
-      {value && (
-        <button type="button" aria-label="清空搜索" onClick={() => {
-          setValue('')
-          onSearch('')
-          input.current?.focus()
-        }}><X size={15} aria-hidden /></button>
-      )}
-    </div>
   )
 }
 

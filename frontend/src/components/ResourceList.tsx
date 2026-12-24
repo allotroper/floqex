@@ -36,7 +36,8 @@ interface Resource {
   id: string
   to: string
   name: string
-  detail: ReactNode
+  detail: string
+  status?: { active: boolean; label: string; title?: string }
   icon?: ReactNode
   description?: string
   creator?: string
@@ -148,7 +149,14 @@ function ResourceGrid({ workspaceId, kind, loadPage, emptyState }: ResourceListP
                 {item.icon ?? <span className="resource-icon"><Icon size={23} strokeWidth={1.8} aria-hidden /></span>}
                 <div className="resource-title">
                   <h2 title={item.name}>{item.name}</h2>
-                  <span>{item.detail}</span>
+                  <span className="resource-detail">
+                    {item.detail}
+                    {item.status && (
+                      <span className="resource-status" data-active={item.status.active} title={item.status.title}>
+                        {item.status.label}
+                      </span>
+                    )}
+                  </span>
                 </div>
                 <ArrowUpRight className="resource-arrow" size={18} aria-hidden />
               </div>

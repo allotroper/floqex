@@ -2,9 +2,12 @@ package core_dataset
 
 import (
 	"fmt"
-	"github.com/allotroper/floqex/api/library/database"
-	"github.com/allotroper/floqex/api/library/paginator"
+	"net/url"
 
+	"github.com/allotroper/floqex/api/app/models"
+	"github.com/allotroper/floqex/api/library/database"
+	"github.com/allotroper/floqex/api/library/deepcore/document"
+	"github.com/allotroper/floqex/api/library/paginator"
 	"github.com/gin-gonic/gin"
 )
 
@@ -34,24 +37,55 @@ func IsExist(field, value string) bool {
 	return count > 0
 }
 
-func Paginate(c *gin.Context, perPage int, wheres map[string]interface{}) (coreDatasets []CoreDataset, paging paginator.Paging) {
-	model := database.DB.Model(CoreDataset{}).Where(wheres)
+type ListOptions struct {
+	Search, Sort, Status string
+}
 
-	if name, exist := wheres["name"]; exist {
-		model = model.Where("name like ?", "%"+name.(string)+"%")
+type ListItem struct {
+	CoreDataset
+	Searchable bool            `json:"searchable"`
+	Documents  int64           `json:"-"`
+	AuthorName string          `json:"-"`
+	ActivityAt models.ListTime `json:"-"`
+}
+
+func Paginate(c *gin.Context, perPage int, workspaceID string, opts ListOptions) ([]ListItem, paginator.Paging, error) {
+	db := database.DB.WithContext(c.Request.Context())
+	// 同一文档可能有多个分段。文档计数包含未启用的文档，只有父子均启用且索引完成才算就绪。
+	content := db.Table("core_dataset_documents AS d").
+		Select(`d.dataset_id, COUNT(DISTINCT d.id) AS documents,
+			MAX(CASE WHEN d.enable AND d.index_status = ? AND s.enable AND s.status = ? THEN 1 ELSE 0 END) AS ready,
+			MAX(COALESCE(d.updated_at, d.created_at)) AS document_at,
+			MAX(COALESCE(s.updated_at, s.created_at)) AS segment_at, MAX(s.done_at) AS indexed_at`,
+			document.IndexStatusDone, document.IndexStatusDone).
+		Joins(`LEFT JOIN core_dataset_document_segments AS s ON s.workspace_id = d.workspace_id
+			AND s.dataset_id = d.dataset_id AND s.document_id = d.id`).
+		Where("d.workspace_id = ?", workspaceID).
+		Group("d.dataset_id")
+	rules := db.Table("core_dataset_process_rules").
+		Select("dataset_id, MAX(COALESCE(updated_at, created_at)) AS rule_at").
+		Group("dataset_id")
+	latest := models.LatestTimeSQL(db, "k.created_at", "k.updated_at", "docs.document_at", "docs.segment_at", "docs.indexed_at", "rules.rule_at")
+	rows := db.Table("core_datasets AS k").
+		Select(`k.*, u.name AS author_name, COALESCE(docs.documents, 0) AS documents,
+			COALESCE(docs.ready, 0) = 1 AS searchable, `+latest+" AS activity_at").
+		Joins("LEFT JOIN users AS u ON u.id = k.user_id").
+		Joins("LEFT JOIN (?) AS docs ON docs.dataset_id = k.id", content).
+		Joins("LEFT JOIN (?) AS rules ON rules.dataset_id = k.id", rules).
+		Where("k.workspace_id = ?", workspaceID)
+
+	params := url.Values{}
+	if opts.Status != "" {
+		rows = rows.Where("(COALESCE(docs.ready, 0) = 1) = ?", opts.Status == "ready")
+		params.Set("status", opts.Status)
 	}
-
-	if workspaceId, exist := wheres["workspace_id"]; exist {
-		model = model.Where("workspace_id = ?", workspaceId)
+	if opts.Search != "" {
+		params.Set("q", opts.Search)
 	}
-
-	paging = paginator.Paginate(
-		c,
-		model.Order("created_at desc"),
-		&coreDatasets,
-		c.Request.URL.Path,
-		perPage,
-		false,
-	)
-	return
+	if opts.Sort != "" {
+		params.Set("sort", opts.Sort)
+	}
+	var datasets []ListItem
+	pager, err := models.PaginateResources(c, rows, &datasets, perPage, params)
+	return datasets, pager, err
 }

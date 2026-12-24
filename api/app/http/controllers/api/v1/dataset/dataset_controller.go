@@ -2,12 +2,14 @@ package dataset
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/http/controllers"
 	"github.com/allotroper/floqex/api/app/http/requests"
 	datasetRequest "github.com/allotroper/floqex/api/app/http/requests/api/v1/dataset"
 	"github.com/allotroper/floqex/api/app/http/response"
+	"github.com/allotroper/floqex/api/app/models/core_dataset"
 	svc "github.com/allotroper/floqex/api/app/services/dataset"
 	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/library/auth"
@@ -26,14 +28,22 @@ func (con *DatasetController) Show(c *gin.Context) {
 		return
 	}
 
-	data := map[string]interface{}{}
-	if request.Name != "" {
-		data["name"] = request.Name
+	opts := core_dataset.ListOptions{
+		Search: strings.TrimSpace(c.DefaultQuery("q", c.DefaultQuery("name", request.Name))),
+		Status: c.Query("status"), Sort: c.Query("sort"),
+	}
+	if opts.Status != "" && opts.Status != "ready" && opts.Status != "unready" {
+		response.ValidationError(c, map[string][]string{"status": {"知识库状态无效"}})
+		return
+	}
+	if opts.Sort != "" && opts.Sort != "created_at" && opts.Sort != "updated_at" {
+		response.ValidationError(c, map[string][]string{"sort": {"排序方式无效"}})
+		return
 	}
 
-	dataset, p, err := svc.SimplePageDataset(c, request.WorkspaceId, data)
+	dataset, p, err := svc.SimplePageDataset(c, request.WorkspaceId, opts)
 	if err != nil {
-		response.Error(c, err)
+		response.Abort500(c, "加载知识库列表失败，请稍后重试")
 		return
 	}
 

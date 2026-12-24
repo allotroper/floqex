@@ -335,14 +335,15 @@ func UpdateDocumentStatus(doc core_dataset_document.CoreDatasetDocument, dataset
 }
 
 func DeleteDocument(doc core_dataset_document.CoreDatasetDocument, dataset core_dataset.CoreDataset) error {
-	if doc.ID == "" || dataset.ID == "" {
+	if doc.ID == "" || dataset.ID == "" || doc.DatasetId != dataset.ID || doc.WorkspaceId != dataset.WorkspaceId {
 		return exceptions.ErrInvalidArgument
 	}
 
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
-		segments := core_dataset_document_segment.AllMulti(map[string]interface{}{
-			"document_id": doc.ID,
-		})
+		var segments []core_dataset_document_segment.CoreDatasetDocumentSegment
+		if err := tx.Where("document_id = ?", doc.ID).Find(&segments).Error; err != nil {
+			return exceptions.ErrUnexcepted
+		}
 
 		storeSegments := []struct {
 			SegmentId string        `json:"segment_id"`
@@ -367,6 +368,9 @@ func DeleteDocument(doc core_dataset_document.CoreDatasetDocument, dataset core_
 			}
 		}
 
+		if err := recordContentDeletion(tx, dataset); err != nil {
+			return err
+		}
 		if doc.Enable {
 			dispatcher := bus.Dispatcher{}
 			dsPayload := store.Dataset{

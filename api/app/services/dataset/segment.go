@@ -253,6 +253,11 @@ func SimplePageSegment(
 func DeleteSegment(segment core_dataset_document_segment.CoreDatasetDocumentSegment, document core_dataset_document.CoreDatasetDocument,
 	dataset core_dataset.CoreDataset) error {
 
+	if segment.DocumentId != document.ID || document.DatasetId != dataset.ID || segment.DatasetId != dataset.ID ||
+		document.WorkspaceId != dataset.WorkspaceId || segment.WorkspaceId != dataset.WorkspaceId {
+		return exceptions.ErrInvalidArgument
+	}
+
 	if cache.Has(fmt.Sprintf(doc.SegmentIndexingCacheKeyPrefix, segment.IndexNodeId)) ||
 		(segment.Status != doc.IndexStatusDone &&
 			segment.Status != doc.IndexStatusFailed &&
@@ -261,6 +266,9 @@ func DeleteSegment(segment core_dataset_document_segment.CoreDatasetDocumentSegm
 	}
 
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
+		if err := recordContentDeletion(tx, dataset); err != nil {
+			return err
+		}
 		if segment.WordCount != 0 {
 			wordCount := *document.WordCount - segment.WordCount
 			document.WordCount = &wordCount

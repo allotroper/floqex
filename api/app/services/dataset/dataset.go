@@ -13,7 +13,6 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_dataset_document"
 	"github.com/allotroper/floqex/api/app/models/core_dataset_document_segment"
 	"github.com/allotroper/floqex/api/app/models/core_dataset_process_rule"
-	"github.com/allotroper/floqex/api/app/models/user"
 	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/library/bus"
 	"github.com/allotroper/floqex/api/library/database"
@@ -83,31 +82,37 @@ func GetDataset(id string) (core_dataset.CoreDataset, error) {
 	return core_dataset.Get(id), nil
 }
 
-func SimplePageDataset(c *gin.Context, workspaceId string, data map[string]interface{}) (datasets []core_dataset.CoreDataset, pager paginator.Paging, err error) {
-	if workspaceId == "" {
-		return []core_dataset.CoreDataset{}, paginator.Paging{}, exceptions.ErrInvalidArgument
+func SimplePageDataset(c *gin.Context, workspaceID string, opts core_dataset.ListOptions) ([]core_dataset.ListItem, paginator.Paging, error) {
+	if workspaceID == "" {
+		return nil, paginator.Paging{}, exceptions.ErrInvalidArgument
 	}
-
-	data["workspace_id"] = workspaceId
-	datasets, pager = core_dataset.Paginate(c, 10, data)
-	if len(datasets) == 0 {
-		return
+	datasets, pager, err := core_dataset.Paginate(c, 10, workspaceID, opts)
+	if err != nil {
+		return nil, pager, err
 	}
-	ids := make([]string, 0, len(datasets))
-	userIDs := make([]string, 0, len(datasets))
 	for i := range datasets {
-		ids = append(ids, datasets[i].ID)
-		if datasets[i].UserId != "" {
-			userIDs = append(userIDs, datasets[i].UserId)
+		item := &datasets[i]
+		item.DocumentCount = item.Documents
+		item.CreatorName = item.AuthorName
+		if item.ActivityAt.Valid {
+			item.UpdatedAt = &item.ActivityAt.Time
 		}
 	}
-	counts := core_dataset_document.CountByDatasetIDs(ids)
-	nameMap := user.MapNamesByIDs(userIDs)
-	for i := range datasets {
-		datasets[i].DocumentCount = counts[datasets[i].ID]
-		datasets[i].CreatorName = nameMap[datasets[i].UserId]
+	return datasets, pager, nil
+}
+
+// 删除后无法再从子记录读出最后变更时间，在同一事务中保留本次更新时间。
+func recordContentDeletion(tx *gorm.DB, dataset core_dataset.CoreDataset) error {
+	result := tx.Model(&core_dataset.CoreDataset{}).
+		Where("id = ? AND workspace_id = ?", dataset.ID, dataset.WorkspaceId).
+		UpdateColumn("updated_at", tx.NowFunc())
+	if result.Error != nil {
+		return result.Error
 	}
-	return
+	if result.RowsAffected != 1 {
+		return exceptions.ErrCoreDatasetNotFound
+	}
+	return nil
 }
 
 func ValidateDatasetSetting(dataset core_dataset.CoreDataset) error {

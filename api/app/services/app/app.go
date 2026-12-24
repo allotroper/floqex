@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"time"
 
 	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/models"
@@ -39,10 +38,8 @@ func SimplePageApp(c *gin.Context, workspaceID, viewerID string, opts core_app.L
 	for i := range apps {
 		app := &apps[i]
 		app.CreatorName = app.AuthorName
-		for _, at := range []*time.Time{app.CreatedAt, app.AgentAt, app.WorkflowAt, app.LastReleaseAt} {
-			if at != nil && (app.UpdatedAt == nil || at.After(*app.UpdatedAt)) {
-				app.UpdatedAt = at
-			}
+		if app.ActivityAt.Valid {
+			app.UpdatedAt = &app.ActivityAt.Time
 		}
 	}
 	return apps, pager, nil

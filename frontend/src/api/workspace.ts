@@ -2,11 +2,18 @@ import { api, postStream, type ApiResponse } from './client'
 
 export type AgentMode = 'harness' | 'workflow'
 
-export interface AppListOptions {
-  mode?: AgentMode
+interface ResourceListOptions {
   q?: string
   sort?: 'created_at' | 'updated_at'
   signal?: AbortSignal
+}
+
+export interface AppListOptions extends ResourceListOptions {
+  mode?: AgentMode
+}
+
+export interface DatasetListOptions extends ResourceListOptions {
+  status?: 'ready' | 'unready'
 }
 
 export interface App {
@@ -163,7 +170,7 @@ export interface Pager {
 }
 
 interface DatasetsData {
-  datasets: Dataset[]
+  datasets: (Dataset & { searchable: boolean })[]
   pager?: Pager
 }
 
@@ -235,9 +242,11 @@ export const workspaceApi = {
   runReleasedApp: (workspaceId: string, appId: string, body: { query: string; conversation_id?: string; inputs?: Record<string, unknown> }) =>
     postStream(`/v1/plaza/workspace/${workspaceId}/apps/${appId}/run`, body),
 
-  getDatasets: (workspaceId: string, page = 1, perPage = 10) =>
+  getDatasets: (workspaceId: string, page = 1, perPage = 10, options?: DatasetListOptions) =>
     api.get<ApiResponse<DatasetsData>>(`/v1/workspace/${workspaceId}/datasets`, {
-      params: { page, per_page: perPage },
+      params: { page, per_page: perPage, status: options?.status, q: options?.q?.trim() || undefined, sort: options?.sort },
+      signal: options?.signal,
+      skipErrorToast: options !== undefined,
     }),
 
   getProviders: (workspaceId: string, params?: { model_type?: 'llm' | 'text-embedding' | 'reranker' }) =>

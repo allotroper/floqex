@@ -19,7 +19,8 @@ function validFields(list?: WorkflowField[]) {
 
 function validItem(item: Lists[keyof Lists], kind: keyof Lists) {
   if (!item || !item.name || typeof item.name !== 'string' || (item.description != null && typeof item.description !== 'string') ||
-      !validFields(item.inputs)) return false
+      (item.accepts_images !== undefined && typeof item.accepts_images !== 'boolean') ||
+      (item.accepts_documents !== undefined && typeof item.accepts_documents !== 'boolean') || !validFields(item.inputs)) return false
   if (kind === 'menu') return 'binding_id' in item && typeof item.binding_id === 'string' && !!item.binding_id &&
     (item.mode === 'agent' || item.mode === 'direct') && (item.allow_switch == null || typeof item.allow_switch === 'boolean')
   return 'app_id' in item && typeof item.app_id === 'string' && !!item.app_id &&

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { requireImageRefs, sameAttachments, type AttachmentRef } from '@/api/chatAttachments'
 import { getApiErrorMessage } from '@/api/client'
 import { harnessApi, harnessFailure, type SkillChoices, type FailurePolicy, type HarnessRun, type RunAction, type WorkflowChoice } from '@/api/harness'
 import { useAuth } from '@/contexts/AuthContext'
@@ -48,10 +49,10 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
   const [offline, setOffline] = useState(false)
   const [denied, setDenied] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [submitting, setSubmitting] = useState('')
+  const [submitting, setSubmitting] = useState<string | undefined>()
   const locked = useRef(false)
   const request = useRef({ signature: '', id: '' })
-  const recovery = useRef<{ query: string; conversation?: string; onAccepted?: () => void }>()
+  const recovery = useRef<{ query: string; attachments?: AttachmentRef[]; conversation?: string; onAccepted?: () => void }>()
   const command = useRef({ signature: '', id: '' })
   const active = !!bookmark && (!run || isActive(run))
   const retry = useCallback(() => setRefresh(n => n + 1), [])
@@ -59,12 +60,18 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
   const accept = useCallback((next: HarnessRun, expected?: string, conversation?: string, preview?: string) => {
     const prev = expected && current.current?.run_id === expected ? current.current : null
     next = checkRun(next, mode, expected, conversation || prev?.conversation_id, preview)
-    if (prev && prev.query !== next.query) throw new InvalidRun()
+    if (prev && (prev.query !== next.query || !sameAttachments(prev.attachments, next.attachments))) throw new InvalidRun()
     if (prev?.origin === 'plaza' && (prev.include_steps !== next.include_steps ||
       (prev.include_steps !== undefined && (!!prev.stream !== !!next.stream || !!prev.async !== !!next.async)))) throw new InvalidRun()
     if (prev && (prev.revision > next.revision ||
       (prev.revision === next.revision && prev.last_seq > next.last_seq))) return false
     if (prev?.previews_hidden && !next.previews_hidden) throw new InvalidRun()
+    // Keep the original references stable across SSE frames so stepping through a
+    // run doesn't reload the conversation or repeatedly request its pictures.
+    if (prev?.attachments && next.attachments && prev.attachments.every((item, i) =>
+      item.expired === next.attachments?.[i]?.expired && item.expires_at === next.attachments?.[i]?.expires_at)) {
+      next = { ...next, attachments: prev.attachments }
+    }
     current.current = next
     setRun(next)
     setOffline(false)
@@ -116,7 +123,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
         const { data } = pending ? await client.submission(pending, signal) : await client.run(id, signal)
         if (signal.aborted) return
         const original = pending ? recovery.current : undefined
-        if (original && data.data?.query !== original.query) throw new InvalidRun()
+        if (original && (data.data?.query !== original.query || !sameAttachments(original.attachments, data.data?.attachments))) throw new InvalidRun()
         if (!accept(data.data, id || undefined, original?.conversation)) return schedule(1300)
         if (pending) {
           saveBookmark(key, data.data.run_id, bookmark)
@@ -162,25 +169,25 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
     request.current.signature = ''
   }
 
-  async function submit(query: string, { revision, conversation, skills, workflow, onConflict, onAccepted }: {
-    revision?: number; conversation?: string; skills?: SkillChoices; workflow?: WorkflowChoice
+  async function submit(query: string, { revision, conversation, skills, workflow, attachments, onConflict, onAccepted }: {
+    revision?: number; conversation?: string; skills?: SkillChoices; workflow?: WorkflowChoice; attachments?: AttachmentRef[]
     onConflict?: () => void; onAccepted?: () => void
   }) {
-    if (!query.trim() || !key || locked.current || active || (mode === 'debug' && revision === undefined)) return
+    if ((!query.trim() && !attachments?.length) || !key || locked.current || active || (mode === 'debug' && revision === undefined)) return
     locked.current = true
     setBusy(true)
     if (mode === 'plaza') setSubmitting(query)
     setError('')
-    const signature = submissionSignature(query, revision, conversation, policy, skills, workflow)
+    const signature = submissionSignature(query, revision, conversation, policy, skills, workflow, attachments)
     if (request.current.signature !== signature) request.current = { signature, id: nonce() }
     const marker = pendingPrefix + request.current.id
     saveBookmark(key, marker)
     try {
       const { data } = mode === 'debug'
-        ? await client.debug(query, request.current.id, revision!, policy, workflow)
-        : await client.submit(query, request.current.id, conversation || undefined, policy, skills, workflow)
+        ? await client.debug(query, request.current.id, revision!, policy, workflow, requireImageRefs(attachments))
+        : await client.submit(query, request.current.id, conversation || undefined, policy, skills, workflow, attachments)
       const next = data.data
-      if (next?.query !== query) throw new InvalidRun()
+      if (next?.query !== query || !sameAttachments(attachments, next?.attachments)) throw new InvalidRun()
       accept(next, undefined, conversation)
       request.current.signature = ''
       setPolicy(undefined)
@@ -195,23 +202,21 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
         ? getApiErrorMessage(e, '提交失败，请重试')
         : '未收到提交确认。可刷新查看任务，或使用相同内容重试。'
       if (e instanceof InvalidRun || [401, 403, 404].includes(status)) forget(marker, '无法访问此任务', true)
-      else if (mode === 'plaza' && (!status || status === 408 || status >= 500)) {
+      else if (!status || status === 408 || status >= 500) {
         // The synchronous POST may have committed before a proxy timed out.
         // Recover by request ID, never by replaying the submission.
         current.current = null
-        recovery.current = { query, conversation, onAccepted }
+        recovery.current = { query, attachments, conversation, onAccepted }
         setRun(null)
         setBookmark(marker)
       } else {
-        // Network errors and 5xx are ambiguous. Keep the marker for refresh
-        // and reuse the nonce when the same input is retried in this tab.
         if (status >= 400 && status < 500 && status !== 408) saveBookmark(key, bookmark, marker)
         setError(message)
       }
     } finally {
       locked.current = false
       setBusy(false)
-      setSubmitting('')
+      setSubmitting(undefined)
     }
   }
 

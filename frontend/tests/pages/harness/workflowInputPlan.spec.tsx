@@ -172,3 +172,24 @@ test('同一上游输出的同名字段共享必填要求，跨节点类型冲�
   node.inputs!.test = { source: 'constant', value: 'fixed' }
   assert.deepEqual(plan('int').inputs, node.inputs)
 })
+
+test('转交本轮图片由绑定单独授权，保留同名普通参数和版本变更提示', () => {
+  const target: WorkflowSpec = { ...spec, accepts_images: true, inputs: [{ name: 'files', type: 'string' }] }
+  const binding = { ...newBinding('tools', target), forward_images: true }
+  const plan = workflowParameters(target, binding, 'tools', [], [target], new Map())
+  assert.deepEqual(plan.inputs, { files: { source: 'argument' } })
+  assert.deepEqual(plan.images, { selected: true, allowed: true })
+  assert.match(render(plan, 'tools'), /转交本轮图片/)
+  assert.doesNotMatch(render(plan, 'tools'), /turn\.attachments/)
+  assert.match(render(workflowParameters({ ...target, accepts_images: false }, binding, 'tools', [], [], new Map())), /此版本未接收图片/)
+})
+
+test('文档使用独立工作流权限，版本撤销后要求修复转交', () => {
+  const target = { ...spec, accepts_documents: true }
+  const binding = { ...newBinding('tools', target), forward_documents: true }
+  const plan = workflowParameters(target, binding, 'tools', [], [target], new Map())
+  assert.deepEqual(plan.documents, { selected: true, allowed: true })
+  assert.equal(plan.images.selected, false)
+  assert.match(render(plan, 'tools'), /转交本轮文档文字/)
+  assert.match(render(workflowParameters({ ...target, accepts_documents: false }, binding, 'tools', [], [], new Map())), /此版本未接收文档/)
+})

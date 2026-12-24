@@ -260,6 +260,7 @@ test('关闭过程输出仍能审批、暂停、取消及查看错误，成功�
   assert.match(render(run('waiting_approval')), /等待审批.*暂停.*取消.*create_event.*批准本次/s)
   assert.match(render(run('paused')), /已暂停.*继续.*取消/s)
   assert.match(render({ ...run('failed'), error_code: 'mcp_error' }), /MCP 工具调用失败/)
+  assert.match(render({ ...run('failed'), error_code: 'invalid_checkpoint' }), /无法读取任务状态.*服务版本/)
   assert.match(render({ ...run('running'), async: true }), /已受理.*运行 ID.*run/s)
   assert.match(render(run('running')), /等待.*结果/)
 })
@@ -336,4 +337,33 @@ test('角色间工作流可回放，校验失败时不提前展示上游输出',
   assert.match(html, /角色间工作流.*格式校验/s)
   assert.match(html, /hr-state">校验未通过/)
   assert.doesNotMatch(html, /未通过的上游结果/)
+})
+
+test('纯图任务恢复校验附件，重试签名绑定图片和顺序，空数组与不传等价', async () => {
+  const { submissionSignature } = await import('@/pages/harness/runStream')
+  const refs = ['file_a', 'file_b'].map(file_id => ({ type: 'image' as const, file_id }))
+  const sign = (images?: typeof refs) => submissionSignature('', 1, 'c', undefined, undefined, undefined, images)
+  assert.notEqual(sign(refs), sign(refs.slice().reverse()))
+  assert.notEqual(sign(refs), sign(refs.slice(1)))
+  assert.equal(sign([]), sign())
+  const original = { ...run('queued'), query: '', attachments: refs.map(item => ({ ...item, width: 1, height: 1,
+    size_bytes: 10, mime_type: 'image/png', expires_at: Date.now() + 5000, expired: false })) }
+  assert.deepEqual(checkRun(original, 'plaza').attachments, original.attachments)
+  assert.throws(() => checkRun({ ...original, attachments: [] }, 'plaza'), InvalidRun)
+  assert.throws(() => checkRun({ ...original, attachments: [{ ...original.attachments[0], file_id: '' }] }, 'plaza'), InvalidRun)
+})
+
+test('仅广场允许恢复纯文档任务，文档错误有可操作的提示，重试签名区分文件类型', async () => {
+  const { submissionSignature } = await import('@/pages/harness/runStream')
+  const file = { type: 'document' as const, file_id: 'file_a', mime_type: 'text/plain', name: '测试.txt',
+    size_bytes: 10, text_bytes: 10, expires_at: Date.now() + 5000, expired: false }
+  const failed = { ...run('failed'), query: '', attachments: [file], error_code: 'document_unavailable' }
+  const [result] = await consume(frame('run.snapshot', failed))
+  assert.equal(result.attachments?.[0].type, 'document')
+  assert.throws(() => checkRun({ ...failed, origin: 'debug', conversation_id: '' }, 'debug'), InvalidRun)
+  const task = { run: result, active: false } as Parameters<typeof RunProgress>[0]['task']
+  assert.match(renderToStaticMarkup(createElement(RunProgress, { task })), /文档不可用.*重新上传/)
+  const sign = (type: 'image' | 'document') => submissionSignature('', 1, 'c', undefined, undefined, undefined,
+    [{ type, file_id: file.file_id }])
+  assert.notEqual(sign('image'), sign('document'))
 })

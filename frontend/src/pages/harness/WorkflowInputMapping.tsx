@@ -11,6 +11,8 @@ import './workflow-arguments.css'
 
 type Props = {
   plan: ParameterPlan
+  onImages?: (enabled: boolean) => void
+  onDocuments?: (enabled: boolean) => void
   stage: NodeStage
   onDemand?: boolean
   submitted: boolean
@@ -109,6 +111,18 @@ export default function WorkflowInputMapping({ plan, ...props }: Props) {
           onClick={() => props.map(name)}>移除映射</button></div>)}
     </div>}
     <Parameter row={body} {...props} />
+    {(plan.images.allowed || plan.images.selected) && <div className="hw-field">
+      <Checkbox label="转交本轮图片" checked={plan.images.selected}
+        onChange={enabled => props.onImages?.(enabled)} />
+      {plan.images.allowed ? <small>只转交当前任务获准使用的图片，按用户发送顺序传给工作流。</small> :
+        <small className="hw-param-error" role="alert">此版本未接收图片，请改选工作流版本或关闭转交。</small>}
+    </div>}
+    {(plan.documents.allowed || plan.documents.selected) && <div className="hw-field">
+      <Checkbox label="转交本轮文档文字（仅广场）" checked={plan.documents.selected}
+        onChange={enabled => props.onDocuments?.(enabled)} />
+      {plan.documents.allowed ? <small>只转交本轮文档提取的文字，按用户发送顺序传给工作流。</small> :
+        <small className="hw-param-error" role="alert">此版本未接收文档，请改选工作流版本或关闭转交。</small>}
+    </div>}
     {custom.length > 0 && <>
       <div className="hw-custom-title">
         <Braces size={16} aria-hidden /><strong>自定义参数</strong><span>{custom.length}</span>

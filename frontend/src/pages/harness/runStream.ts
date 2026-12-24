@@ -1,4 +1,5 @@
 import { harnessFailure, type harnessApi, type HarnessRun, type HarnessStep, type FailurePolicy, type SkillChoices, type WorkflowChoice } from '@/api/harness'
+import { validAttachments, type AttachmentRef } from '@/api/chatAttachments'
 import { canonical } from '@/api/workflowValue'
 import { streamEvents } from '@/api/sse'
 
@@ -20,8 +21,10 @@ export class InvalidRun extends Error {}
 // Only compared in memory. Retrying equivalent object inputs must reuse the
 // original nonce, including when JSON keys were entered in a different order.
 export function submissionSignature(query: string, revision?: number, conversation?: string,
-  policy?: FailurePolicy, skills?: SkillChoices, workflow?: WorkflowChoice) {
-  return JSON.stringify([query, revision, conversation, policy, skills, canonical(workflow)])
+  policy?: FailurePolicy, skills?: SkillChoices, workflow?: WorkflowChoice, attachments?: AttachmentRef[]) {
+  const fields = [query, revision, conversation, policy, skills, canonical(workflow)]
+  if (attachments?.length) fields.push(attachments.map(item => [item.type, item.file_id]))
+  return JSON.stringify(fields)
 }
 
 // Draft debugging and releases predating include_steps keep the original transcript.
@@ -37,7 +40,8 @@ export function checkRun(run: HarnessRun, origin: HarnessRun['origin'] | null, i
   if (!origin || typeof run?.run_id !== 'string' || !run.run_id || (id && run.run_id !== id) || run.origin !== origin ||
     (origin === 'plaza' && (typeof run.conversation_id !== 'string' || !run.conversation_id)) ||
     (conversation && run.conversation_id !== conversation) || (origin === 'debug' && run.conversation_id) ||
-    typeof run.query !== 'string' || (run.answer != null && typeof run.answer !== 'string') ||
+    typeof run.query !== 'string' || !validAttachments(run.attachments, origin === 'plaza') || (!run.query.trim() && !run.attachments?.length) ||
+    (run.answer != null && typeof run.answer !== 'string') ||
     (run.workflow_reason != null && typeof run.workflow_reason !== 'string') ||
     [run.include_steps, run.stream, run.async].some(flag => flag !== undefined && typeof flag !== 'boolean') ||
     (run.stream && run.async) ||

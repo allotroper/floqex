@@ -96,7 +96,10 @@ export function workflowParameters(spec: WorkflowSpec, binding: WorkflowBinding,
       raw: changedType ? undefined : raw, steps, selected, issue, stale, sharedHint }
   })
   const issues = rows.filter(row => row.issue)
-  return { rows, obsolete, issues, inputs: issues.length || obsolete.length ? undefined : Object.fromEntries(mapped) }
+  // Files use the caller's scoped turn, never an argument, fixed value or step result.
+  const images = { allowed: spec.accepts_images === true, selected: binding.forward_images === true }
+  const documents = { allowed: spec.accepts_documents === true, selected: binding.forward_documents === true }
+  return { rows, obsolete, issues, images, documents, inputs: issues.length || obsolete.length ? undefined : Object.fromEntries(mapped) }
 }
 
 export type ParameterPlan = ReturnType<typeof workflowParameters>

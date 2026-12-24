@@ -5,7 +5,7 @@ import { api } from '@/api/client'
 import { harnessApi, type HarnessDraft, type Role, type WorkflowBinding } from '@/api/harness'
 import NodeFields, { nodeIDs } from '@/pages/harness/NodeFields'
 import { sameSettings } from '@/pages/harness/RoleSettings'
-import { newBinding, sameWorkflowBindings } from '@/pages/harness/workflowBindings'
+import { draftAcceptsImages, manualMenu, newBinding, sameWorkflowBindings } from '@/pages/harness/workflowBindings'
 
 const root: Role = { id: 'root', name: '总编', prompt: '', model_id: '', provider_id: '', required: true }
 const child: Role = { ...root, id: 'role_1', name: '校对', app_id: '32' }
@@ -48,6 +48,28 @@ test('主智能体名称和节点 ID 只读，子角色和工作流均可编辑�
   assert.equal(sameSettings({ ...root, node_id: 'chief' }, root), false)
   assert.equal(sameSettings({ ...root, node_id: '' }, root), true)
   assert.equal(sameSettings({ ...root, node_id: 'root' }, root), true)
+})
+
+test('主角色、引用角色、工作流的图片授权分别校验，未选手动入口不开放图片输入', () => {
+  assert.equal(draftAcceptsImages(draft), false)
+  for (const role of [child, root]) {
+    assert.equal(sameSettings({ ...role, receive_images: true }, role), false)
+    assert.equal(sameSettings({ ...role, receive_documents: true }, role), false)
+    assert.equal(sameSettings({ ...role, allow_image_history: true }, role), false)
+    assert.equal(sameSettings({ ...role, receive_images: false, allow_image_history: false }, role), true)
+  }
+  assert.equal(draftAcceptsImages({ ...draft, roles: [{ ...child, receive_images: true }] }), true)
+  assert.equal(draftAcceptsImages({ ...draft, roles: [{ ...child, allow_image_history: true }] }), false)
+  const manual = [{ ...flow, forward_images: true, follow_latest: true }]
+  assert.equal(draftAcceptsImages({ ...draft, workflows: { manual } }), false)
+  assert.equal(manualMenu({ manual }, [{ app_id: flow.app_id, version_id: '1', current: true, name: '审核' }])[0].accepts_images, true)
+  const changed = structuredClone(draft)
+  changed.delegations[0].workflows![0].forward_documents = true
+  assert.equal(sameWorkflowBindings(draft, changed), false)
+  assert.equal(draftAcceptsImages(changed), false)
+  changed.delegations[0].workflows![0].forward_images = true
+  assert.equal(draftAcceptsImages(changed), true)
+  assert.equal(sameWorkflowBindings(draft, changed), false)
 })
 
 test('生成节点 ID 跳过画布中已用的 ID、当前编辑值和自身内部 ID', t => {

@@ -1,3 +1,4 @@
+import type { ChatAttachment, AttachmentRef, ImageRef } from './chatAttachments'
 import { api, postStream, type ApiResponse } from './client'
 import type { ApiResponseSettings } from './apiManagement'
 import type { Effect, Policy, ToolBinding } from './mcp'
@@ -10,6 +11,8 @@ export interface WorkflowField {
   has_default?: boolean
 }
 export interface WorkflowSpec {
+  accepts_documents?: boolean
+  accepts_images?: boolean
   app_id: string
   version_id: string
   name: string
@@ -28,6 +31,8 @@ export interface WorkflowInput {
   value?: unknown
 }
 export interface WorkflowBinding {
+  forward_documents?: boolean
+  forward_images?: boolean
   id: string
   node_id?: string
   app_id: string
@@ -54,6 +59,8 @@ export interface WorkflowChoice {
   inputs: Record<string, unknown>
 }
 export interface ManualWorkflow {
+  accepts_documents?: boolean
+  accepts_images?: boolean
   binding_id: string
   name: string
   description?: string
@@ -70,6 +77,9 @@ export interface RoleModelParams {
 }
 
 export interface Role {
+  receive_documents?: boolean
+  receive_images?: boolean
+  allow_image_history?: boolean
   id: string
   node_id?: string
   name: string
@@ -174,6 +184,7 @@ export interface HarnessStep {
 }
 
 export interface HarnessRun extends ApiResponseSettings {
+  attachments?: ChatAttachment[]
   // Absent on releases that predate the plaza output controls.
   include_steps?: boolean
   run_id: string
@@ -235,8 +246,8 @@ export function harnessApi(workspace: string, app: string) {
     }, options),
     release: (draft_revision: number) =>
       api.post<ApiResponse<{ release_id: string; version_id: string }>>(base + '/release', { draft_revision }, options),
-    debug: (query: string, request_id: string, draft_revision: number, failure_policy?: FailurePolicy, workflow?: WorkflowChoice) =>
-      api.post<ApiResponse<HarnessRun>>(base + '/harness/debug-runs', { query, request_id, draft_revision, failure_policy, workflow }, options),
+    debug: (query: string, request_id: string, draft_revision: number, failure_policy?: FailurePolicy, workflow?: WorkflowChoice, attachments?: ImageRef[]) =>
+      api.post<ApiResponse<HarnessRun>>(base + '/harness/debug-runs', { query, request_id, draft_revision, failure_policy, workflow, attachments }, options),
     async grants(conversation_id: string, signal: AbortSignal) {
       const { data } = await api.get<ApiResponse<{ items: Grant[] }>>(base + '/skill-grants',
         { ...options, params: { conversation_id: conversation_id || undefined }, signal })
@@ -249,8 +260,8 @@ export function harnessApi(workspace: string, app: string) {
       return items
     },
     revokeGrant: (id: string) => api.delete(base + '/skill-grants', { ...options, params: { id } }),
-    submit: (query: string, request_id: string, conversation_id?: string, failure_policy?: FailurePolicy, skills?: SkillChoices, workflow?: WorkflowChoice) =>
-      api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy, ...skills, workflow },
+    submit: (query: string, request_id: string, conversation_id?: string, failure_policy?: FailurePolicy, skills?: SkillChoices, workflow?: WorkflowChoice, attachments?: AttachmentRef[]) =>
+      api.post<ApiResponse<HarnessRun>>('/v1/plaza' + path + '/runs', { query, request_id, conversation_id, failure_policy, ...skills, workflow, attachments },
         { ...options, timeout: 310_000 }),
     run: (id: string, signal: AbortSignal) => api.get<ApiResponse<HarnessRun>>(url(id), { ...options, signal }),
     events: (id: string, signal: AbortSignal) => postStream(url(id) + '/events', { stream: true }, signal),

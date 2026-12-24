@@ -280,6 +280,8 @@ export function BindingForm({ draft, role, catalog, edit, close, save, position,
           <Section title="输入映射" icon={ArrowDownToLine} {...group('inputs')} warning={!!inputIssues}
             summary={inputIssues ? inputIssues + ' 项待配置' : plan.rows.length + ' 项参数'}>
             <WorkflowInputMapping plan={plan} stage={stage} onDemand={onDemand} submitted={submitted} map={map}
+              onImages={forward_images => update({ forward_images })}
+              onDocuments={forward_documents => update({ forward_documents })}
               changeConstant={(field, raw) => {
                 setConstants(new Map(constants).set(field.name, { type: field.type, raw }))
                 modified()
@@ -324,6 +326,8 @@ export function BindingForm({ draft, role, catalog, edit, close, save, position,
                     <summary>手动调用参数 · {chatPlan.rows.filter(r => r.source === 'argument').length} 项由用户填写</summary>
                     <small>手动调用有独立的输入映射，角色的调用参数不受影响。</small>
                     <WorkflowInputMapping plan={chatPlan} stage="manual" submitted={submitted} map={mapChat}
+                      onImages={forward_images => updateChat({ forward_images })}
+                      onDocuments={forward_documents => updateChat({ forward_documents })}
                       changeConstant={(field, raw) => {
                         setChatConstants(new Map(chatConstants).set(field.name, { type: field.type, raw }))
                         modified()

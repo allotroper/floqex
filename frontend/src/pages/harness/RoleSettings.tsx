@@ -1,5 +1,5 @@
-import { useId } from 'react'
-import { Cpu, FileText, GitFork, Plug, Plus, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { useId, type ReactNode } from 'react'
+import { ImageIcon, Cpu, FileText, GitFork, Plug, Plus, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react'
 import type { Role, RoleModelParams } from '@/api/harness'
 import { toolBindingKey } from '@/api/mcp'
 import type { Provider } from '@/api/workspace'
@@ -16,7 +16,7 @@ const parameters = [
 ] as const
 type Parameter = typeof parameters[number]['key']
 export type RoleField = Parameter | 'timeout_seconds'
-type Group = 'model' | 'params' | 'prompt' | 'tools' | 'skills' | 'team' | 'agent'
+type Group = 'vision' | 'model' | 'params' | 'prompt' | 'tools' | 'skills' | 'team' | 'agent'
 
 // Expansion and unfinished input belong to the editor, never the published role.
 export interface RolePanel {
@@ -41,6 +41,8 @@ export function sameSettings(role: Role, saved?: Role) {
   if (!saved || (role.timeout_seconds ?? 0) !== (saved.timeout_seconds ?? 0)) return false
   if ((role.node_id || role.id) !== (saved.node_id || saved.id)) return false
   if (role.model_params?.enable_thinking !== saved.model_params?.enable_thinking) return false
+  if (!!role.receive_documents !== !!saved.receive_documents || !!role.receive_images !== !!saved.receive_images ||
+    !!role.allow_image_history !== !!saved.allow_image_history) return false
   if (!!role.allow_skill_drafts !== !!saved.allow_skill_drafts) return false
   const skills = role.skill_bindings ?? []
   if (skills.length !== (saved.skill_bindings?.length ?? 0) || skills.some(binding =>
@@ -53,9 +55,11 @@ export function sameSettings(role: Role, saved?: Role) {
 }
 
 interface SettingsProps {
+  mainRole: Role
   role: Role
   mcp: ReturnType<typeof useMcpCatalog>
   unavailable: boolean
+  imageNotice?: ReactNode
   panel: RolePanel
   changePanel: (next: RolePanel) => void
   update: (patch: Partial<Role>) => void
@@ -67,15 +71,18 @@ interface SettingsProps {
   onAdd: () => void
 }
 
-export default function RoleSettings({ role, mcp, unavailable, panel, changePanel, update, workspace, providers, setProviders, disabled, canAdd, onAdd }: SettingsProps) {
+export default function RoleSettings({ role, mainRole, mcp, unavailable, imageNotice, panel, changePanel, update, workspace, providers, setProviders, disabled, canAdd, onAdd }: SettingsProps) {
   const root = role.id === 'root'
   const params = role.model_params
   const { expanded = {}, inputs = {} } = panel
   const timeout = inputs.timeout_seconds ?? String(role.timeout_seconds || '')
   const timeoutValid = valid('timeout_seconds', timeout)
   const model = providers.find(p => p.id === role.provider_id)?.models?.find(m => m.id === role.model_id)
+  const effective = role.app_id ? undefined : role.model_id ? model
+    : providers.find(p => p.id === mainRole.provider_id)?.models?.find(m => m.id === mainRole.model_id)
+  const visionIssue = !!(role.receive_images || role.allow_image_history) && !role.app_id && !effective?.supports_vision
   const group = (key: Group) => {
-    const open = expanded[key] ?? !['agent', 'params', 'tools', 'skills'].includes(key)
+    const open = expanded[key] ?? !['agent', 'params', 'tools', 'skills', 'vision'].includes(key)
     return { open, toggle: () => changePanel({ ...panel, expanded: { ...expanded, [key]: !open } }) }
   }
   const paramGroup = group('params')
@@ -152,6 +159,23 @@ export default function RoleSettings({ role, mcp, unavailable, panel, changePane
         <small className="skill-draft-hint">草稿仅任务发起人可见，确认启用后才能使用。</small>
       </Section>
     </>}
+    <Section title="文件权限" icon={ImageIcon} {...group('vision')} warning={visionIssue}
+      summary={visionIssue ? '需要视觉模型' : [role.receive_images && '图片', role.allow_image_history && '历史图片', role.receive_documents && '文档'].filter(Boolean).join('、') || '关闭'}>
+      <div className="ci-vision">
+        <Checkbox label="接收本轮图片" checked={!!role.receive_images} disabled={disabled}
+          onChange={receive_images => update({ receive_images })} />
+        <Checkbox label="允许按需回看本会话的历史图片" checked={!!role.allow_image_history} disabled={disabled}
+          onChange={allow_image_history => update({ allow_image_history })} />
+        <Checkbox label="接收本轮文档文字（仅广场）" checked={!!role.receive_documents}
+          onChange={receive_documents => update({ receive_documents })} />
+        <span className="ci-hint">{role.app_id ? '仅授予所引用智能体的主角色。' :
+          !role.model_id && !root ? '沿用主模型' + (effective ? '「' + effective.model_name + '」' : '') + '。' : ''}
+          文件权限仅对该角色生效。文档只传本轮提取的文字，无需视觉模型。图片回看需在已发布的多轮对话中使用。
+        </span>
+        {imageNotice}
+        {visionIssue && <span role="alert">调试或发布前，请选择支持图片输入的模型。</span>}
+      </div>
+    </Section>
     <Section title="协作设置" icon={GitFork} {...group('team')}>
       {!role.app_id && <Checkbox label="允许创建临时助手" checked={!!role.allow_temporary}
         onChange={checked => update({ allow_temporary: checked })} />}

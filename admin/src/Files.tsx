@@ -15,7 +15,20 @@ const formatOptions = [
   { value: '', label: '全部格式' },
   ...extensions.map(value => ({ value, label: value.toUpperCase() })),
 ]
+const fileTypes = { datasets: '知识库文件', image: '对话图片', document: '对话文档' }
+const typeOptions = [
+  { value: '', label: '全部类型' },
+  ...Object.entries(fileTypes).map(([value, label]) => ({ value, label })),
+]
+const origins = { debug: '调试', plaza: '广场', api: '外部 API' }
 type Action = { kind: 'rename' | 'archive'; file: ManagedFile }
+
+function fileDate(value?: string | null) {
+  const date = value ? new Date(value) : undefined
+  return date && Number.isFinite(date.getTime()) ? date.toLocaleString('zh-CN', {
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }) : '—'
+}
 
 function formatBytes(size: number) {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB']
@@ -190,15 +203,20 @@ function FileDialog({ action: { file, kind }, close, saved }: {
   </dialog>
 }
 
-function FileRow({ file, act }: { file: ManagedFile; act: (action: Action) => void }) {
+export function FileRow({ file, act }: { file: ManagedFile; act: (action: Action) => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const download = useRef<AbortController>()
   useEffect(() => () => download.current?.abort(), [])
-  const Icon = images.includes(file.extension) ? FileImage : ['csv', 'xlsx'].includes(file.extension) ? FileSpreadsheet : FileText
+  // Older servers only returned knowledge base files and omitted type.
+  const dataset = (file.type === 'datasets' || file.type === undefined) && !file.id.startsWith('chat_')
+  const type = dataset ? 'datasets' : file.type
+  const extension = file.extension.toLowerCase()
+  const Icon = type === 'image' || images.includes(extension) ? FileImage :
+    ['csv', 'xlsx'].includes(extension) ? FileSpreadsheet : FileText
 
   async function saveOriginal() {
-    if (busy) return
+    if (busy || !dataset || file.archived) return
     setBusy(true)
     setError('')
     const controller = new AbortController()
@@ -222,15 +240,27 @@ function FileRow({ file, act }: { file: ManagedFile; act: (action: Action) => vo
   return <tr>
     <td><div className="file-name">
       <Icon size={20} aria-hidden="true" />
-      <div><strong title={file.name}>{file.name}</strong><small>{file.extension.toUpperCase()} · {formatBytes(file.file_size)}</small></div>
+      <div><strong title={file.name} dir="auto">{file.name}</strong><small>{file.extension.toUpperCase()} · {formatBytes(file.file_size)}</small></div>
     </div>
     {error && <Message>{error}</Message>}</td>
+    <td data-label="类型">
+      <div className="file-type">
+        <code>{type || '—'}</code>
+        {type && <small>{fileTypes[type]}</small>}
+      </div>
+    </td>
     <td data-label="工作空间" title={file.workspace_id}>{file.workspace_name || file.workspace_id}</td>
-    <td data-label="上传人" title={file.user_id}>{file.user_name || file.user_id || '—'}</td>
-    <td data-label="上传时间" className="date">{file.created_at ? new Date(file.created_at).toLocaleString('zh-CN', {
-      year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
-    }) : '—'}</td>
-    <td><div className="file-actions">
+    <td data-label="上传人" title={file.user_id}>
+      <div>{file.user_name || file.user_id || '—'}
+        {!dataset && file.origin && <small>{origins[file.origin]}</small>}
+      </div>
+    </td>
+    <td data-label="上传时间" className="date">{fileDate(file.created_at)}</td>
+    <td>{!dataset ? <div className="file-readonly">
+      {file.status === 'pending' && <span>待关联 · </span>}
+      {file.status === 'bound' && '已关联 · '}只读
+      {file.expires_at && <small><time dateTime={file.expires_at}>{fileDate(file.expires_at)}</time> 到期</small>}
+    </div> : <div className="file-actions">
       {!file.archived && <>
         <button className="plain" disabled={busy} aria-label="下载" title="下载" onClick={saveOriginal}>
           {busy ? <LoaderCircle className="spin" size={16} /> : <Download size={16} />}<span>下载</span>
@@ -243,19 +273,29 @@ function FileRow({ file, act }: { file: ManagedFile; act: (action: Action) => vo
         title={file.archived ? '恢复' : '归档'} onClick={() => act({ kind: 'archive', file })}>
         {file.archived ? <ArchiveRestore size={16} /> : <Archive size={16} />}<span>{file.archived ? '恢复' : '归档'}</span>
       </button>
-    </div></td>
+    </div>}</td>
   </tr>
 }
 
 interface Query {
   workspace?: FileWorkspace
   keyword: string
+  type: string
   extension: string
   archived: boolean
   page: number
 }
 
-const initialQuery: Query = { keyword: '', extension: '', archived: false, page: 1 }
+const initialQuery: Query = { keyword: '', type: '', extension: '', archived: false, page: 1 }
+
+export function fileListParams(query: Query) {
+  const params = new URLSearchParams({
+    page: String(query.page), per_page: String(pageSize), archived: String(query.archived),
+    keyword: query.keyword, extension: query.extension, workspace_id: query.workspace?.id ?? '',
+  })
+  if (!query.archived && query.type) params.set('type', query.type)
+  return params
+}
 
 export default function FilesPage() {
   const [query, setQuery] = useState(initialQuery)
@@ -267,11 +307,7 @@ export default function FilesPage() {
 
   useEffect(() => {
     const controller = new AbortController()
-    const params = new URLSearchParams({
-      page: String(query.page), per_page: String(pageSize), archived: String(query.archived),
-      keyword: query.keyword, extension: query.extension, workspace_id: query.workspace?.id ?? '',
-    })
-    filesApi.list(params, controller.signal)
+    filesApi.list(fileListParams(query), controller.signal)
       .then(result => {
         if (controller.signal.aborted) return
         const lastPage = Math.max(1, Math.ceil(result.total / pageSize))
@@ -286,7 +322,7 @@ export default function FilesPage() {
     setQuery({ ...query, keyword: input.trim(), page: 1, ...next })
   }
 
-  const filtered = query.keyword || query.extension || query.workspace
+  const filtered = query.keyword || query.type || query.extension || query.workspace
 
   return <main className="content files">
     <div className="heading">
@@ -294,16 +330,17 @@ export default function FilesPage() {
       <Link className="upload-settings" to="/settings/files"><Settings2 size={16} />上传设置</Link>
     </div>
     {notice}
-    <section className="panel files-panel" aria-label="知识库文件">
+    <section className="panel files-panel" aria-label={query.archived ? '已归档的知识库文件' : '知识库文件与对话附件'}>
       <div className="file-status">
         <div className="choices" role="group" aria-label="归档状态">
           <button aria-pressed={!query.archived} onClick={() => filter({ archived: false })}>可用文件</button>
-          <button aria-pressed={query.archived} onClick={() => filter({ archived: true })}>已归档</button>
+          <button aria-pressed={query.archived} onClick={() => filter({ archived: true, type: '' })}>已归档</button>
         </div>
         {list && <span role="status">共 {list.total.toLocaleString()} 个文件 · {formatBytes(list.total_bytes)}</span>}
       </div>
       <div className="file-filters">
         <WorkspacePicker value={query.workspace} change={workspace => filter({ workspace })} />
+        {!query.archived && <Select label="文件类型" value={query.type} options={typeOptions} onChange={type => filter({ type })} />}
         <Select label="文件格式" value={query.extension} options={formatOptions} onChange={extension => filter({ extension })} />
         <form className="search" onSubmit={event => { event.preventDefault(); filter({}) }}>
           <Search size={16} />
@@ -317,10 +354,10 @@ export default function FilesPage() {
           <FolderOpen size={32} />
           <strong>{filtered ? '没有匹配的文件' : query.archived ? '暂无归档文件' : '暂无可用文件'}</strong>
           {filtered ? <button onClick={() => { setInput(''); setQuery({ ...initialQuery, archived: query.archived }) }}>清空筛选</button> :
-            !query.archived && <p>各工作空间上传完成的知识库文件会显示在这里。</p>}
+            !query.archived && <p>这里会显示各工作空间的知识库文件和保留期内的对话附件。</p>}
         </div> : <>
           <table aria-label="文件列表">
-            <thead><tr><th>文件名</th><th>工作空间</th><th>上传人</th><th>上传时间</th><th>操作</th></tr></thead>
+            <thead><tr><th>文件名</th><th>类型</th><th>工作空间</th><th>上传人</th><th>上传时间</th><th>操作</th></tr></thead>
             <tbody>{list.items.map(file => <FileRow key={file.id} file={file} act={setAction} />)}</tbody>
           </table>
           <div className="pages">

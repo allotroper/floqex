@@ -1,4 +1,5 @@
-// Package files scopes access to completed knowledge base uploads.
+// Package files manages completed knowledge base uploads. Only the platform
+// administrator can also list metadata for private chat attachments.
 package files
 
 import (
@@ -38,6 +39,7 @@ func CanManageWorkspace(db *gorm.DB, workspaceID, userID string) (bool, error) {
 type Manager struct {
 	files *gorm.DB
 	all   bool
+	admin bool
 }
 
 func completed(db *gorm.DB) *gorm.DB {
@@ -47,7 +49,7 @@ func completed(db *gorm.DB) *gorm.DB {
 
 // Admin is only used behind the independent admin login and setup checks.
 func Admin(db *gorm.DB) Manager {
-	return Manager{files: completed(db).Session(&gorm.Session{}), all: true}
+	return Manager{files: completed(db).Session(&gorm.Session{}), all: true, admin: true}
 }
 
 func Workspace(db *gorm.DB, workspaceID, userID string) (Manager, error) {

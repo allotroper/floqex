@@ -58,6 +58,24 @@ const settings = [
     keywords: '文件上传 分片大小 切片 工作空间 chunk size upload',
   },
   {
+    label: '启用图片和广场文档输入',
+    category: '文件管理',
+    path: '/settings/files#chat-images-enabled',
+    keywords: '图片 文件 文档 广场 PDF Word Excel TXT 对话 上传 多图 消息 开关 启用 关闭 工作流 智能体 环境变量 image input',
+  },
+  {
+    label: '附件适用范围',
+    category: '文件管理',
+    path: '/settings/files#chat-images-scope',
+    keywords: '图片 文档 广场 工作空间 指定 全部 范围 开放 工作流 智能体 workspace',
+  },
+  {
+    label: '已发送附件保留天数',
+    category: '文件管理',
+    path: '/settings/files#chat-image-retention',
+    keywords: '图片 文档 广场 消息 聊天 附件 对话 过期 保留 工作流 智能体 image retention',
+  },
+  {
     label: '后台用户名',
     category: '后台用户',
     path: '/settings/account#admin-username-settings',

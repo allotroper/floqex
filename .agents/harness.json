@@ -8,6 +8,9 @@
       "admin/src/ui.tsx": ["Toggle"]
     }
   },
+  "admin": {
+    "requiredTests": ["tests/FileSettings.spec.tsx", "tests/Files.spec.tsx"]
+  },
   "frontend": {
     "requiredTests": [
       "tests/plugins/provider-form/ModelEditor.spec.tsx",
@@ -342,6 +345,7 @@
       "tests/app/http/controllers/filepolicy/TestUploadPolicies",
       "tests/app/http/controllers/filepolicy/TestChatImagePolicy",
       "tests/app/http/controllers/files/TestFileAccess",
+      "tests/app/http/controllers/files/TestAdminChatAttachments",
       "tests/app/http/controllers/files/TestFileManagement",
       "tests/app/http/controllers/api/v1/dataset/TestUploadPreviewScope",
       "tests/app/http/controllers/api/v1/dataset/TestDatasetList",

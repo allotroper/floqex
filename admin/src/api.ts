@@ -42,10 +42,26 @@ export interface FilePolicy {
   revision: number
   max_file_size_mb: number
   chunk_size_mb: number
+  chat_image_retention_days: number
+  chat_images_enabled: boolean
+  chat_images_workspaces: string[]
+  chat_images_source: 'environment' | 'admin'
+  readonly chat_image_workspace_names?: Record<string, string>
 }
+
+// A change in image access must include both the switch and the scope.
+// Omitting the pair keeps an environment-provided policy under its existing owner.
+export type FilePolicyInput = Omit<FilePolicy, 'chat_images_source' | 'chat_images_enabled' | 'chat_images_workspaces' | 'chat_image_workspace_names'> & (
+  | Pick<FilePolicy, 'chat_images_enabled' | 'chat_images_workspaces'>
+  | { chat_images_enabled?: never; chat_images_workspaces?: never }
+)
 
 export interface ManagedFile {
   id: string
+  type?: 'datasets' | 'image' | 'document'
+  origin?: 'debug' | 'plaza' | 'api'
+  status?: 'pending' | 'bound'
+  expires_at?: string
   name: string
   extension: string
   file_size: number
@@ -53,7 +69,7 @@ export interface ManagedFile {
   workspace_name: string
   user_id: string
   user_name: string
-  created_at: string
+  created_at: string | null
   archived: boolean
 }
 
@@ -128,5 +144,5 @@ export const filesApi = {
     return response.blob()
   },
   settings: (signal: AbortSignal) => request<FilePolicy>('/settings/files', 'GET', undefined, signal),
-  saveSettings: (policy: FilePolicy) => request<FilePolicy>('/settings/files', 'PUT', policy),
+  saveSettings: (policy: FilePolicyInput) => request<FilePolicy>('/settings/files', 'PUT', policy),
 }

@@ -495,10 +495,12 @@ td:last-child { padding-right: 13px; }
   justify-content: space-between; padding: 18px 22px 12px; font-size: 13px; color: var(--muted);
 }
 .file-filters {
-  display: grid; grid-template-columns: minmax(160px, 240px) 132px minmax(300px, 1fr);
+  display: flex; flex-wrap: wrap;
   padding: 0 22px 18px; align-items: center; gap: 12px;
 }
-.file-filters .search { padding: 0; justify-self: end; width: 100%; }
+.file-filters .space-filter { flex: 1 1 160px; max-width: 240px; }
+.file-filters .select { flex: 0 0 132px; }
+.file-filters .search { padding: 0; margin-left: auto; flex: 1.6 1 265px; }
 .file-filters .search svg { left: 12px; pointer-events: none; }
 .file-filters .search button { height: 41px; }
 .upload-settings:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
@@ -541,15 +543,20 @@ td:last-child { padding-right: 13px; }
 .files :is(td, th) { padding-inline: 14px; }
 .files :is(th, td):first-child { padding-left: 22px; }
 .files th:first-child { width: auto; }
-.files th:nth-child(2) { width: 18%; }
-.files th:nth-child(3) { width: 14%; }
-.files th:nth-child(4) { width: 165px; }
+.files th:nth-child(2) { width: 104px; }
+.files th:nth-child(3) { width: 15%; }
+.files th:nth-child(4) { width: 12%; }
+.files th:nth-child(5) { width: 158px; }
 .files th:last-child { padding-right: 22px; width: 236px; }
 .files .date { font-size: 13px; }
+.file-type code { font: 13px ui-monospace, monospace; }
+.file-readonly { color: var(--muted); font-size: 13px; }
+.file-readonly > span { color: var(--warn); }
+.file-readonly small { text-wrap: balance; }
+.files td small { font-size: 12px; }
 .file-name, .file-actions, .rename-input, .policy-input { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .file-name > div { min-width: 0; }
 .file-name > svg { color: var(--accent); }
-.file-name small { font-size: 12px; }
 .file-actions { justify-content: flex-end; gap: 0; }
 .file-actions button.plain { padding-inline: 8px; font-size: 13px; height: 34px; gap: 5px; }
 .file-actions button:hover:not(:disabled) { color: var(--accent); }
@@ -560,34 +567,69 @@ td:last-child { padding-right: 13px; }
 }
 .policy-row + .policy-row { border-top: 1px solid var(--border); padding-bottom: 0; }
 .policy-row label { font-weight: 600; }
+.image-policy, .image-spaces, .image-spaces button span { min-width: 0; }
+.image-spaces button strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.image-policy .policy-row, .image-scope { border-top: 1px solid var(--border); }
+.image-policy .policy-row { padding-bottom: 0; }
+.image-scope { padding-block: 18px; }
+.image-scope-heading { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+.image-scope .choices { max-width: 100%; }
+.image-scope .choices button { padding-inline: 10px; }
+.image-spaces { display: grid; gap: 10px; margin-top: 14px; }
+.image-spaces .space-list { margin: 0; border: 1px solid var(--border); border-radius: 10px; padding: 6px; }
+.image-spaces .pages { padding: 0; justify-content: center; }
+.image-spaces .space-list small { font-weight: 400; }
+@media (max-width: 410px) {
+  .image-spaces .space-list button, .image-selections button { padding-inline: 5px; gap: 4px; }
+  .image-spaces .space-list small, .image-selections button span { font-size: 11px; letter-spacing: -.15px; }
+}
+.image-selections { display: flex; flex-wrap: wrap; gap: 6px; max-height: 170px; overflow: auto; padding: 3px; }
+.image-selections button { max-width: 100%; height: auto; padding: 6px 9px; font-size: 12px; background: var(--soft); }
+.image-selections button span { overflow-wrap: anywhere; white-space: normal; text-align: left; font-weight: 400; }
+@media (max-width: 370px) {
+  .settings-details .image-scope .choices { width: 100%; grid-template-columns: 1fr; }
+}
 
-@media (min-width: 801px) and (max-width: 1160px) {
+@media (min-width: 931px) and (max-width: 1160px) {
   .file-actions span { display: none; }
   .files th:last-child { width: 125px; }
-  .files th:nth-child(4) { width: 106px; }
+  .files th:nth-child(2) { width: 88px; }
+  .files th:nth-child(5) { width: 106px; }
   .files :is(td, th) { padding-inline: 9px; }
 }
-@media (max-width: 930px) {
-  .file-filters { grid-template-columns: minmax(0, 1fr) 132px; gap: 9px; }
-  .file-filters .search { max-width: none; grid-column: 1 / -1; }
+@media (max-width: 1040px) {
+  .file-filters { gap: 9px; }
+  .file-filters .space-filter { max-width: none; }
+  .file-filters .search { max-width: none; flex-basis: 100%; }
 }
-@media (max-width: 800px) {
+@media (max-width: 930px) {
   .file-status { padding: 14px 14px 12px; }
   .file-status .choices { width: auto; }
   .file-status .choices button { padding-inline: 11px; }
   .file-filters { padding: 0 14px 14px; }
-  .files tr { grid-template-columns: minmax(0, 1fr); gap: 7px; }
-  .files td, .files td:first-child { padding: 0; }
+  .files table, .files tbody { display: block; }
+  .files thead { display: none; }
+  .files tr {
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px;
+    border-top: 1px solid var(--border); padding: 16px;
+  }
+  .files td, .files td:first-child { padding: 0; border: none; }
   .files td[data-label] { display: flex; justify-content: space-between; gap: 15px; text-align: right; font-size: 13px; }
   .files td[data-label]::before { content: attr(data-label); color: var(--muted); flex-shrink: 0; }
+  .files td[data-label] small, .file-readonly small { display: inline-block; margin: 0 0 0 7px; }
   .file-name { margin-bottom: 5px; }
   .file-name strong { white-space: normal; }
   .files td:last-child { justify-content: flex-end; }
+}
+@media (max-width: 800px) {
   .policy-row { grid-template-columns: minmax(0, 1fr); gap: 10px; padding-block: 18px; }
   .policy-input { max-width: 146px; }
 }
+@media (max-width: 560px) {
+  .file-filters .space-filter { flex-basis: 100%; }
+  .file-filters .select { flex: 1 1 112px; }
+}
 @media (max-width: 520px) {
-  .file-filters { grid-template-columns: minmax(0, 1fr) 124px; }
   .file-filters .search button { padding-inline: 10px; }
   .file-filters :is(input, button, .select) { font-size: 13px; }
   .file-filters :is(.space-filter, .select) > button { padding-inline: 8px; }
@@ -595,6 +637,5 @@ td:last-child { padding-right: 13px; }
   .file-actions { flex-wrap: wrap; }
 }
 @media (max-width: 360px) {
-  .file-filters { grid-template-columns: minmax(0, 1fr); }
   .file-actions button.plain { padding-inline: 5px; }
 }

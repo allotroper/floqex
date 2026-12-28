@@ -4,7 +4,7 @@ import {
 } from './chatAttachments'
 import { fileDigest } from '@/utils/fileDigest'
 import { parseValue } from './workflowValue'
-import type { ApiResponseSettings, ReleasedAgent, WorkflowInputField } from './apiManagement'
+import { isWorkflowFileField, type ApiResponseSettings, type ReleasedAgent, type WorkflowInputField } from './apiManagement'
 import { streamEvents } from './sse'
 import { keyPrefixLength, readSteps, redact, stepStream, type StepView } from './apiDebugSteps'
 
@@ -45,7 +45,7 @@ export interface DebugParams extends ApiResponseSettings {
 
 // Browser-only drafts. Neither request builders nor copyable examples accept File objects.
 type DebugReceipt = Pick<ChatImage, 'file_id' | 'expires_at'> & { submitted?: boolean }
-export type DebugAttachmentDraft = AttachmentSource | { type: 'image' | 'file'; file: File; receipt?: DebugReceipt }
+export type DebugAttachmentDraft = AttachmentSource | { type: 'image' | 'file'; file: File; receipt?: DebugReceipt; field?: string }
 export type DebugDraft = Omit<DebugParams, 'attachments'> & { attachments?: DebugAttachmentDraft[] }
 
 // The server changes the retention period when a run binds a file. Never
@@ -65,7 +65,7 @@ export function debugPreviewParams(draft: DebugDraft): DebugParams {
   const { attachments, ...params } = draft
   if (!attachments) return params
   return { ...params, attachments: attachments.map((item, index) => 'file' in item
-    ? { type: item.type, file_id: 'file_upload_' + (index + 1) } : item) }
+    ? { type: item.type, file_id: 'file_upload_' + (index + 1), ...(item.field ? { field: item.field } : {}) } : item) }
 }
 
 export function debugAttachmentError(items: DebugAttachmentDraft[], limits?: FileLimits) {
@@ -128,8 +128,10 @@ interface RunBody {
 
 function requestBody(params: DebugParams) {
   const body: RunBody = params.query || !params.attachments?.length ? { query: params.query } : {}
-  if (params.attachments?.length) body.attachments = params.attachments.map(item => 'file_id' in item
-    ? { type: item.type, file_id: item.file_id } : { type: 'image', url: item.url })
+  if (params.attachments?.length) body.attachments = params.attachments.map(item => {
+    const field = item.field ? { field: item.field } : {}
+    return 'file_id' in item ? { type: item.type, file_id: item.file_id, ...field } : { type: 'image', url: item.url, ...field }
+  })
   if (params.conversationId.trim()) body.conversation_id = params.conversationId.trim()
   if (params.requestId) body.request_id = params.requestId
   if (params.mode === 'harness') {
@@ -141,12 +143,14 @@ function requestBody(params: DebugParams) {
   const values = new Map<string, unknown>()
   const names = new Set(['text', 'conversation_id'])
   let error = ''
-  for (const { name, type, required } of params.inputFields ?? []) {
+  for (const field of params.inputFields ?? []) {
+    const { name, type, required } = field
     if (!name.trim() || /\p{Cc}/u.test(name) || names.has(name)) {
       error ||= '工作流参数「' + name + '」名称无效或重复。'
       continue
     }
     names.add(name)
+    if (isWorkflowFileField(field)) continue
     const raw = drafts.get(name)
     drafts.delete(name)
     if (raw !== undefined && typeof raw !== 'string') {
@@ -221,12 +225,25 @@ export function debugInputError(endpoint: DebugEndpoint, params: DebugParams): s
     if (!Array.isArray(attachments) || attachments.length > max) return 'attachments 最多允许 ' + max + ' 个附件。'
     if (attachments.some(item => item?.type === 'image') && !params.accepts_images) return '此发布版本不支持图片输入。'
     if (attachments.some(item => item?.type === 'file') && !params.accepts_files) return '此发布版本不支持文件输入。'
+    const fields = params.mode === 'workflow' ? (params.inputFields ?? []).filter(isWorkflowFileField) : []
+    const counts = new Map<string, number>()
     for (const [index, item] of attachments.entries()) {
-      if ((item?.type !== 'image' && item?.type !== 'file') || Object.keys(item).length !== 2 ||
+      if ((item?.type !== 'image' && item?.type !== 'file') || Object.keys(item).some(key => key !== 'type' && key !== 'field' && key !== 'url' && key !== 'file_id') ||
+        ('file_id' in item && 'url' in item) ||
+        ('field' in item && (typeof item.field !== 'string' || !item.field.trim())) ||
         ('file_id' in item ? typeof item.file_id !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(item.file_id)
           : item.type !== 'image' || !('url' in item) || !validImageURL(item.url))) {
         return '请检查 attachments[' + index + ']，使用文件 ID，图片也可填写公网 HTTPS 地址。'
       }
+      if (!item.field && !fields.length) continue
+      const field = item.field ? fields.find(candidate => candidate.name === item.field) : fields.length === 1 ? fields[0] : undefined
+      if (!field) return '请为 attachments[' + index + '] 选择有效的文件参数。'
+      if ((item.type === 'image' ? field.accepts_images : field.accepts_files) !== true) {
+        return '文件参数「' + field.name + '」不接收此附件类型。'
+      }
+      const count = (counts.get(field.name) ?? 0) + 1
+      if (field.type === 'file' && count > 1) return '文件参数「' + field.name + '」最多接收一个附件。'
+      counts.set(field.name, count)
     }
   }
   if (!params.query.trim() && !attachments?.length) return '请填写问题（query）' + (params.accepts_images || params.accepts_files ? '或添加附件。' : '。')
@@ -330,7 +347,7 @@ export async function prepareDebugRun(
       onUpload(index, receipt)
     }
     if (!receipt.submitted) deadline = Math.min(deadline, receipt.expires_at)
-    resolved.push({ type: item.type, file_id: receipt.file_id })
+    resolved.push({ type: item.type, file_id: receipt.file_id, ...(item.field ? { field: item.field } : {}) })
   }
   signal.throwIfAborted()
   if (deadline <= Date.now()) throw new DebugUploadExpired()

@@ -120,7 +120,7 @@ func Prepare(ctx context.Context, db *gorm.DB, s Scope, requestID, digest string
 		if imageBytes > MaxTotalBytes || limits != nil && (total > limits.MaxTotalBytes || v.Type != "image" && f.SizeBytes > limits.MaxBytes) {
 			return fail(i, ErrTooLarge)
 		}
-		out[i] = Input{Type: v.Type, FileID: f.FileID, importID: claim.ID}
+		out[i] = Input{Type: v.Type, Field: v.Field, FileID: f.FileID, importID: claim.ID}
 	}
 	if claim.ID != "" && claim.Status == "working" {
 		if err := progress(db, claim, ids, "ready"); err != nil {

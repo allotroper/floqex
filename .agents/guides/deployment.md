@@ -131,26 +131,30 @@ Harness 只接受本接口签发的会话 ID，不能沿用广场会话。ID 无
 
 可先向 `POST /agents/{app_id}/files/check-upload` 提交 JSON，通用文件传 `type` 为 `file`、`name`、`size_bytes`、`mime_type` 及原件的小写十六进制 `sha256`。命中时使用 `data.attachment` 的新回执，为空时再上传。无需发送本机路径。
 
-例如，向 `POST /agents/{app_id}/runs` 提交以下请求。允许省略 `query` 只发送附件，工作流的必填参数仍需通过 `inputs` 传递。
+工作流的 `input_fields` 会列出已绑定「文件读取」节点的单文件（`file`）和文件列表（`array[file]`）参数。查看每个参数的 `accepts_files` 和 `accepts_images`，在附件项的 `field` 里填写参数名。只有一个可用文件参数时可以省略 `field`。旧版工作流和 Agent 继续省略 `field`。
+
+例如，工作流有报表列表 `reports` 和单张截图 `cover` 时，向 `POST /agents/{app_id}/runs` 提交以下请求。允许省略 `query` 只发送附件，工作流的其他必填参数仍需通过 `inputs` 传递。
 
 ```json
 {
   "request_id": "compare-example-1",
   "query": "检查报表中的销售额是否与截图一致",
   "attachments": [
-    {"type": "file", "file_id": "<报表上传回执中的 file_id>"},
-    {"type": "image", "url": "https://example.com/after.png"}
+    {"field": "reports", "type": "file", "file_id": "<报表上传回执中的 file_id>"},
+    {"field": "cover", "type": "image", "url": "https://example.com/after.png"}
   ]
 }
 ```
 
-同一项只能选择一种来源。不要传 Base64、data URI、空数组或 `null`。原样重试使用同一个请求号，更换附件、换序或改变 URL 请换请求号。HTTP 413 表示超限，422 表示输入或配置不合规，404 会隐藏无权访问的文件，409 表示请求冲突。拿到 202 后仍需查询运行终态。
+同一项只能选择一种来源。不要传 Base64、data URI、空数组或 `null`。原样重试使用同一个请求号，更换附件、目标参数、顺序或 URL 请换请求号。HTTP 413 表示超限，422 表示输入或配置不合规，404 会隐藏无权访问的文件，409 表示请求冲突。拿到 202 后仍需查询运行终态。
 
 文件按工作空间、应用和 Key 隔离，首次发送后还受原会话限制。共用一把 Key 的多个终端用户由接入方隔离各自的文件、会话和运行标识。不要把签名 URL 写入日志或可共享示例。
 
+启用文件参数前，先更新全部 `harness-worker`，再更新 API 和前台。旧版 Worker 无法识别带有 `field` 的异步请求。无需迁移数据库。回退前先等待在途任务结束，恢复使用旧版附件配置的工作流和关联 Agent 发布版本。
+
 ### 工作流参数
 
-运行工作流时，顶层 `query` 对应开始节点的 `text`，可选的 `conversation_id` 也放在顶层。将其他参数按已发布的名称和类型放入 `inputs` 对象。假设开始节点额外声明了城市、数量和加急标志，请求正文可以写成下面这样。
+运行工作流时，顶层 `query` 对应开始节点的 `text`，可选的 `conversation_id` 也放在顶层。将文件参数放入 `attachments`，其他自定义参数按已发布的名称和类型放入 `inputs` 对象。假设开始节点额外声明了城市、数量和加急标志，请求正文可以写成下面这样。
 
 ```json
 {

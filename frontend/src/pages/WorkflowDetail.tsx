@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type ReactNode } from 'react'
-import { CircleAlert, LocateFixed, ChevronRight } from 'lucide-react'
+import { Braces, Brackets, ChevronRight, CircleAlert, FileText, Files, Hash, LocateFixed, Radical, SquareCheck, Type } from 'lucide-react'
 import { getNodeFailures, isFailureCurrent, type NodeFailure } from './workflowFailures'
 import WorkflowReturnFields from './WorkflowReturnFields'
 import { showToast } from '@/utils/toast'
@@ -14,7 +14,11 @@ import {
   sameReturnFields,
   attachmentReaderChoices,
   promptReaderReferences,
+  addAttachmentInput,
   attachmentStartSource,
+  attachmentStartSources,
+  isFileInputType,
+  updateWorkflowNode,
   createsWorkflowCycle,
   hasAttachmentInput,
   migrateWorkflowAttachments,
@@ -28,6 +32,7 @@ import {
   fileExtractOutputs,
   sameAttachmentNodes,
   workflowDebugInputs,
+  workflowFileInputs,
   consumeWorkflowStream,
   type WorkflowRunNode,
   migrateLegacyStartNodeFields,
@@ -81,6 +86,16 @@ function portCenterY(nodeY: number, nodeHeight: number): number {
 }
 
 const PARAM_TYPES = ['string', 'int', 'float', 'bool', 'array', 'object'].map((value) => ({ value, label: value }))
+const START_PARAM_TYPES = [
+  { value: 'string', label: '文本', icon: Type },
+  { value: 'int', label: '整数', icon: Hash },
+  { value: 'float', label: '浮点数', icon: Radical },
+  { value: 'bool', label: '布尔值', icon: SquareCheck },
+  { value: 'array', label: '数组', icon: Brackets },
+  { value: 'object', label: '对象', icon: Braces },
+  { value: 'file', label: '单文件', icon: FileText },
+  { value: 'array[file]', label: '文件列表', icon: Files },
+].map(option => ({ ...option, hint: option.value }))
 const CODE_LANGUAGES = ['python', 'javascript'].map((value) => ({ value, label: value }))
 const BOOLEAN_OPTIONS = [
   { value: '', label: '未设置' },
@@ -253,12 +268,15 @@ function getUpstreamNodes(graph: WorkflowGraph, nodeId: string): WorkflowNode[] 
   const consumer = graph.nodes.find(node => node.id === nodeId)
   return graph.nodes.filter((n) => n.id !== nodeId && visited.has(n.id)).map(node =>
     node.slug === 'file_read' ? { ...node, outputs: { data: attachmentReaderOutputs(node, consumer).filter(output =>
-      node.operation === 'extract' || output.name !== 'text' || output.type !== 'array') } } : node)
+      node.operation === 'extract' || output.name !== 'text' || output.type !== 'array') } }
+      : node.slug === 'start' ? { ...node, inputs: { data: (node.inputs?.data ?? []).filter(input => !isFileInputType(input.type)) } }
+      : node)
 }
 
 function attachmentCaption(graph: WorkflowGraph | null, source?: WorkflowAttachmentSource) {
   const node = graph?.nodes.find(item => item.id === source?.node_id)
-  return source && node ? node.name + ' · ' + source.field : '来源不可用'
+  return source && node && graph && attachmentStartSources(graph).some(option =>
+    option.node_id === source.node_id && option.field === source.field) ? node.name + ' · ' + source.field : '未选择文件参数'
 }
 
 function attachmentReaderOutputs(node: WorkflowNode, consumer?: WorkflowNode): WorkflowNodeOutput[] {
@@ -772,6 +790,7 @@ function NodeEditorPanel({
   workspaceId,
   graph,
   onUpdate,
+  onAddAttachmentInput,
   onProvidersUpdated,
   onClose,
 }: {
@@ -783,7 +802,8 @@ function NodeEditorPanel({
   providers: Provider[]
   workspaceId: string
   graph: WorkflowGraph
-  onUpdate: (patch: Partial<WorkflowNode>) => void
+  onUpdate: (patch: Partial<WorkflowNode>, previousFile?: string, nextFile?: string) => void
+  onAddAttachmentInput: () => void
   onProvidersUpdated: (list: Provider[]) => void
   onClose: () => void
 }) {
@@ -803,7 +823,7 @@ function NodeEditorPanel({
 
   const template = nodeObjects.find((t) => t.slug === slug)
   const nodeTypeLabel = workflowNodeTypeLabel(slug, template?.name)
-  const builtInInputNames = new Set((template?.inputs?.data ?? []).map((p) => p.name))
+  const builtInInputNames = new Set(slug === 'start' ? ['text', 'conversation_id'] : (template?.inputs?.data ?? []).map((p) => p.name))
   const builtInOutputNames = new Set((template?.outputs?.data ?? []).map((p) => p.name))
 
   const upstreamNodes = getUpstreamNodes(graph, node.id)
@@ -961,7 +981,7 @@ function NodeEditorPanel({
     const patch = { include_images, include_files }
     onUpdate(legacyReader ? patch : { ...patch, outputs: { data: fileExtractOutputs({ ...node, ...patch }) } })
   }
-  const expectedAttachmentSource = attachmentStartSource(graph)
+  const readerSources = isFileReadNode ? attachmentStartSources(graph) : []
   const badReaderSource = !hasAttachmentInput(graph, node)
   const outputs = attachmentReaderOutputs(node)
   const isIntentRecognitionNode = slug === 'intent_recognition'
@@ -1050,8 +1070,17 @@ function NodeEditorPanel({
 
   const updateInput = (index: number, patch: Partial<WorkflowNodeInput>) => {
     const inputs = [...(node.inputs?.data ?? [])]
-    inputs[index] = { ...inputs[index], ...patch }
-    onUpdate({ inputs: { data: inputs } })
+    const previous = inputs[index]
+    const next = { ...previous, ...patch }
+    if (isStartNode && patch.type !== undefined && isFileInputType(previous.type) !== isFileInputType(next.type)) {
+      delete next.value
+      if (isFileInputType(next.type)) delete next.required
+    }
+    inputs[index] = next
+    const changedFile = isStartNode && isFileInputType(previous.type) &&
+      (previous.name !== next.name || !isFileInputType(next.type))
+    onUpdate({ inputs: { data: inputs } },
+      changedFile ? previous.name : undefined, isFileInputType(next.type) ? next.name : undefined)
   }
 
   const addInput = () => {
@@ -1060,8 +1089,10 @@ function NodeEditorPanel({
   }
 
   const removeInput = (index: number) => {
-    const inputs = (node.inputs?.data ?? []).filter((_, i) => i !== index)
-    onUpdate({ inputs: { data: inputs } })
+    const fields = node.inputs?.data ?? []
+    const removed = fields[index]
+    const inputs = fields.filter((_, i) => i !== index)
+    onUpdate({ inputs: { data: inputs } }, isStartNode && isFileInputType(removed.type) ? removed.name : undefined)
   }
 
   const updateOutput = (index: number, patch: Partial<WorkflowNodeOutput>) => {
@@ -1145,11 +1176,6 @@ function NodeEditorPanel({
         {isStartNode && <div className="wf-editor-section">
           <div className="form-group">
             <ApiResponseMode settings={node} onChange={onUpdate} />
-          </div>
-          <div className="form-group wf-attachment-field">
-            <span className="wf-editor-section-title">内置附件</span>
-            <span><code>attachments</code> · Array[File] · 可选</span>
-            <small className="ci-hint">从本轮提交的附件取得，供文件读取节点使用。普通业务参数独立配置。</small>
           </div>
         </div>}
 
@@ -1465,11 +1491,15 @@ function NodeEditorPanel({
         {isFileReadNode && <div className="wf-editor-section wf-reader-settings">
           <div className="wf-attachment-field" {...fieldProps('attachment_source')}>
             <span className="wf-editor-section-title">附件来源</span>
-            <code>{attachmentCaption(graph, node.attachment_source)}</code>
-            {badReaderSource && <div role="alert">附件来源应为开始节点的 attachments。
-              {expectedAttachmentSource && <button type="button" className="btn btn-secondary btn-sm"
-                onClick={() => onUpdate({ attachment_source: expectedAttachmentSource })}>改用开始节点附件</button>}
-            </div>}
+            {readerSources.length > 0 ? (
+              <Select aria-label="附件来源" placeholder="请选择开始节点的文件参数"
+                value={badReaderSource ? '' : node.attachment_source?.field ?? ''}
+                options={readerSources.map(source => ({ value: source.field, label: attachmentCaption(graph, source) }))}
+                onChange={field => onUpdate({ attachment_source: readerSources.find(source => source.field === field) })} />
+            ) : (
+              <button type="button" className="btn btn-secondary btn-sm"
+                onClick={onAddAttachmentInput}>添加开始节点文件列表</button>
+            )}
           </div>
           <div className="wf-reader-kinds" role="group" aria-label="附件类型" {...fieldProps('include_files')}>
             <span className="wf-editor-section-title">附件类型</span>
@@ -1499,24 +1529,49 @@ function NodeEditorPanel({
           )}
           {(node.inputs?.data ?? []).map((inp, i) => {
             if (!acceptsInput(inp.name)) return null
-            const isBuiltIn = isFileReadNode || builtInInputNames.has(inp.name)
             const isStart = slug === 'start'
+            const isFile = isStart && isFileInputType(inp.type)
+            const isBuiltIn = isFileReadNode || (!isFile && builtInInputNames.has(inp.name) &&
+              (!isStart || node.inputs?.data.findIndex(field => field.name === inp.name) === i))
             return (
               <div key={i} className="wf-editor-param-card" {...fieldProps(`inputs.${inp.name}`)}>
                 <div className="wf-editor-param-row">
-                  <input
-                    type="text"
-                    placeholder="参数名"
-                    value={inp.name}
-                    readOnly={isBuiltIn}
-                    className={isBuiltIn ? 'wf-editor-readonly' : ''}
-                    onChange={(e) => updateInput(i, { name: e.target.value })}
-                  />
+                  {isFile ? (
+                    <input
+                      key={inp.name}
+                      type="text"
+                      aria-label="文件参数名"
+                      placeholder="参数名"
+                      defaultValue={inp.name}
+                      onBlur={event => {
+                        const name = event.currentTarget.value.trim()
+                        if (!name || /[.{}\s\p{Cc}]/u.test(name) || name === 'text' || name === 'conversation_id' ||
+                          node.inputs?.data.some((field, index) => index !== i && field.name === name)) {
+                          event.currentTarget.value = inp.name
+                          if (name || inp.name) showToast('请输入有效且不重复的文件参数名。', 'error')
+                        } else if (name !== inp.name) {
+                          updateInput(i, { name })
+                        }
+                      }}
+                      onKeyDown={event => {
+                        if (!event.nativeEvent.isComposing && event.key === 'Enter') event.currentTarget.blur()
+                      }}
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      placeholder="参数名"
+                      value={inp.name}
+                      readOnly={isBuiltIn}
+                      className={isBuiltIn ? 'wf-editor-readonly' : ''}
+                      onChange={(event) => updateInput(i, { name: event.target.value })}
+                    />
+                  )}
                   <Select
                     aria-label={`输入参数 ${inp.name || i + 1} 的类型`}
                     className="wf-param-type"
                     value={inp.type}
-                    options={PARAM_TYPES}
+                    options={isStart ? START_PARAM_TYPES : PARAM_TYPES}
                     disabled={isBuiltIn}
                     onChange={(type) => updateInput(i, { type })}
                   />
@@ -1760,19 +1815,34 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   const attachmentAccess = useDebugAttachmentAccess(workspaceId)
   const attachments = useAttachmentDraft(workspaceId ?? '', appId ?? '', 'debug', attachmentAccess.enabled, true, attachmentAccess.fileLimits)
   const attachmentCapabilities = useMemo(() => graph ? workflowAttachmentCapabilities(graph) : undefined, [graph])
+  const fileInputs = useMemo(() => graph ? workflowFileInputs(graph) : [], [graph])
   const configuredForImages = attachmentCapabilities?.images === true
   const configuredForFiles = attachmentCapabilities?.files === true
-  const acceptsImages = attachmentAccess.enabled && configuredForImages
-  const acceptsFiles = !!attachmentAccess.fileLimits && configuredForFiles
+  function fileAccess(field?: string) {
+    const capabilities = graph && (!fileInputs.length || fileInputs.some(input => input.name === field))
+      ? workflowAttachmentCapabilities(graph, field) : undefined
+    return {
+      images: attachmentAccess.enabled && capabilities?.images === true,
+      files: !!attachmentAccess.fileLimits && capabilities?.files === true,
+    }
+  }
+  const { images: acceptsImages, files: acceptsFiles } = fileAccess()
   const canAttach = acceptsImages || acceptsFiles
-  function canUse(file: File) {
-    return isImageFile(file) ? acceptsImages : acceptsFiles
+  function canUse(file: File, field?: string) {
+    const access = fileAccess(field)
+    return isImageFile(file) ? access.images : access.files
   }
-  function selectFiles(files: File[]) {
-    if (files.some(file => !canUse(file))) return attachments.reportError('当前工作流不接收所选附件，请检查模型节点和文件读取节点。')
-    void attachments.append(files)
+  function selectFiles(files: File[], field?: string, single = false) {
+    if (files.some(file => !canUse(file, field))) {
+      return attachments.reportError('当前参数不接收所选附件，请检查文件读取节点。')
+    }
+    void attachments.append(files, field, single)
   }
-  const attachmentMismatch = attachments.rows.some(row => !canUse(row.file))
+  const orphanedAttachments = attachments.rows.filter(row => row.orphaned || (
+    fileInputs.length ? !fileInputs.some(field => field.name === row.field) : !!row.field))
+  const attachmentMismatch = attachments.rows.some(row => !canUse(row.file, row.field)) ||
+    orphanedAttachments.length > 0 ||
+    fileInputs.some(field => field.type === 'file' && attachments.rows.filter(row => !row.orphaned && row.field === field.name).length > 1)
   const runBusy = running || saving || attachments.uploading
   const [startInputs, setStartInputs] = useState<Record<string, string>>({})
 
@@ -2012,15 +2082,14 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     if (explicit && input) startInputRefs.current.get(input)?.focus()
   }, [reveal, graph, pan, runFailures, runPanelFullscreen, activeNav])
 
+  const updateAttachmentField = attachments.updateField
   const updateSelectedNode = useCallback(
-    (patch: Partial<WorkflowNode>) => {
-      if (!graph || !selectedNodeId) return
-      setGraph({
-        ...graph,
-        nodes: graph.nodes.map((n) => (n.id === selectedNodeId ? { ...n, ...patch } : n)),
-      })
+    (patch: Partial<WorkflowNode>, previousFile?: string, nextFile?: string) => {
+      if (!selectedNodeId) return
+      if (previousFile !== undefined) updateAttachmentField(previousFile, nextFile)
+      setGraph(current => current && updateWorkflowNode(current, selectedNodeId, patch, previousFile, nextFile))
     },
-    [graph, selectedNodeId],
+    [selectedNodeId, updateAttachmentField],
   )
 
   const handleAddNode = useCallback(
@@ -2529,7 +2598,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     startNode?.inputs?.data?.length
       ? startNode.inputs.data
       : startNode?.outputs?.data ?? []
-  const startPanelOutputs = startRunFields.filter((o) => o.name !== 'conversation_id')
+  const startPanelOutputs = startRunFields.filter((o) => o.name !== 'conversation_id' && !isFileInputType(o.type))
   const showConversationReset = startRunFields.some((o) => o.name === 'conversation_id')
 
   const cursorStyle =
@@ -2841,10 +2910,8 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                   </div>}
                   {node.slug === 'file_read' && fileReaderIncludes(node, 'files') && fileReaderMode(node) === 'list' &&
                     <div className="wf-node-desc">引用 text 时提取正文，每个文件一项。</div>}
-                  {(cardPortList.length > 0 || (node.slug === 'start' && node.attachment_input)) && (
+                  {cardPortList.length > 0 && (
                     <div className="wf-node-ports">
-                      {node.slug === 'start' && node.attachment_input &&
-                        <span className="wf-node-port wf-node-port--attachments" title="内置可选附件">attachments: Array[File] · 可选</span>}
                       {cardPortList.map((o) => {
                         const source = node.slug === 'start' && startFailures.get(o.name)
                         return source ? (
@@ -2930,6 +2997,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
             workspaceId={workspaceId ?? ''}
             graph={graph!}
             onUpdate={updateSelectedNode}
+            onAddAttachmentInput={() => setGraph(current => current && addAttachmentInput(current, selectedNode.id))}
             onProvidersUpdated={setProviders}
             onClose={() => setSelectedNodeId(null)}
           />
@@ -2971,8 +3039,8 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
               </div>
             </div>
             <div className="wf-run-panel-body">
-              {(startPanelOutputs.length > 0 || showConversationReset || configuredForImages || configuredForFiles || attachmentMismatch) && (
-                <div className="wf-run-inputs" {...attachments.dropZone(runBusy || !canAttach, selectFiles)}>
+              {(startPanelOutputs.length > 0 || fileInputs.length > 0 || showConversationReset || configuredForImages || configuredForFiles || attachmentMismatch) && (
+                <div className="wf-run-inputs" {...(!fileInputs.length && attachments.dropZone(runBusy || !canAttach, selectFiles))}>
                   <div className="wf-run-inputs-head">
                     <div className="wf-run-inputs-title">开始节点输入</div>
                     {showConversationReset && (
@@ -2998,8 +3066,28 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                     )}
                   </div>
                   {(configuredForImages || configuredForFiles) && attachmentAccess.notice}
-                  {(canAttach || attachmentMismatch) && <ChatAttachments draft={attachments} canAdd={canAttach} images={acceptsImages} files={acceptsFiles} disabled={runBusy} onFiles={selectFiles} />}
-                  {attachmentMismatch && <div className="wf-run-input-error" role="alert">请移除不受支持的附件，或检查文件读取节点及模型的附件来源。</div>}
+                  {!fileInputs.length && (canAttach || attachmentMismatch) && <ChatAttachments draft={attachments}
+                    canAdd={canAttach} images={acceptsImages} files={acceptsFiles} disabled={runBusy} onFiles={selectFiles}
+                    showFields={!!orphanedAttachments.length} />}
+                  {fileInputs.map((field, index) => {
+                    const { images, files } = fileAccess(field.name)
+                    const single = field.type === 'file'
+                    const onFiles = (selected: File[]) => selectFiles(selected, field.name, single)
+                    return (
+                      <div className="form-group" key={field.name} role="group"
+                        aria-label={field.name} {...attachments.dropZone(runBusy || !(images || files), onFiles)}>
+                        <label>{field.name} <span className="text-muted">({single ? '单文件' : '文件列表'})</span></label>
+                        <ChatAttachments draft={attachments} canAdd={images || files} images={images} files={files}
+                          disabled={runBusy} onFiles={onFiles} single={single}
+                          rows={attachments.rows.filter(row => !row.orphaned && row.field === field.name)} showStatus={index === 0} />
+                        {!images && !files && attachmentAccess.enabled &&
+                          <small className="ci-hint">此参数暂不可上传，请检查文件读取节点和工作空间设置。</small>}
+                      </div>
+                    )
+                  })}
+                  {fileInputs.length > 0 && orphanedAttachments.length > 0 && <ChatAttachments draft={attachments}
+                    disabled={runBusy} rows={orphanedAttachments} previewOnly showFields showStatus={false} />}
+                  {attachmentMismatch && <div className="wf-run-input-error" role="alert">请移除不符合当前参数配置的附件。</div>}
                   {startPanelOutputs.map((o, i) => {
                     const failure = startFailures.get(o.name)
                     return (

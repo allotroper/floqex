@@ -11,6 +11,7 @@ import (
 
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/start"
 	"github.com/allotroper/floqex/api/library/snowflake"
 )
 
@@ -141,26 +142,8 @@ func AssignStartNodeInputs(g *Graph, inputs *base.Inputs) int {
 	}
 	assigned := 0
 	for _, n := range g.Nodes {
-		rv := reflect.ValueOf(n)
-		for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
-			if rv.IsNil() {
-				break
-			}
-			rv = rv.Elem()
-		}
-		if !rv.IsValid() || rv.Kind() != reflect.Struct {
-			continue
-		}
-		slugField := rv.FieldByName("Slug")
-		if !slugField.IsValid() || fmt.Sprint(slugField.Interface()) != string(constant.NodeObjectSlugStart) {
-			continue
-		}
-		inputsField := rv.FieldByName("Inputs")
-		if !inputsField.IsValid() || !inputsField.CanSet() {
-			continue
-		}
-		if inputsField.Type() == reflect.TypeOf(&base.Inputs{}) {
-			inputsField.Set(reflect.ValueOf(cloneInputs(inputs)))
+		if node, ok := n.(*start.Node); ok && node != nil {
+			node.BindInputs(cloneInputs(inputs))
 			assigned++
 		}
 	}

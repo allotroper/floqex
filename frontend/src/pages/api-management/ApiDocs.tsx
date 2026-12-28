@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Braces, CircleAlert, LoaderCircle, Play, Square } from 'lucide-react'
-import { apiKeys, apiResponseMode, documentationBaseURL, scopesForApp, type KeyCatalog } from '@/api/apiManagement'
+import { apiKeys, apiResponseMode, documentationBaseURL, isWorkflowValueField, scopesForApp, type KeyCatalog } from '@/api/apiManagement'
 import {
   debugDraftError, debugKeyError, debugPreviewParams, debugRequest, DebugUploadExpired,
   needsDebugUpload, prepareDebugRun, sendDebug, submittedDebugDraft,
@@ -67,6 +67,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
   const draft: DebugDraft = drafts[id] ?? paramsForAgent(agents[0])
   const params = debugPreviewParams(draft)
   const { method, path } = debugRequest(id, { ...emptyParams, appId: params.appId, runId: params.runId, approvalId: params.approvalId })
+  const valueFields = params.inputFields?.filter(isWorkflowValueField) ?? []
   const crossOrigin = new URL(base).origin !== window.location.origin
   const missing = id !== 'list' && !agents.length
   const hasAttachments = params.accepts_images || params.accepts_files
@@ -76,7 +77,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
   } else if (!hasAttachments) {
     const setting = params.mode === 'harness'
       ? '在角色设置中勾选「接收本轮图片」或「接收本轮文件」'
-      : '添加「文件读取」节点并使用开始节点的附件，模型需要附件时再选择该节点的输出'
+      : '在开始节点添加「单文件」或「文件列表」参数，并在「文件读取」节点选择该参数'
     attachmentUnavailable = '请确认工作空间已启用对话附件。' + setting + '。保存并重新发布后即可调试。'
   }
   const scopes = grant && scopesForApp(grant, params.appId)
@@ -307,7 +308,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
               <div className="api-query-label">
                 <label htmlFor="debug-query">问题 {!hasAttachments && <em>*</em>} <code>query</code></label>
                 <button type="button" className="api-text-button" disabled={busy}
-                  title={params.inputFields?.length ? '用示例填入问题和开始节点参数' : '填入示例问题'}
+                  title={valueFields.length ? '用示例填入问题和开始节点参数' : '填入示例问题'}
                   onClick={() => change(sampleParams(params.mode, params.inputFields))}>填入示例</button>
               </div>
               <textarea ref={question} id="debug-query" disabled={busy} rows={3} value={params.query}
@@ -315,7 +316,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
             </div>
             <DebugImages sources={draft.attachments} disabled={busy} unavailableReason={attachmentUnavailable}
               acceptsImages={!hasAttachments || params.accepts_images === true} acceptsFiles={params.accepts_files === true}
-              fileLimits={params.file_limits} uploading={uploading} change={attachments => change({ attachments })} onError={setError} />
+              fileLimits={params.file_limits} inputFields={params.inputFields} uploading={uploading} change={attachments => change({ attachments })} onError={setError} />
             <div className="api-input">
               <label htmlFor="debug-conversation">会话 ID <code>conversation_id</code></label>
               <input id="debug-conversation" inputMode="numeric" placeholder="选填，留空创建新会话" disabled={busy}
@@ -327,8 +328,8 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
                 value={params.requestId} onChange={e => change({ requestId: e.target.value })} />
               <small>仅原样重试时复用。每轮追问请留空或使用新标识。</small>
             </div>
-            {params.mode !== 'harness' && !!params.inputFields?.length && <WorkflowInputs key={params.appId}
-              fields={params.inputFields} inputs={params.inputs} disabled={busy} onChange={inputs => change({ inputs })} />}
+            {params.mode !== 'harness' && !!valueFields.length && <WorkflowInputs key={params.appId}
+              fields={valueFields} inputs={params.inputs} disabled={busy} onChange={inputs => change({ inputs })} />}
           </>}
         </>}
       </div>

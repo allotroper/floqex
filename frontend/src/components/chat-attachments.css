@@ -119,3 +119,15 @@
 .ci-saved.ci-doc { display: flex; align-items: center; width: min(100%, 228px); height: 64px; align-self: center; }
 .ci-saved.ci-doc button { flex: none; width: 32px; height: 32px; margin: 0 5px 0 auto; }
 .ci-saved.ci-doc button:focus-visible { outline-offset: -2px; }
+
+.ci-field-name {
+  display: block;
+  max-width: 100%;
+  padding: 0 6px;
+  margin-top: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.75rem;
+  color: var(--color-text-secondary);
+}

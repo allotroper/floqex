@@ -82,7 +82,7 @@ test('工作流示例和调试请求发送相同的嵌套输入，保留空字�
 
 test('非法工作流输入按字段报错且不会发送，编辑过程中仍能渲染请求示例', async t => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => Response.json({}))
-  const invalid: Record<WorkflowInputField['type'], string[]> = {
+  const invalid = {
     string: ['a\0b'],
     int: ['1.5', '01', '"5"', '9007199254740992', 'null'],
     float: ['1e400', 'true', 'NaN', 'null'],
@@ -90,7 +90,7 @@ test('非法工作流输入按字段报错且不会发送，编辑过程中仍�
     array: ['[', '{}', 'null', '[1,]'],
     object: ['{', '[]', 'null', '"text"'],
   }
-  for (const type of Object.keys(invalid) as WorkflowInputField['type'][]) {
+  for (const type of Object.keys(invalid) as (keyof typeof invalid)[]) {
     for (const value of invalid[type]) {
       const draft = { ...params, inputFields: [{ name: 'cost', type, required: false }], inputs: { cost: value } }
       assert.match(debugInputError('run', draft), /cost/)
@@ -1173,4 +1173,32 @@ test('外部文件查重命中与回退都使用真实类型，运行只携带�
   assert.equal(fetch.mock.callCount(), 4)
   await assert.rejects(prepareDebugRun(base, { ...draft, accepts_files: false }, key, signal, () => {}))
   assert.equal(fetch.mock.callCount(), 4)
+})
+
+test('工作流调试根据开始节点文件参数校验附件并保留绑定字段', async () => {
+  const fields: WorkflowInputField[] = [
+    { name: 'cover', type: 'file', required: false, accepts_images: true },
+    { name: 'reports', type: 'array[file]', required: false, accepts_files: true },
+  ]
+  const image = { type: 'image' as const, file_id: 'img_1', field: 'cover' }
+  const report = { type: 'file' as const, file_id: 'doc_1', field: 'reports' }
+  const draft: DebugParams = {
+    ...params, mode: 'workflow', accepts_files: true, accepts_images: true,
+    inputFields: fields, attachments: [image, report],
+  }
+  assert.equal(debugInputError('run', draft), '')
+  assert.deepEqual(debugRequest('run', draft).body?.attachments, [image, report])
+  assert.equal(debugRequest('run', draft).body?.inputs, undefined)
+  assert.match(debugInputError('run', { ...draft, attachments: [image, image] }), /最多接收一个/)
+  assert.match(debugInputError('run', { ...draft, attachments: [{ ...image, field: 'reports' }] }), /不接收此附件类型/)
+  const unbound = { type: 'image' as const, file_id: 'img_1' }
+  assert.match(debugInputError('run', { ...draft, attachments: [unbound] }), /选择有效的文件参数/)
+  assert.equal(debugInputError('run', { ...draft, inputFields: [fields[0]], attachments: [unbound] }), '')
+  assert.match(debugInputError('run', { ...draft, inputs: { cover: 'img_1' } }), /不接受参数/)
+  const file = new File(['file contents'], 'report.txt', { type: 'text/plain' })
+  const local: DebugDraft = { ...draft, attachments: [
+    { type: 'file', file, field: 'reports', receipt: { file_id: 'doc_1', expires_at: Date.now() + 100000 } },
+  ] }
+  assert.deepEqual(debugPreviewParams(local).attachments, [{ ...report, file_id: 'file_upload_1' }])
+  assert.deepEqual((await prepareDebugRun(base, local, key, signal, () => assert.fail('已有上传回执'))).attachments, [report])
 })

@@ -113,6 +113,11 @@ func (s *Service) submitAgent(ctx context.Context, scope model.Scope, origin str
 		(in.FailurePolicy != "" && in.FailurePolicy != "required" && in.FailurePolicy != "fail_fast" && in.FailurePolicy != "best_effort") {
 		return model.Run{}, ErrInvalid
 	}
+	for _, attachment := range in.Attachments {
+		if attachment.Field != "" {
+			return model.Run{}, ErrInvalid
+		}
+	}
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return model.Run{}, ErrInvalid

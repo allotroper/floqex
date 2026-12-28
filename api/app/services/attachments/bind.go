@@ -2,6 +2,7 @@ package attachments
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	model "github.com/allotroper/floqex/api/app/models/attachment"
@@ -46,6 +47,20 @@ func (r Run) newRef(f model.File, task, source string, ordinal int, now time.Tim
 		row.LeaseUntil = &until
 	}
 	return row
+}
+
+// WorkflowAccess scopes both metadata queries and object reads to the
+// positions assigned to one start parameter. An empty parameter has no access.
+func WorkflowAccess(db *gorm.DB, run Run, images, files []int) (*ImageAccess, *FileAccess) {
+	var imageAccess *ImageAccess
+	var fileAccess *FileAccess
+	if len(images) > 0 {
+		imageAccess = &ImageAccess{db: db, run: run, ordinals: slices.Clone(images)}
+	}
+	if len(files) > 0 {
+		fileAccess = &FileAccess{DB: db, Run: run, Current: true, ordinals: slices.Clone(files)}
+	}
+	return imageAccess, fileAccess
 }
 
 // Bind must use the transaction creating the request, conversation and run.

@@ -66,6 +66,8 @@ const responses = {
       input_fields: [
         { name: 'category', type: 'string', required: true },
         { name: 'limit', type: 'int', required: false, has_default: true },
+        { name: 'cover', type: 'file', required: false, accepts_images: true },
+        { name: 'reports', type: 'array[file]', required: false, accepts_files: true },
       ],
     },
     { id: '2100000000000000003', name: '会议纪要', mode: 'harness', async: true, stream: false, include_steps: true },
@@ -104,7 +106,7 @@ const notes = {
   list: <>从 <code>data.agents</code> 读取智能体列表。<code>id</code> 用作 app_id，<code>mode</code> 为 <code>harness</code> 表示 Agent，为 <code>workflow</code> 表示工作流。<code>stream</code> 为 true 表示流式 SSE，<code>async</code> 为 true 表示异步 JSON。两项互斥，都为 false 或缺省时返回同步 JSON。
     Agent 的 <code>include_steps</code> 表示是否输出过程节点内容。<code>true</code> 表示开启，<code>false</code> 表示关闭。
     <code>accepts_images</code> 为 true 表示该发布版本接收图片；<code>accepts_files</code> 为 true 表示接收文件，大小和数量上限见 <code>file_limits</code>。
-    工作流的 <code>input_fields</code> 列出开始节点的自定义参数。按 <code>name</code> 和 <code>type</code> 构造请求中的 <code>inputs</code> 对象。
+    工作流的 <code>input_fields</code> 列出开始节点的自定义参数。普通参数按 <code>name</code> 和 <code>type</code> 放入 <code>inputs</code>。文件参数通过 <code>attachments</code> 提交。
     <code>required</code> 表示是否必填，<code>has_default</code> 为 true 表示已配置默认值，具体值不会返回。</>,
 }
 
@@ -238,10 +240,11 @@ function RequestFields({ id }: { id: DebugEndpoint }) {
       <p>持有 <code>agents:run</code> 权限时，用同一 Key 向 <code>POST /agents/{'{app_id}'}/files</code> 发送 <code>multipart/form-data</code>，每次用 <code>file</code> 字段上传一个附件。成功后取 <code>data.file_id</code> 和 <code>data.type</code>，<code>data.expires_at</code> 是待发送附件的到期时间戳（Unix 毫秒）。也可直接传公网 HTTPS 图片地址，仅支持 443 端口，不跟随跳转。</p>
       <p>文件可先向 <code>POST /agents/{'{app_id}'}/files/check-upload</code> 发送包含 <code>type</code>（<code>file</code>）、<code>sha256</code>、<code>name</code>、<code>mime_type</code> 和 <code>size_bytes</code> 的 JSON。命中时使用 <code>data.attachment</code> 中的新引用，返回 null 时再上传原件。</p>
       <p>仅发图时可传 <code>{'{"attachments":[{"type":"image","file_id":"file_before"}]}'}</code>。图文混合时可传 <code>{'{"query":"对比两张图","attachments":[{"type":"image","file_id":"file_before"},{"type":"image","url":"https://example.com/after.png"}]}'}</code>。单独发送文件可用 <code>{'{"attachments":[{"type":"file","file_id":"file_report"}]}'}</code>。工作流的其他必填参数仍需通过 <code>inputs</code> 提供。</p>
-      <p>首次受理后附件绑定到调用身份、应用和会话。文件原件在上传时保存。模型收到引用，可按需调用文件工具或文档解析工具。工作流通过「文件读取」节点读取开始节点的本轮附件。工作流中的模型只能选择文件读取节点的图片或文件输出。Agent 获授权后可按需读取同一会话的历史附件。到期后请重新上传。查询异步结果和恢复审批时，使用原运行 ID。</p>
+      <p>工作流的单文件（<code>file</code>）和文件列表（<code>array[file]</code>）是开始节点参数。用附件项的 <code>field</code> 指定参数名，例如 <code>{'{"attachments":[{"type":"image","file_id":"file_cover","field":"cover"},{"type":"file","file_id":"file_report","field":"reports"}]}'}</code>。有多个可接收附件的参数时，每项都要填写 <code>field</code>。只有一个时可以省略。单文件参数最多接收一项，每个参数接收的附件类型见 <code>input_fields</code>。</p>
+      <p>首次受理后附件绑定到调用身份、应用和会话。文件原件在上传时保存。模型收到引用，可按需调用文件工具或文档解析工具。工作流通过「文件读取」节点读取选定的开始节点文件参数，模型可引用节点输出的图片和正文。Agent 获授权后可按需读取同一会话的历史附件。到期后请重新上传。查询异步结果和恢复审批时，使用原运行 ID。</p>
       <h3>重试与多轮对话</h3>
       <p>Agent 和工作流都支持幂等重试。使用同一 API Key 调用同一智能体，原样重试时复用 <code>request_id</code>，即可沿用首次调用的运行记录、发布版本和响应方式。</p>
-      <p>重试时保留 <code>query</code> 原文、<code>conversation_id</code>、<code>inputs</code> 和 <code>attachments</code>。更换附件、换序或修改图片链接都会改变请求。首次省略会话 ID 时，重试也要省略。对象字段顺序不影响匹配。复用标识但修改参数会返回 409。</p>
+      <p>重试时保留 <code>query</code> 原文、<code>conversation_id</code>、<code>inputs</code> 和 <code>attachments</code>。更换附件、换序、修改图片链接或修改目标文件参数都会改变请求。首次省略会话 ID 时，重试也要省略。对象字段顺序不影响匹配。复用标识但修改参数会返回 409。</p>
       <p>追问时，等待上一轮结束，传回会话 ID，并换用新的请求标识或省略该字段。例如，第二轮请求体可写为 <code>{'{"query":"请举个例子","conversation_id":"2100000000000000002","request_id":"review-02"}'}</code>。</p>
       <p><strong>Agent</strong> 只接受此接口返回的会话 ID，与广场会话隔离。下一轮最多带入最近 8 轮成功对话，总计不超过 32 KiB。会话不存在或无权访问时返回 404。同一会话仍在运行时，提交不同请求会返回 409。</p>
       <p><strong>工作流</strong>的短期记忆按 Key、智能体和会话隔离，长期记忆按 Key 和智能体共享。</p>

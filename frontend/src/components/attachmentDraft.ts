@@ -8,11 +8,18 @@ import {
 interface DraftAttachment {
   id: number
   file: File
+  field?: string
+  orphaned?: boolean
   digest: string
   url: string
   error?: string
   receipt?: ChatAttachment
   progress?: number
+}
+
+interface SelectionTarget {
+  field?: string
+  orphaned?: boolean
 }
 
 interface Snapshot {
@@ -38,7 +45,7 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
   let visible = true
   let id = 0
   let batch: AbortController | undefined
-  let selection: { controller: AbortController; ready: Promise<void> } | undefined
+  let selection: { controller: AbortController; ready: Promise<void>; targets: Set<SelectionTarget> } | undefined
   let limits = initialLimits
   const listeners = new Set<() => void>()
 
@@ -76,16 +83,19 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
     }) })
   }
 
-  async function append(files: File[]) {
+  async function append(files: File[], field?: string, single = false) {
     if (!enabled || !visible || batch || !files.length) return
     const first = !selection
-    const current = selection ??= { controller: new AbortController(), ready: Promise.resolve() }
-    const ready = current.ready.then(() => checkSelection(files, current.controller.signal))
+    const current = selection ??= { controller: new AbortController(), ready: Promise.resolve(), targets: new Set() }
+    const target: SelectionTarget = { field }
+    current.targets.add(target)
+    const ready = current.ready.then(() => checkSelection(files, current.controller.signal, target, single))
     current.ready = ready
     if (first) update({ checking: true, error: '', notice: '' })
     try {
       await ready
     } finally {
+      current.targets.delete(target)
       if (selection === current && current.ready === ready) {
         selection = undefined
         update({ checking: false })
@@ -93,13 +103,14 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
     }
   }
 
-  async function checkSelection(files: File[], signal: AbortSignal) {
+  async function checkSelection(files: File[], signal: AbortSignal, target: SelectionTarget, single: boolean) {
     if (signal.aborted) return
     const validate = (rows: File[]) => limits ? fileSelectionError(rows, limits) : imageSelectionError(rows)
     const invalid = files.map(file => validate([file])).find(Boolean)
     if (invalid) return update({ error: invalid })
     try {
-      const seen = new Set(state.rows.map(row => row.digest))
+      const existing = target.orphaned ? [] : state.rows.filter(row => !row.orphaned && row.field === target.field)
+      const seen = new Set(existing.map(row => row.digest))
       const selected = state.rows.map(row => row.file)
       const added: Pick<DraftAttachment, 'file' | 'digest'>[] = []
       let duplicates = 0
@@ -111,12 +122,15 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
           continue
         }
         seen.add(digest)
+        if (single && existing.length + added.length >= 1) {
+          return update({ error: '参数「' + target.field + '」只能添加一个附件。' })
+        }
         selected.push(file)
         const error = validate(selected)
         if (error) return update({ error })
         added.push({ file, digest })
       }
-      const rows = added.map(row => ({ ...row, id: ++id, url: preview(row.file) }))
+      const rows = added.map(row => ({ ...row, ...target, id: ++id, url: preview(row.file) }))
       update({
         rows: [...state.rows, ...rows],
         notice: duplicates ? '已跳过内容相同的附件。' : state.notice,
@@ -124,6 +138,23 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
     } catch {
       if (!signal.aborted) update({ error: '无法校验文件内容，请重新选择文件。' })
     }
+  }
+
+  // A removed field's draft remains visible for removal, even if the name is reused.
+  function updateField(previous: string, next?: string) {
+    if (previous === next) return
+    for (const target of selection?.targets ?? []) {
+      if (!target.orphaned && target.field === previous) {
+        if (next === undefined) target.orphaned = true
+        else target.field = next
+      }
+    }
+    if (!state.rows.some(row => !row.orphaned && row.field === previous)) return
+    if (batch) cancel()
+    update({ rows: state.rows.map(row => {
+      if (row.orphaned || row.field !== previous) return row
+      return next === undefined ? { ...row, orphaned: true } : { ...row, field: next }
+    }) })
   }
 
   function remove(row: DraftAttachment) {
@@ -147,7 +178,7 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
   }
 
   async function prepare() {
-    if (!visible || batch || selection || state.error) return
+    if (!visible || batch || selection || state.error || state.rows.some(row => row.orphaned)) return
     if (!state.rows.length) return { receipts: [], refs: undefined }
     if (!enabled) return
     const files = state.rows.map(row => row.file)
@@ -200,7 +231,9 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
         update({ error: '附件已过期，请关闭提示后重试。' })
         return
       }
-      return { receipts, refs: attachmentRefs(receipts) }
+      const refs = attachmentRefs(state.rows.flatMap(row => row.receipt
+        ? [{ ...row.receipt, field: row.field }] : []))
+      return { receipts, refs }
     } finally {
       if (batch === controller) {
         batch = undefined
@@ -214,7 +247,7 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
       listeners.add(notify)
       return () => { listeners.delete(notify) }
     },
-    snapshot: () => state, setVisible, append, remove, move, prepare, cancel, reset, requireReupload,
+    snapshot: () => state, setVisible, append, updateField, remove, move, prepare, cancel, reset, requireReupload,
     setFileLimits: (next?: FileLimits) => { limits = next },
     reportError: (error: string) => update({ error }),
     dismiss: () => update({ error: '', notice: '' }),

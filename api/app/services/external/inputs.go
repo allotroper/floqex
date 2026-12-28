@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm"
 )
 
-type InputField = workflowruntime.Field
+type InputField = workflowruntime.FileField
 type InputError = workflowruntime.InputError
 
 type Agent struct {
@@ -57,7 +57,12 @@ func PublishedAgents(db *gorm.DB, workspaceID string, ids []string) ([]Agent, er
 			agents[i].Stream = start.Stream
 			agents[i].Async = start.Async
 			for _, f := range start.Fields {
-				agents[i].InputFields = append(agents[i].InputFields, f.Field)
+				agents[i].InputFields = append(agents[i].InputFields, InputField{Field: f.Field})
+			}
+			for _, f := range start.FileFields {
+				f.AcceptsImages = f.AcceptsImages && agents[i].AcceptsImages
+				f.AcceptsFiles = f.AcceptsFiles && agents[i].AcceptsFiles
+				agents[i].InputFields = append(agents[i].InputFields, f)
 			}
 		}
 		if agents[i].AcceptsFiles {

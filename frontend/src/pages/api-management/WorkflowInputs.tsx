@@ -1,4 +1,4 @@
-import type { WorkflowInputField } from '@/api/apiManagement'
+import { isWorkflowValueField, type WorkflowInputField } from '@/api/apiManagement'
 import Select from '@/components/Select'
 import { inputExamples } from './operations'
 
@@ -18,7 +18,7 @@ export default function WorkflowInputs({ fields, inputs, disabled, onChange }: {
 
   return <div className="api-start-inputs">
     <h3>开始节点参数 <code>inputs</code></h3>
-    {fields.map(({ name, type, required, has_default }, index) => {
+    {fields.filter(isWorkflowValueField).map(({ name, type, required, has_default }, index) => {
       const id = 'debug-input-' + index
       const raw = values.get(name)
       const emptyString = type === 'string' && raw === ''

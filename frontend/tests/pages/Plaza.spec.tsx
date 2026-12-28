@@ -166,10 +166,11 @@ test('文件和旧文档历史只显示名称及鉴权下载，到期后去掉�
   }
 })
 
-test('广场通过加号展开附件菜单，未开放时仍能查看原因，上传满额或运行中禁止打开', () => {
-  const render = (count: number, disabled = false, unavailable = '') =>
+test('广场附件满额时仍可通过菜单选择工作流或填写对话参数', () => {
+  const render = (count: number, disabled = false, unavailable = '', otherEntry?: 'workflow' | 'parameters') =>
     renderToStaticMarkup(<PlazaComposerMenu count={count} disabled={disabled} hint="可选择多个文件" formats="图片和文档"
-      unavailable={unavailable} onFiles={assert.fail} onWorkflow={assert.fail} />)
+      unavailable={unavailable} onFiles={assert.fail} onWorkflow={otherEntry === 'workflow' ? assert.fail : undefined}
+      onParameters={otherEntry === 'parameters' ? assert.fail : undefined} />)
   const closed = render(0)
   assert.match(closed, /aria-label="添加文件"/)
   assert.match(closed, /aria-haspopup="menu" aria-expanded="false"/)
@@ -178,6 +179,8 @@ test('广场通过加号展开附件菜单，未开放时仍能查看原因，�
   assert.doesNotMatch(render(0, false, '工作空间未启用上传'), /disabled=/)
   assert.doesNotMatch(render(3), /disabled=/)
   assert.match(render(4), /disabled=/)
+  assert.doesNotMatch(render(4, false, '', 'workflow'), /disabled=/)
+  assert.doesNotMatch(render(4, false, '', 'parameters'), /disabled=/)
   assert.match(render(0, true), /disabled=/)
 })
 

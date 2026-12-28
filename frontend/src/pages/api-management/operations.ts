@@ -1,5 +1,5 @@
 import { debugAccept, debugInputError, debugRequest, type DebugEndpoint, type DebugParams } from '@/api/apiDebug'
-import { keyGrantError, scopesForApp, type ApiKey, type ReleasedAgent, type WorkflowInputField } from '@/api/apiManagement'
+import { isWorkflowValueField, keyGrantError, scopesForApp, type ApiKey, type ReleasedAgent, type WorkflowInputField } from '@/api/apiManagement'
 
 export const emptyParams: DebugParams = { appId: '', query: '', conversationId: '', requestId: '', runId: '' }
 
@@ -67,7 +67,7 @@ export function followUpParams(previous: DebugParams, conversationId: string): D
   return { ...previous, conversationId, query: '', requestId: '', runId: '', attachments: undefined }
 }
 
-export const inputExamples: Record<WorkflowInputField['type'], string> = {
+export const inputExamples: Record<Exclude<WorkflowInputField['type'], 'file' | 'array[file]'>, string> = {
   string: '示例文本',
   int: '3',
   float: '0.5',
@@ -77,10 +77,11 @@ export const inputExamples: Record<WorkflowInputField['type'], string> = {
 }
 
 export function sampleParams(mode: DebugParams['mode'], fields?: WorkflowInputField[]) {
+  const valueFields = fields?.filter(isWorkflowValueField)
   return {
     query: mode === 'harness' ? '请列出组织一次产品评审会的准备事项。' : '请用一句话介绍你的主要能力。',
-    inputs: mode !== 'harness' && fields?.length
-      ? Object.fromEntries(fields.map(field => [field.name, inputExamples[field.type]]))
+    inputs: mode !== 'harness' && valueFields?.length
+      ? Object.fromEntries(valueFields.map(field => [field.name, inputExamples[field.type]]))
       : undefined,
   }
 }

@@ -6,6 +6,7 @@ type Props = {
   count: number
   max?: number
   disabled: boolean
+  attachmentLimitReached?: boolean
   hint: string
   formats: string
   unavailable: string
@@ -21,13 +22,14 @@ export function isFileShortcut(event: KeyboardEvent) {
     (apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
 }
 
-export default function PlazaComposerMenu({ count, max = maxAttachments, disabled, hint, formats, unavailable, onFiles, onWorkflow, onParameters }: Props) {
+export default function PlazaComposerMenu({ count, max = maxAttachments, disabled, attachmentLimitReached, hint, formats, unavailable, onFiles, onWorkflow, onParameters }: Props) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState<'first' | 'last'>()
-  const full = count >= max
-  const expanded = !!open && !disabled && !full
+  const full = count >= max || attachmentLimitReached
+  const disabledMenu = disabled || full && !onParameters && !onWorkflow
+  const expanded = !!open && !disabledMenu
 
   useEffect(() => {
     if (!expanded) {
@@ -55,9 +57,9 @@ export default function PlazaComposerMenu({ count, max = maxAttachments, disable
     observer.observe(composer)
     observer.observe(popup)
     stage.addEventListener('scroll', fit)
-    const items = popup.querySelectorAll<HTMLButtonElement>('[role=menuitem]')
+    const items = popup.querySelectorAll<HTMLButtonElement>('[role=menuitem]:not(:disabled)')
     const target = items[open === 'last' ? items.length - 1 : 0]
-    target.focus({ preventScroll: true })
+    target?.focus({ preventScroll: true })
     if (open === 'last') popup.scrollTop = popup.scrollHeight
     function outside(event: Event) {
       if (!(event.target instanceof Node) || trigger.current?.contains(event.target) || menu.current?.contains(event.target)) return
@@ -71,7 +73,7 @@ export default function PlazaComposerMenu({ count, max = maxAttachments, disable
       document.removeEventListener('pointerdown', outside, true)
       document.removeEventListener('focusin', outside, true)
     }
-  }, [expanded, open])
+  }, [expanded, full, open])
 
   function choose(action?: () => void) {
     setOpen(undefined)
@@ -88,25 +90,25 @@ export default function PlazaComposerMenu({ count, max = maxAttachments, disable
     if (event.key === 'Escape' || isFileShortcut(event)) {
       event.preventDefault()
       event.stopPropagation()
-      if (!event.repeat) choose(event.key === 'Escape' ? undefined : onFiles)
+      if (!event.repeat) choose(event.key === 'Escape' || full ? undefined : onFiles)
       return
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
     event.preventDefault()
-    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=menuitem]'))
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=menuitem]:not(:disabled)'))
     const index = items.findIndex(item => item === document.activeElement)
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : index + (event.key === 'ArrowUp' ? -1 : 1)
     items[(next + items.length) % items.length].focus()
   }
 
   return <>
-    <button type="button" ref={trigger} className="plaza-icon-btn plaza-add-trigger" disabled={disabled || full}
-      aria-label="添加文件" title={full ? '最多添加 ' + max + ' 个文件' : '添加文件'}
+    <button type="button" ref={trigger} className="plaza-icon-btn plaza-add-trigger" disabled={disabledMenu}
+      aria-label="添加文件" title={full ? '已达到附件上限' : '添加文件'}
       aria-haspopup="menu" aria-expanded={expanded} aria-controls={expanded ? id : undefined}
       onKeyDown={event => {
         if (isFileShortcut(event)) {
           event.preventDefault()
-          if (!event.repeat) choose(onFiles)
+          if (!event.repeat && !full) choose(onFiles)
         } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
           setOpen(event.key === 'ArrowUp' ? 'last' : 'first')
@@ -117,11 +119,11 @@ export default function PlazaComposerMenu({ count, max = maxAttachments, disable
     </button>
     {expanded && <div id={id} ref={menu} role="menu" aria-label="添加" className="plaza-add-menu" onKeyDown={navigate}>
       <div className="plaza-add-title" aria-hidden>添加 <span>{count}/{max}</span></div>
-      <button role="menuitem" type="button" tabIndex={-1} title={hint}
+      <button role="menuitem" type="button" tabIndex={-1} disabled={full} title={full ? '已达到附件上限' : hint}
         aria-keyshortcuts={apple ? 'Meta+U' : 'Control+U'} onClick={() => choose(onFiles)}>
         <Paperclip size={18} aria-hidden />添加文件
-        <span>{unavailable || formats}</span>
-        {!unavailable && <kbd aria-hidden>{apple ? '⌘U' : 'Ctrl U'}</kbd>}
+        <span>{full ? '已达到附件上限' : unavailable || formats}</span>
+        {!unavailable && !full && <kbd aria-hidden>{apple ? '⌘U' : 'Ctrl U'}</kbd>}
       </button>
       {onWorkflow && <button role="menuitem" type="button" tabIndex={-1} onClick={() => choose(onWorkflow)}>
         <Workflow size={18} aria-hidden />选择工作流

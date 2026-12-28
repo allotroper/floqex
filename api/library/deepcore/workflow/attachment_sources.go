@@ -69,11 +69,34 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 	dependencies := g.attachmentDependencies(prompts)
 	structured := len(dependencies) > 0
 	nodes := make(map[string]base.WorkflowNode, len(g.Nodes))
+	fields := make(map[base.AttachmentSource]bool)
+	starts := 0
+	typed := false
 	for _, n := range g.Nodes {
 		id, _ := getNodeID(n)
 		switch node := n.(type) {
 		case *start.Node:
-			structured = structured || node.AttachmentInput
+			starts++
+			seen := make(map[string]bool)
+			for _, input := range node.Declarations() {
+				file := input.Type.IsFile()
+				if prev, exists := seen[input.Name]; exists && (prev || file) {
+					return fmt.Errorf("开始节点文件参数 %.80q 名称重复", input.Name)
+				}
+				seen[input.Name] = file
+				if !file {
+					continue
+				}
+				if !validReferenceName(input.Name) || input.Name == "text" || input.Name == "conversation_id" || input.Required || input.Value != nil && input.Value != "" {
+					return fmt.Errorf("开始节点文件参数 %.80q 无效，请使用可选参数且不设置默认值", input.Name)
+				}
+				typed = true
+				fields[base.AttachmentSource{NodeID: node.ID, Field: input.Name}] = true
+			}
+			if node.AttachmentInput && len(fields) == 0 {
+				fields[base.AttachmentSource{NodeID: node.ID, Field: "attachments"}] = true
+			}
+			structured = structured || len(fields) > 0
 		case *file_read.Node:
 			structured = structured || node.ReadsImages() || node.Operation == file_read.OperationExtract ||
 				node.IncludeImages != nil || node.IncludeFiles != nil
@@ -82,6 +105,9 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 	}
 	if !structured {
 		return nil
+	}
+	if typed && starts != 1 {
+		return fmt.Errorf("文件输入参数只能由一个开始节点声明")
 	}
 	if len(nodes) != len(g.Nodes) {
 		return fmt.Errorf("工作流节点 ID 重复，无法绑定附件来源")
@@ -93,14 +119,19 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 				return fmt.Errorf("文件读取节点 %.80q 的操作无效", node.ID)
 			}
 			s := node.AttachmentSource
-			var from *start.Node
-			if s != nil {
-				from, _ = nodes[s.NodeID].(*start.Node)
-			}
-			if !validAttachmentSource(s, node.ID, "attachments") || from == nil || !from.AttachmentInput {
+			if s == nil || !fields[*s] || !validReferenceName(s.NodeID) {
 				return fmt.Errorf("文件读取节点 %.80q 需要绑定开始节点的附件输入", node.ID)
 			}
 		case *llm.Node:
+			if typed {
+				for _, prompt := range []string{node.SystemPrompt, node.UserPrompt} {
+					for _, m := range reStartPlaceholder.FindAllStringSubmatch(prompt, -1) {
+						if fields[base.AttachmentSource{NodeID: m[1], Field: m[2]}] {
+							return fmt.Errorf("模型节点 %.80q 需要通过文件读取节点引用文件参数 %.80q", node.ID, m[2])
+						}
+					}
+				}
+			}
 			receivesFiles := node.ReceiveDocuments
 			if node.ReceiveFiles != nil {
 				receivesFiles = *node.ReceiveFiles
@@ -122,11 +153,13 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 	return nil
 }
 
+func validReferenceName(name string) bool {
+	return name != "" && !strings.ContainsAny(name, ".{}") &&
+		strings.IndexFunc(name, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) < 0
+}
+
 func validAttachmentSource(s *base.AttachmentSource, consumer, field string) bool {
-	return s != nil && s.Field == field && s.NodeID != "" && s.NodeID != consumer &&
-		!strings.ContainsAny(s.NodeID, ".{}") && strings.IndexFunc(s.NodeID, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.IsControl(r)
-	}) < 0
+	return s != nil && s.Field == field && s.NodeID != consumer && validReferenceName(s.NodeID)
 }
 
 func matchesReadSource(s *base.AttachmentSource, consumer, field string, nodes map[string]base.WorkflowNode) bool {

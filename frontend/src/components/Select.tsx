@@ -1,10 +1,12 @@
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown, type LucideIcon } from 'lucide-react'
 
 export interface SelectOption {
   value: string
   label: string
+  icon?: LucideIcon
+  hint?: string
   disabled?: boolean
   group?: string
 }
@@ -35,6 +37,7 @@ export default function Select({
   const [active, setActive] = useState(-1)
   const selected = options.findIndex(option => option.value === value)
   const current = options[selected]
+  const hasHints = options.some(option => option.hint)
   const count = options.length + (hasMore ? 1 : 0)
 
   function enabled(index: number) {
@@ -107,13 +110,14 @@ export default function Select({
         setOpen(false)
         return
       }
-      const width = Math.min(Math.max(rect.width, 168), vw - 16)
+      const width = Math.min(Math.max(rect.width, hasHints ? 248 : 168), vw - 16)
       list.style.width = width + 'px'
       list.style.left = Math.max(8, Math.min(rect.left, vw - width - 8)) + 'px'
       const below = vh - rect.bottom - 12
       const above = rect.top - 12
-      const up = below < Math.min(280, list.scrollHeight + 2) && above > below
-      list.style.maxHeight = Math.min(280, up ? above : below) + 'px'
+      const maxHeight = hasHints ? 352 : 280
+      const up = below < Math.min(maxHeight, list.scrollHeight + 2) && above > below
+      list.style.maxHeight = Math.min(maxHeight, up ? above : below) + 'px'
       list.style.top = up ? 'auto' : rect.bottom + 4 + 'px'
       list.style.bottom = up ? vh - rect.top + 4 + 'px' : 'auto'
     }
@@ -133,7 +137,7 @@ export default function Select({
       window.removeEventListener('resize', position)
       window.removeEventListener('scroll', position, true)
     }
-  }, [open, disabled, count])
+  }, [open, disabled, count, hasHints])
 
   useLayoutEffect(() => {
     if (open && active >= 0) {
@@ -176,7 +180,7 @@ export default function Select({
           onClick={event => event.stopPropagation()}
         >
           {!count && <div className="tf-select-empty">暂无数据</div>}
-          {options.map(({ value: key, label: text, disabled: unavailable, group }, index) => (
+          {options.map(({ value: key, label: text, icon: Icon, hint, disabled: unavailable, group }, index) => (
             <div key={key} role="presentation">
               {group && group !== options[index - 1]?.group && <div className="tf-select-heading">{group}</div>}
               <div
@@ -188,7 +192,9 @@ export default function Select({
                 data-highlighted={active === index}
                 onClick={() => choose(index)}
               >
+                {Icon && <Icon size={16} aria-hidden />}
                 <span>{text}</span>
+                {hint && <span className="tf-select-hint">{hint}</span>}
                 {index === selected && <Check size={16} strokeWidth={2.5} aria-hidden />}
               </div>
             </div>

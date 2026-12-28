@@ -10,9 +10,10 @@ import (
 // ImageAccess limits a workflow to the current images granted to its run or
 // bound Agent task. History is intentionally excluded.
 type ImageAccess struct {
-	db     *gorm.DB
-	run    Run
-	taskID string
+	db       *gorm.DB
+	run      Run
+	taskID   string
+	ordinals []int
 }
 
 func NewImageAccess(db *gorm.DB, run Run, taskID string) *ImageAccess {
@@ -49,6 +50,9 @@ func (a *ImageAccess) rows(ctx context.Context, ordinals []int32, metadataOnly b
 		return nil, err
 	}
 	q := r.inputRows(db).Where("chat_attachments.kind=? AND ref.source=? AND ref.task_id=?", "image", turn, task)
+	if a.ordinals != nil {
+		q = q.Where("ref.ordinal IN ?", a.ordinals)
+	}
 	if metadataOnly {
 		q = q.Select(`chat_attachments.workspace_id, chat_attachments.app_id, chat_attachments.origin,
 			chat_attachments.actor_kind, chat_attachments.actor_id, chat_attachments.conversation_id,

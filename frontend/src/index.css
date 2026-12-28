@@ -2883,6 +2883,15 @@ p.kb-upload-hint {
 }
 
 .tf-select-popup .tf-select-option svg { flex: none; }
+.tf-select-popup .tf-select-hint {
+  margin-left: auto;
+  padding: 1px 5px;
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  color: var(--color-text-muted);
+  font: 12px/1.35 ui-monospace, monospace;
+  white-space: nowrap;
+}
 .tf-select-popup .tf-select-option[data-highlighted="true"] { background: var(--color-surface-hover); }
 .tf-select-popup .tf-select-option[aria-selected="true"] {
   background: var(--accent-soft);
@@ -4314,11 +4323,6 @@ g:hover > .wf-edge-path {
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
 }
 
-.wf-node-port--attachments {
-  font-family: inherit;
-  white-space: nowrap;
-}
-
 /* ---------- 底部运行输出面板（视口固定，不随主区域滚动） ---------- */
 
 .wf-run-panel {
@@ -5243,15 +5247,6 @@ g:hover > .wf-edge-path {
   margin-bottom: 0;
 }
 
-.wf-attachment-field > code {
-  justify-self: start;
-  padding: 0.2rem 0.45rem;
-  border-radius: var(--radius-sm);
-  background: var(--color-bg-elevated);
-  max-width: 100%;
-}
-
-.wf-attachment-field .ci-hint,
 .wf-reader-settings .ci-hint {
   margin: 0 0 0.375rem;
   font-size: 0.75rem;

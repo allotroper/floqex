@@ -23,6 +23,14 @@ type Field struct {
 	HasDefault bool   `json:"has_default,omitempty"`
 }
 
+// FileField is advertised separately from ordinary tool arguments. Its
+// capabilities come from the readers in the published graph.
+type FileField struct {
+	Field
+	AcceptsImages bool `json:"accepts_images,omitempty"`
+	AcceptsFiles  bool `json:"accepts_files,omitempty"`
+}
+
 type Spec struct {
 	AcceptsImages    bool    `json:"accepts_images,omitempty"`
 	AcceptsFiles     bool    `json:"accepts_files,omitempty"`

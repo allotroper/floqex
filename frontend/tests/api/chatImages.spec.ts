@@ -444,3 +444,43 @@ test('哈希命中时只使用新回执，旧版接口缺失时兼容原上传�
   await assert.rejects(() => uploadChatAttachment('w', 'a', 'plaza', png, signal), /not found/)
   assert.equal(post.mock.calls.length, 4)
 })
+
+test('工作流附件草稿为每项保留开始参数名，按字段独立校验单文件', async t => {
+  const draft = createAttachmentDraft('w', 'a', 'debug', true, defaultFileLimits)
+  t.after(draft.reset)
+  let imageUploads = 0
+  t.mock.method(api, 'post', async (url: string, form: FormData) => {
+    if (checkUpload(url)) return uploadMiss
+    const uploaded = form.get('file') === png
+      ? { ...image, file_id: 'cover_' + ++imageUploads }
+      : savedFile
+    return { data: { status: 0, data: uploaded } }
+  })
+
+  await draft.append([png], 'cover', true)
+  await draft.append([pdf], 'cover', true)
+  assert.match(draft.snapshot().error, /cover.*只能添加一个附件/)
+  assert.equal(draft.snapshot().rows.length, 1)
+  await draft.append([pdf, png], 'sources')
+  assert.deepEqual((await draft.prepare())?.refs, [
+    { type: 'image', file_id: 'cover_1', field: 'cover' },
+    { type: 'file', file_id: savedFile.file_id, field: 'sources' },
+    { type: 'image', file_id: 'cover_2', field: 'sources' },
+  ])
+
+  draft.updateField('cover', 'portrait')
+  assert.deepEqual(draft.snapshot().rows.map(row => row.field), ['portrait', 'sources', 'sources'])
+  draft.updateField('portrait')
+  const orphan = draft.snapshot().rows[0]
+  assert.equal(orphan.orphaned, true)
+  assert.equal(await draft.prepare(), undefined)
+
+  const pending = draft.append([png], 'portrait', true)
+  draft.updateField('portrait', 'thumbnail')
+  await pending
+  assert.equal(draft.snapshot().rows[0], orphan)
+  assert.equal(draft.snapshot().rows[3].field, 'thumbnail')
+  assert.equal(await draft.prepare(), undefined)
+  draft.remove(orphan)
+  assert.deepEqual((await draft.prepare())?.refs?.map(ref => ref.field), ['sources', 'sources', 'thumbnail'])
+})

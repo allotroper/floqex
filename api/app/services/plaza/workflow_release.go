@@ -116,18 +116,7 @@ func PrepareReleasedWorkflowForStream(
 			return workflowruntime.BindFiles(graph, nil)
 		}
 		imageRun.ConversationID = conv.ID
-		var images *attachments.ImageAccess
-		if p.Attachments.HasImages() {
-			images = attachments.NewImageAccess(db, imageRun, "")
-		}
-		if err := workflowruntime.BindImageAccess(tx, graph, release.WorkspaceId, images); err != nil {
-			return err
-		}
-		var files *attachments.FileAccess
-		if p.Attachments.HasFiles() {
-			files = workflowruntime.FileLoader(db, imageRun, "")
-		}
-		if err := workflowruntime.BindFiles(graph, files); err != nil {
+		if err := workflowruntime.BindTurnAttachmentsTx(tx, db, graph, imageRun, p.Attachments); err != nil {
 			return err
 		}
 		return attachments.Bind(tx, imageRun, p.Attachments)

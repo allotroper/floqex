@@ -115,7 +115,8 @@ test('旧工作流的双附件权限迁移到同一个读取节点，保留控�
   const upgraded = migrateWorkflowAttachments(old)
   const [start, llm, other, existing, reader] = upgraded.nodes
   assert.equal(upgraded.nodes.length, 5)
-  assert.equal(start.attachment_input, true)
+  assert.equal(start.attachment_input, undefined)
+  assert.deepEqual(start.inputs?.data.find(input => input.name === 'attachments_2'), { name: 'attachments_2', type: 'array[file]' })
   assert.equal(start.inputs?.data.find(input => input.name === 'attachments')?.value, '业务附件编号')
   assert.equal(upgraded.edges, old.edges)
   assert.equal(llm.id, model.id)
@@ -128,7 +129,7 @@ test('旧工作流的双附件权限迁移到同一个读取节点，保留控�
   assert.equal(llm.receive_documents, undefined)
   assert.equal(reader.name, '文件读取')
   assert.equal(reader.operation, 'attachments')
-  assert.deepEqual(reader.attachment_source, { node_id: start.id, field: 'attachments' })
+  assert.deepEqual(reader.attachment_source, { node_id: start.id, field: 'attachments_2' })
   assert.match(String(llm.user_prompt), new RegExp(reader.id + '\\.images'))
   assert.match(String(llm.user_prompt), new RegExp(reader.id + '\\.files'))
   assert.equal(llm.image_source, undefined)
@@ -139,6 +140,26 @@ test('旧工作流的双附件权限迁移到同一个读取节点，保留控�
   assert.equal(workflowAttachmentError(upgraded), '')
   assert.equal(migrateWorkflowAttachments(upgraded), upgraded)
   assert.equal(model.receive_documents, true)
+
+  const { updateWorkflowNode, workflowDebugInputs } = await import('@/api/workflow')
+  const inputs = { data: start.inputs!.data.map(input => input.name === 'attachments_2' ? { ...input, name: 'source_file', type: 'file' } : input) }
+  const renamed = updateWorkflowNode(upgraded, start.id, { inputs }, 'attachments_2', 'source_file')
+  assert.deepEqual(renamed.nodes.at(-1)?.attachment_source, { node_id: start.id, field: 'source_file' })
+  assert.equal(renamed.edges, old.edges)
+  assert.deepEqual(workflowAttachmentCapabilities(renamed, 'source_file'), { images: true, files: true })
+  assert.deepEqual(workflowAttachmentCapabilities(renamed, 'attachments'), { images: false, files: false })
+  for (const key of ['user_prompt', 'system_prompt']) {
+    const direct = updateWorkflowNode(renamed, llm.id, { [key]: '{{' + start.id + '.source_file}}' })
+    assert.match(workflowAttachmentError(direct), /文件读取节点.*source_file/)
+  }
+  assert.equal(workflowAttachmentError(updateWorkflowNode(renamed, llm.id, { user_prompt: '{{' + start.id + '.attachments}}' })), '')
+  assert.deepEqual(workflowDebugInputs(renamed, { text: 'test', source_file: 'stale ref', attachments: '编号' }),
+    { data: [{ name: 'text', type: 'string', value: 'test' }, { name: 'attachments', type: 'string', value: '编号' }] })
+
+  const ordinary = { data: inputs.data.map(input => input.name === 'source_file' ? { name: 'source_file', type: 'string' } : input) }
+  const unbound = updateWorkflowNode(renamed, start.id, { inputs: ordinary }, 'source_file')
+  assert.equal(unbound.nodes.at(-1)?.attachment_source, undefined)
+  assert.match(workflowAttachmentError(unbound), /无效的附件变量/)
 })
 
 test('工作流中断时能区分是否已收到会话标识', async () => {
@@ -196,7 +217,7 @@ test('附件来源拒绝下游、已删除或输出不匹配的读取节点，�
     assert.match(workflowAttachmentError(graph), /无效的附件变量/)
   }
   assert.equal(sameAttachmentNodes(base, { ...base, nodes: [llm, begin, files] }), true)
-  assert.equal(sameAttachmentNodes(base, { ...base, nodes: [{ ...begin, attachment_input: false }, files, llm] }), false)
+  assert.equal(sameAttachmentNodes(base, { ...base, nodes: [{ ...begin, inputs: { data: begin.inputs!.data.filter(field => field.name !== 'attachments') } }, files, llm] }), false)
   assert.equal(sameAttachmentNodes(base, { ...base, nodes: [begin, { ...files, attachment_source: undefined }, llm] }), false)
   const removed = { ...base, nodes: [begin, files, { ...llm, user_prompt: '' }] }
   assert.equal(sameAttachmentNodes(base, removed), false)

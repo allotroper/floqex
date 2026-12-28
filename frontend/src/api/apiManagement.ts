@@ -31,13 +31,27 @@ export function sameResponseMode(saved: ApiResponseSettings | undefined, draft: 
   return (saved?.stream ?? false) === (draft?.stream ?? false) && (saved?.async ?? false) === (draft?.async ?? false)
 }
 
-const inputTypes = ['string', 'int', 'float', 'bool', 'array', 'object'] as const
+const valueTypes = ['string', 'int', 'float', 'bool', 'array', 'object'] as const
+type WorkflowValueType = typeof valueTypes[number]
+const fileTypes = ['file', 'array[file]'] as const
+type WorkflowFileType = typeof fileTypes[number]
+const inputTypes = [...valueTypes, ...fileTypes]
+
+export function isWorkflowFileField(field: WorkflowInputField): field is WorkflowInputField & { type: WorkflowFileType } {
+  return field.type === 'file' || field.type === 'array[file]'
+}
+
+export function isWorkflowValueField(field: WorkflowInputField): field is WorkflowInputField & { type: WorkflowValueType } {
+  return !isWorkflowFileField(field)
+}
 
 export interface WorkflowInputField {
   name: string
   type: typeof inputTypes[number]
   required: boolean
   has_default?: boolean
+  accepts_images?: boolean
+  accepts_files?: boolean
 }
 
 export interface ReleasedAgent extends ApiResponseSettings {
@@ -150,7 +164,14 @@ function checkedAgent(app: ReleasedAgent): ReleasedAgent {
     names.add(field.name)
     // Only expose the presence of a published default to the explorer.
     const result: WorkflowInputField = { name: field.name, type: field.type, required: field.required }
-    if (field.has_default !== undefined) result.has_default = field.has_default
+    if (isWorkflowFileField(result)) {
+      if (result.required || field.has_default || [field.accepts_images, field.accepts_files].some(value =>
+        value !== undefined && typeof value !== 'boolean')) throw new Error(mismatch)
+      if (field.accepts_images !== undefined) result.accepts_images = field.accepts_images
+      if (field.accepts_files !== undefined) result.accepts_files = field.accepts_files
+    } else if (field.has_default !== undefined) {
+      result.has_default = field.has_default
+    }
     return result
   })
   return agent

@@ -25,6 +25,7 @@ type Start struct {
 	Stream           bool
 	Async            bool
 	Fields           []declaration
+	FileFields       []FileField
 }
 
 // Read just the start declaration, without constructing executable nodes in
@@ -34,11 +35,13 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 		Workflow struct {
 			Graph struct {
 				Nodes []struct {
-					Operation        string `json:"operation"`
-					IncludeImages    *bool  `json:"include_images"`
-					IncludeFiles     *bool  `json:"include_files"`
-					ReceiveFiles     *bool  `json:"receive_files"`
-					ReceiveDocuments bool   `json:"receive_documents"`
+					ID               string                 `json:"id"`
+					Source           *base.AttachmentSource `json:"attachment_source"`
+					Operation        string                 `json:"operation"`
+					IncludeImages    *bool                  `json:"include_images"`
+					IncludeFiles     *bool                  `json:"include_files"`
+					ReceiveFiles     *bool                  `json:"receive_files"`
+					ReceiveDocuments bool                   `json:"receive_documents"`
 					Vision           struct {
 						Enable bool
 						Source string
@@ -56,6 +59,8 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 		return nil, ErrConfiguration
 	}
 	var result *Start
+	var startID string
+	readers := make(fileReaders)
 	acceptsImages, acceptsFiles, acceptsDocuments := false, false, false
 	for _, node := range release.Workflow.Graph.Nodes {
 		if node.Slug == "llm" {
@@ -75,6 +80,7 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 			if !images && !files {
 				return nil, ErrConfiguration
 			}
+			readers.add(node.Source, reader)
 			acceptsImages = acceptsImages || images
 			acceptsFiles = acceptsFiles || files
 		}
@@ -84,6 +90,7 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 		if result != nil || (node.Stream && node.Async) {
 			return nil, ErrConfiguration
 		}
+		startID = node.ID
 		result = &Start{Stream: node.Stream, Async: node.Async}
 		var params struct {
 			Data []declaration `json:"data"`
@@ -106,6 +113,9 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 			}
 			seen[f.Name] = true
 			switch constant.ParameterType(f.Type) {
+			case constant.ParameterTypeFile, constant.ParameterTypeFileList:
+				result.FileFields = append(result.FileFields, FileField{Field: Field{Name: f.Name, Type: f.Type}})
+				continue
 			case "":
 				f.Type = string(constant.ParameterTypeString)
 			case constant.ParameterTypeString, constant.ParameterTypeInt, constant.ParameterTypeBool,
@@ -122,6 +132,7 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 	if result == nil {
 		return nil, ErrConfiguration
 	}
+	result.FileFields = readers.bound(startID, result.FileFields)
 	result.AcceptsImages = acceptsImages
 	result.AcceptsFiles = acceptsFiles
 	result.AcceptsDocuments = acceptsDocuments

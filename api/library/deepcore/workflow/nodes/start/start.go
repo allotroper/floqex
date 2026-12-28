@@ -3,8 +3,6 @@ package start
 import (
 	"context"
 
-	pb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
-	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/icons"
@@ -14,23 +12,34 @@ import (
 type Node struct {
 	base.Node
 
-	// The optional attachments variable has a separate namespace and never
-	// enters Inputs/Outputs. Existing business fields keep their own values.
-	AttachmentInput bool            `json:"attachment_input,omitempty"`
-	Attachments     TurnAttachments `json:"-"`
-	Stream          bool            `json:"stream"`
-	Async           bool            `json:"async,omitempty"`
+	// Read old snapshots that had a separate, implicit attachments list.
+	AttachmentInput bool `json:"attachment_input,omitempty"`
+	Stream          bool `json:"stream"`
+	Async           bool `json:"async,omitempty"`
+	declarations    *base.Inputs
 }
 
-type TurnAttachments struct {
-	Images      func(context.Context) ([]*pb.ImageInput, error)
-	ImageAccess *attachments.ImageAccess
-	Files       *attachments.FileAccess
+// Declarations keeps the saved schema separate from untrusted values supplied
+// at run time. Only the saved schema may grant access to a file reader.
+func (node *Node) Declarations() []base.Input {
+	if node.declarations != nil {
+		return node.declarations.Data
+	}
+	if node.Inputs == nil {
+		return nil
+	}
+	return node.Inputs.Data
+}
+
+func (node *Node) BindInputs(values *base.Inputs) {
+	if node.declarations == nil {
+		node.declarations = &base.Inputs{Data: node.Declarations()}
+	}
+	node.Inputs = values
 }
 
 func Create() (node *Node) {
 	node = new(Node)
-	node.AttachmentInput = true
 	node.ID = "1"
 	node.Name = "开始"
 	node.Description = "工作流开始节点"

@@ -40,7 +40,8 @@ type FileAccess struct {
 	Current, History bool
 	// nil is the unrestricted view of the authorized task. Once set, the
 	// allowlist is immutable and may be shared by concurrent readers.
-	allowed map[string]struct{}
+	allowed  map[string]struct{}
+	ordinals []int
 }
 
 // Restrict creates an independent view over opaque handles already visible to
@@ -106,7 +107,11 @@ func (a *FileAccess) currentRows(db *gorm.DB, task string) ([]selected, error) {
 		return nil, nil
 	}
 	var rows []selected
-	if err := a.Run.inputRows(db).Where("chat_attachments.kind IN ? AND ref.source=? AND ref.task_id=?", fileKinds, turn, task).Order("ref.ordinal").Scan(&rows).Error; err != nil {
+	q := a.Run.inputRows(db).Where("chat_attachments.kind IN ? AND ref.source=? AND ref.task_id=?", fileKinds, turn, task)
+	if a.ordinals != nil {
+		q = q.Where("ref.ordinal IN ?", a.ordinals)
+	}
+	if err := q.Order("ref.ordinal").Scan(&rows).Error; err != nil {
 		return nil, ErrUnavailable
 	}
 	if len(rows) == 0 || len(rows) > MaxImages {

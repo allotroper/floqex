@@ -49,19 +49,22 @@ func bindImages(db *gorm.DB, g *workflow.Graph, workspace string, images *attach
 	if err != nil {
 		return err
 	}
-	for _, n := range s.starts {
-		n.Attachments.Images, n.Attachments.ImageAccess = load, images
-	}
+	return s.bindImages(db, g, workspace, images, load)
+}
+
+func (s sources) bindImages(db *gorm.DB, g *workflow.Graph, workspace string, images *attachments.ImageAccess, load llm.ImageLoader) error {
 	found := false
 	for _, node := range g.Nodes {
 		if reader, ok := node.(*file_read.Node); ok {
 			reader.Images, reader.LoadImages = nil, nil
 			if reader.ReadsImages() {
 				if reader.AttachmentSource == nil {
-					return InputError("请为文件读取节点选择开始节点的 attachments 变量")
+					return InputError("请为文件读取节点选择开始节点的文件参数")
 				}
-				source := s.starts[reader.AttachmentSource.NodeID].Attachments
-				reader.Images, reader.LoadImages = source.ImageAccess, source.Images
+				reader.Images, reader.LoadImages = images, load
+				if s.fields != nil {
+					reader.Images = s.fields[reader.AttachmentSource.Field].images
+				}
 				found = true
 			}
 			continue
@@ -113,9 +116,6 @@ func CheckVision(db *gorm.DB, workspace, app, version string) error {
 // CheckTurnInputs preserves the legacy debug input forms (plain map and typed
 // data). Attachments can replace the chat text but never a required business field.
 func CheckTurnInputs(g *workflow.Graph, inputs *base.Inputs, hasAttachments bool) error {
-	if !hasAttachments && !AcceptsImages(g) && !AcceptsFiles(g) {
-		return nil
-	}
 	filled := func(v any) bool {
 		if s, ok := v.(string); ok {
 			return strings.TrimSpace(s) != ""
@@ -124,6 +124,9 @@ func CheckTurnInputs(g *workflow.Graph, inputs *base.Inputs, hasAttachments bool
 	}
 	values := make(map[string]any, len(inputs.Data))
 	for _, v := range inputs.Data {
+		if v.Type.IsFile() {
+			return InputError("请通过 attachments 提交文件参数")
+		}
 		values[v.Name] = v.Value
 	}
 	if hasAttachments {
@@ -137,7 +140,13 @@ func CheckTurnInputs(g *workflow.Graph, inputs *base.Inputs, hasAttachments bool
 			continue
 		}
 		chatOnly, hasText := true, false
-		for _, f := range n.Inputs.Data {
+		for _, f := range n.Declarations() {
+			if f.Type.IsFile() {
+				if _, ok := values[f.Name]; ok {
+					return InputError(fmt.Sprintf("请通过 attachments 提交文件参数 %.80q", f.Name))
+				}
+				continue
+			}
 			switch f.Name {
 			case "text":
 				hasText = true
@@ -158,7 +167,7 @@ func CheckTurnInputs(g *workflow.Graph, inputs *base.Inputs, hasAttachments bool
 				}
 			}
 		}
-		if !hasAttachments && chatOnly && hasText && !filled(values["text"]) {
+		if !hasAttachments && chatOnly && hasText && !filled(values["text"]) && (AcceptsImages(g) || AcceptsFiles(g)) {
 			return InputError("请输入问题或上传附件")
 		}
 	}

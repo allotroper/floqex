@@ -59,6 +59,10 @@ func decode(release core_app_release.CoreAppRelease) (snapshot, error) {
 	s := snapshot{graph: g, start: entry}
 	s.spec.AcceptsImages = AcceptsImages(g)
 	s.spec.AcceptsFiles = AcceptsFiles(g)
+	if len(entry.FileFields) > 0 {
+		s.spec.AcceptsImages = forwardingTarget(entry.FileFields, true) != nil
+		s.spec.AcceptsFiles = forwardingTarget(entry.FileFields, false) != nil
+	}
 	s.spec.AcceptsDocuments = AcceptsDocuments(g)
 	s.spec.Inputs = []Field{}
 	s.spec.Outputs = []Field{}
@@ -239,6 +243,9 @@ func Prepare(db *gorm.DB, release core_app_release.CoreAppRelease, in Request) (
 }
 
 func (s snapshot) bind(db *gorm.DB, in Request, scope string) error {
+	if err := s.start.checkForwarding(in); err != nil {
+		return err
+	}
 	if err := bindImages(db, s.graph, in.WorkspaceID, in.ImageAccess, in.LoadImages); err != nil {
 		return err
 	}

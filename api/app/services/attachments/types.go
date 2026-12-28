@@ -49,6 +49,7 @@ type Run struct {
 
 type Input struct {
 	Type     string `json:"type"`
+	Field    string `json:"field,omitempty"`
 	FileID   string `json:"file_id,omitempty"`
 	URL      string `json:"url,omitempty"`
 	importID string
@@ -154,7 +155,7 @@ func (in *Inputs) UnmarshalJSON(data []byte) error {
 		fields := map[string]string{}
 		for dec.More() {
 			key, err := dec.Token()
-			if err != nil || key != "type" && key != "file_id" && key != "url" {
+			if err != nil || key != "type" && key != "file_id" && key != "url" && key != "field" {
 				return invalidAt(i, ErrInvalid)
 			}
 			name := key.(string)
@@ -167,10 +168,10 @@ func (in *Inputs) UnmarshalJSON(data []byte) error {
 			}
 			fields[name] = value
 		}
-		if tok, err := dec.Token(); err != nil || tok != json.Delim('}') || len(fields) != 2 {
+		if tok, err := dec.Token(); err != nil || tok != json.Delim('}') {
 			return invalidAt(i, ErrInvalid)
 		}
-		entry := Input{Type: fields["type"], FileID: fields["file_id"], URL: fields["url"]}
+		entry := Input{Type: fields["type"], Field: fields["field"], FileID: fields["file_id"], URL: fields["url"]}
 		if !entry.valid() {
 			return invalidAt(i, ErrInvalid)
 		}

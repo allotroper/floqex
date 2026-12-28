@@ -27,8 +27,8 @@ export function fileHint(limits: FileLimits = defaultFileLimits) {
 
 export type ImageRef = { type: 'image'; file_id: string }
 export type FileRef = { type: 'file'; file_id: string }
-export type AttachmentSource = { type: 'image' | 'file'; file_id: string } | { type: 'image'; url: string }
-export type AttachmentRef = ImageRef | FileRef | { type: 'document'; file_id: string }
+export type AttachmentSource = ({ type: 'image' | 'file'; file_id: string } | { type: 'image'; url: string }) & { field?: string }
+export type AttachmentRef = (ImageRef | FileRef | { type: 'document'; file_id: string }) & { field?: string }
 interface Metadata {
   file_id: string
   mime_type: string
@@ -139,12 +139,12 @@ export function validAttachments(files?: ChatAttachment[], includeFiles = true) 
 
 // Only send the ordered, opaque references. Never repeat metadata, browser URLs or local file names.
 export function attachmentRefs(files?: AttachmentRef[]): AttachmentRef[] | undefined {
-  return files?.length ? files.map(({ type, file_id }) => ({ type, file_id })) : undefined
+  return files?.length ? files.map(({ type, file_id, field }) => ({ type, file_id, ...(field ? { field } : {}) })) : undefined
 }
 
 export function sameAttachments(a?: AttachmentRef[], b?: AttachmentRef[]) {
   return validRefs(a) && validRefs(b) && (a?.length ?? 0) === (b?.length ?? 0) &&
-    (!a || a.every((item, index) => item.type === b?.[index]?.type && item.file_id === b[index].file_id))
+    (!a || a.every((item, index) => item.type === b?.[index]?.type && item.file_id === b[index].file_id && item.field === b[index].field))
 }
 
 function validRefs(rows?: AttachmentRef[]) {

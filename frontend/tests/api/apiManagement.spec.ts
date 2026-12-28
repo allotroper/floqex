@@ -278,9 +278,14 @@ test('已发布工作流只保留字段定义和默认值标记，拒绝异常�
   t.mock.method(api, 'get', async () => ({ data: { status: 0, data } }))
   const catalog = await client.list(signal)
   assert.deepEqual(catalog.apps[0].input_fields, [field])
+  const file = { name: 'cover', type: 'file', required: false, accepts_images: true }
+  const files = { name: 'reports', type: 'array[file]', required: false, accepts_files: true }
+  Object.assign(agent, { input_fields: [field, { ...file, value: 'private' }, files] })
+  assert.deepEqual((await client.list(signal)).apps[0].input_fields, [field, file, files])
   for (const fields of [
     null, {}, [null], [field, field], [{ ...field, type: 'any' }], [{ ...field, required: 0 }],
-    [{ ...field, has_default: 'false' }], ...['', ' ', 'bad\nname', 'text', 'conversation_id'].map(name => [{ ...field, name }]),
+    [{ ...field, has_default: 'false' }], [{ ...file, required: true }], [{ ...file, has_default: true }],
+    [{ ...file, accepts_files: 1 }], ...['', ' ', 'bad\nname', 'text', 'conversation_id'].map(name => [{ ...field, name }]),
   ]) {
     Object.assign(agent, { input_fields: fields })
     await assert.rejects(client.list(signal), /核对/)

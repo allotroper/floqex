@@ -4,10 +4,11 @@ import {
   ArrowDown, ArrowUp, Bot, ChevronDown, History, LoaderCircle, PanelLeftOpen, RefreshCw,
   SlidersHorizontal, SquarePen, Workflow, X,
 } from 'lucide-react'
+import Select from '@/components/Select'
 import ChatAttachments, { useAttachmentDraft } from '@/components/ChatAttachments'
 import { attachmentTitle, defaultFileLimits, fileHint, isImageFile, validFileLimits,
   imageFormats, imageHint, maxAttachments, validAttachments, type AttachmentRef, type ChatAttachment } from '@/api/chatAttachments'
-import { consumeWorkflowStream, missingAttachmentInput, type WorkflowGraph } from '@/api/workflow'
+import { consumeWorkflowStream, isFileInputType, missingAttachmentInput, workflowAttachmentCapabilities, workflowFileInputs, type WorkflowGraph } from '@/api/workflow'
 import { workspaceApi, type PlazaChatConversation, type PlazaChatMessage, type ReleasedApp } from '@/api/workspace'
 import { getApiErrorMessage } from '@/api/client'
 import { harnessFailure } from '@/api/harness'
@@ -34,14 +35,17 @@ type StartInputField = {
   required: boolean
 }
 
+function workflowGraph(app: ReleasedApp | null) {
+  const cfg = app?.override_configs as { workflow?: { graph?: WorkflowGraph } } | undefined
+  return cfg?.workflow?.graph
+}
+
 function extractStartInputFields(app: ReleasedApp | null): StartInputField[] {
-  if (!app) return []
-  const cfg = app.override_configs as { workflow?: { graph?: WorkflowGraph } } | undefined
-  const nodes = cfg?.workflow?.graph?.nodes ?? []
+  const nodes = workflowGraph(app)?.nodes ?? []
   const startNode = nodes.find((n) => n?.slug === 'start')
   const fields = startNode?.inputs?.data ?? []
   return fields
-    .filter((f) => !!f?.name && f.name !== 'text' && f.name !== 'conversation_id')
+    .filter((f) => !!f?.name && f.name !== 'text' && f.name !== 'conversation_id' && !isFileInputType(f.type))
     .map((f) => ({
       name: String(f.name),
       type: String(f.type ?? 'string'),
@@ -152,11 +156,37 @@ export default function PlazaChat({
   const running = streaming || task.active || task.busy || attachments.uploading
   const fileInput = useRef<HTMLInputElement>(null)
   const [fileNotice, setFileNotice] = useState<'all' | 'image' | 'file'>()
-  const acceptedTypes = access.file ? imageFormats.join(',') : undefined
-  const pickerHint = access.all || (access.file ? imageHint : fileHint(fileLimits))
+  const graph = useMemo(() => harness ? undefined : workflowGraph(app), [app, harness])
+  const fileInputs = useMemo(() => graph ? workflowFileInputs(graph) : [], [graph])
+  const fileChoices = useMemo(() => !graph ? [] : fileInputs.filter(field => {
+    const capabilities = workflowAttachmentCapabilities(graph, field.name)
+    return capabilities.images && !access.image || capabilities.files && !access.file
+  }), [access.file, access.image, fileInputs, graph])
+  const [selectedFileField, setSelectedFileField] = useState('')
+  const fileField = fileChoices.find(field => field.name === selectedFileField) ?? fileChoices[0]
+  const fieldCount = fileField ? attachments.rows.filter(row => row.field === fileField.name).length : attachments.rows.length
+  const singleFile = fileField?.type === 'file'
+  const pickerCount = singleFile ? fieldCount : attachments.rows.length
+  const pickerMax = singleFile ? 1 : max
   const kind = (file: File) => isImageFile(file) ? 'image' : 'file'
-  const mismatch = attachments.rows.find(row => access[kind(row.file)])
-  const fileReason = mismatch ? access[kind(mismatch.file)] : fileNotice ? access[fileNotice] : ''
+  function unavailable(type: 'image' | 'file', field?: string) {
+    if (access[type] || !graph || !fileInputs.length) return access[type]
+    const capabilities = workflowAttachmentCapabilities(graph, field)
+    const allowed = fileInputs.some(input => input.name === field) &&
+      (type === 'image' ? capabilities.images : capabilities.files)
+    return allowed ? '' : '所选参数没有启用此类附件，请检查文件读取节点。'
+  }
+  const imageReason = unavailable('image', fileField?.name)
+  const fileKindReason = unavailable('file', fileField?.name)
+  const pickerUnavailable = access.all || (imageReason && fileKindReason ? fileKindReason : '')
+  const acceptedTypes = fileKindReason ? imageFormats.join(',') : undefined
+  const pickerHint = pickerUnavailable || (fileKindReason ? imageHint : fileHint(fileLimits))
+  const mismatch = attachments.rows.find(row =>
+    unavailable(kind(row.file), row.field) || (!fileInputs.length && !!row.field) ||
+    fileInputs.some(field => field.name === row.field && field.type === 'file' &&
+      attachments.rows.filter(item => item.field === row.field).length > 1))
+  const fileReason = mismatch ? unavailable(kind(mismatch.file), mismatch.field) || '请移除不符合当前参数配置的附件。'
+    : fileNotice === 'all' ? pickerUnavailable : fileNotice === 'image' ? imageReason : fileNotice === 'file' ? fileKindReason : ''
   const canSend = !!input.trim() || attachments.rows.length > 0
   const slash = harness && /^\/[^\s/]*$/.test(input) ? input.slice(1) : undefined
   const [title, setTitle] = useState('')
@@ -409,24 +439,24 @@ export default function PlazaChat({
   }
 
   function pickFiles() {
-    if (running || opening || !active || attachments.rows.length >= max) return
-    if (access.all) setFileNotice('all')
+    if (running || opening || !active || attachments.rows.length >= max || pickerCount >= pickerMax) return
+    if (pickerUnavailable) setFileNotice('all')
     else fileInput.current?.click()
   }
 
   function selectFiles(files: File[]) {
     if (running || opening || !active || !files.length) return
-    if (access.all) {
+    if (pickerUnavailable) {
       setFileNotice('all')
       return
     }
-    const disallowed = files.find(file => access[kind(file)])
+    const disallowed = files.find(file => unavailable(kind(file), fileField?.name))
     if (disallowed) {
       setFileNotice(kind(disallowed))
       return
     }
     setFileNotice(undefined)
-    void attachments.append(files)
+    void attachments.append(files, fileField?.name, singleFile)
   }
 
   async function send() {
@@ -614,7 +644,7 @@ export default function PlazaChat({
             )}
             <div className="plaza-composer" {...attachments.dropZone(running || opening, selectFiles)}>
               {(!!attachments.rows.length || !!attachments.error || attachments.checking || !!attachments.notice) && !submitting && !streaming &&
-                <ChatAttachments draft={attachments} previewOnly canAdd={!mismatch} disabled={running || opening} />}
+                <ChatAttachments draft={attachments} previewOnly showFields={fileInputs.length > 0} canAdd={!mismatch} disabled={running || opening} />}
               {missingField && !fileReason && <div className="plaza-file-notice" role="status">
                 <span>请先填写必填参数「{missingField}」。</span>
                 <button type="button" className="plaza-icon-btn" disabled={opening || running} onClick={() => setEditing(fields)}>填写参数</button>
@@ -652,9 +682,10 @@ export default function PlazaChat({
                 />
               </form>
               <div className="plaza-composer-actions">
-                <PlazaComposerMenu count={attachments.rows.length} max={max} disabled={running || opening}
-                  hint={pickerHint} unavailable={access.all} onFiles={pickFiles}
-                  formats={access.image ? '文件' : access.file ? '图片' : '图片和文件'}
+                <PlazaComposerMenu count={pickerCount} max={pickerMax} disabled={running || opening}
+                  attachmentLimitReached={attachments.rows.length >= max}
+                  hint={pickerHint} unavailable={pickerUnavailable} onFiles={pickFiles}
+                  formats={imageReason ? '文件' : fileKindReason ? '图片' : '图片和文件'}
                   onWorkflow={harness && menu.items.length ? () => workflow.setEditing(workflow.current?.binding_id ?? '') : undefined}
                   onParameters={fields.length ? () => setEditing(fields) : undefined} />
                 {harness && <div className="plaza-agent-actions">
@@ -663,7 +694,12 @@ export default function PlazaChat({
                     slash={slash} clearSlash={() => { setInput(''); inputRef.current?.focus() }} />
                   <TaskPolicy task={task} disabled={attachments.uploading || opening} />
                 </div>}
-                {!access.all && <input type="file" ref={fileInput} multiple hidden
+                {fileChoices.length > 1 && <Select aria-label="附件输入参数" value={fileField?.name ?? ''}
+                  options={fileChoices.map(field => ({ value: field.name,
+                    label: field.name + (field.type === 'file' ? '（单文件）' : '（文件列表）') }))}
+                  onChange={field => { setSelectedFileField(field); setFileNotice(undefined) }}
+                  disabled={opening || running} />}
+                {!pickerUnavailable && <input type="file" ref={fileInput} multiple={!singleFile} hidden
                   accept={acceptedTypes}
                   disabled={opening || running}
                   onChange={event => {

@@ -90,7 +90,7 @@ function DocumentSummary({ name, bytes, status }: { name: string; bytes: number;
   </div>
 }
 
-export default function ChatAttachments({ draft, disabled: busy, canAdd = true, images = true, files = false, previewOnly = false, onFiles = draft.append }: {
+export default function ChatAttachments({ draft, disabled: busy, canAdd = true, images = true, files = false, previewOnly = false, onFiles = draft.append, rows = draft.rows, single = false, showFields = false, showStatus = true }: {
   draft: ReturnType<typeof useAttachmentDraft>
   disabled: boolean
   canAdd?: boolean
@@ -98,25 +98,32 @@ export default function ChatAttachments({ draft, disabled: busy, canAdd = true, 
   files?: boolean
   previewOnly?: boolean
   onFiles?: (files: File[]) => void
+  rows?: ReturnType<typeof useAttachmentDraft>['rows']
+  single?: boolean
+  showFields?: boolean
+  showStatus?: boolean
 }) {
   const input = useRef<HTMLInputElement>(null)
   const disabled = busy || draft.checking
-  const max = files ? draft.fileLimits?.max_files ?? maxAttachments : maxAttachments
-  const hint = files ? fileHint(draft.fileLimits) : imageHint
+  const totalMax = draft.fileLimits?.max_files ?? maxAttachments
+  const max = single ? 1 : totalMax
+  const hint = single ? '最多 1 个附件。' : files ? fileHint(draft.fileLimits) : imageHint
   return <div className="ci-picker">
-    {draft.rows.length > 0 && <div className="ci-strip">
-      {draft.rows.map((row, index) => {
+    {rows.length > 0 && <div className="ci-strip">
+      {rows.map((row, index) => {
         const doc = !isImageFile(row.file)
         const number = '第 ' + (index + 1) + (doc ? ' 个文件' : ' 张图片')
+        const move = (to: number) => draft.move(draft.rows.indexOf(row), draft.rows.indexOf(rows[to]))
         return <div className={doc ? 'ci-draft ci-doc' : 'ci-draft'} key={row.id}>
           {doc ? <DocumentSummary name={attachmentName(row.file.name)} bytes={row.file.size}
             status={draft.uploading && !row.error && !row.receipt ? '正在检查或上传…' : undefined} /> :
             row.url && <Thumbnail src={row.url} label={number} />}
+          {showFields && row.field && <span className="ci-field-name" title={row.field}>{row.field}</span>}
           <button type="button" className="ci-remove" aria-label={'移除' + number} title="移除" disabled={disabled}
             onClick={() => draft.remove(row)}><X size={13} /></button>
           <div className="ci-controls">
-            {draft.rows.length > 1 && <button type="button" aria-label={'前移' + number} disabled={disabled || index === 0}
-              onClick={() => draft.move(index, index - 1)}><ArrowLeft size={13} /></button>}
+            {rows.length > 1 && <button type="button" aria-label={'前移' + number} disabled={disabled || index === 0}
+              onClick={() => move(index - 1)}><ArrowLeft size={13} /></button>}
             {draft.uploading && !row.error && !row.receipt
               ? row.progress === undefined
                 ? <LoaderCircle className="ci-spin" size={14} aria-label="准备附件中" />
@@ -124,33 +131,33 @@ export default function ChatAttachments({ draft, disabled: busy, canAdd = true, 
                   aria-valuenow={row.progress} aria-valuetext={row.progress === 100 ? '已传输，等待服务端确认' : row.progress + '%'}
                   title={row.progress === 100 ? '已传输，等待服务端确认' : undefined}>{row.progress}%</span>
               : index + 1}
-            {draft.rows.length > 1 && <button type="button" aria-label={'后移' + number} disabled={disabled || index === draft.rows.length - 1}
-              onClick={() => draft.move(index, index + 1)}><ArrowRight size={13} /></button>}
+            {rows.length > 1 && <button type="button" aria-label={'后移' + number} disabled={disabled || index === rows.length - 1}
+              onClick={() => move(index + 1)}><ArrowRight size={13} /></button>}
           </div>
         </div>
       })}
     </div>}
-    {draft.uploading && <div className="ci-progress" role="status">
+    {showStatus && draft.uploading && <div className="ci-progress" role="status">
       正在准备附件 {draft.receipts.length}/{draft.rows.length}
       <button type="button" onClick={draft.cancel}>取消准备</button>
     </div>}
-    {draft.checking && <div className="ci-progress" role="status">
+    {showStatus && draft.checking && <div className="ci-progress" role="status">
       正在检查附件
       <button type="button" onClick={draft.cancel}>取消检查</button>
     </div>}
-    {draft.notice && <div className="ci-hint" role="status">{draft.notice}</div>}
+    {showStatus && draft.notice && <div className="ci-hint" role="status">{draft.notice}</div>}
     {canAdd && !previewOnly && <>
-      <input ref={input} type="file" hidden multiple accept={!files && images ? imageFormats.join(',') : undefined} disabled={busy}
+      <input ref={input} type="file" hidden multiple={!single} accept={!files && images ? imageFormats.join(',') : undefined} disabled={busy}
         onChange={event => { void onFiles(Array.from(event.target.files ?? [])); event.target.value = '' }} />
-      <button type="button" className="ci-add" disabled={busy || draft.rows.length >= max}
+      <button type="button" className="ci-add" disabled={busy || draft.rows.length >= totalMax || rows.length >= max}
         title={hint} onClick={() => input.current?.click()}><ImagePlus size={16} />{files ? '添加文件' : '添加图片'}</button>
-      <span className="ci-hint" title={hint}>{draft.rows.length ? draft.rows.length + ' / ' + max : '可拖拽或粘贴，最多 ' + max + (files ? ' 个附件' : ' 张图片')}
-        {!draft.uploading && draft.rows.length > draft.receipts.length && ' · 运行时上传'}</span>
+      <span className="ci-hint" title={hint}>{rows.length ? rows.length + ' / ' + max : '可拖拽或粘贴，最多 ' + max + (files ? ' 个附件' : ' 张图片')}
+        {!draft.uploading && rows.some(row => !row.receipt) && ' · 运行时上传'}</span>
     </>}
-    {draft.rows.map((row, index) => row.error && <div role="alert" key={row.id}>
+    {rows.map((row, index) => row.error && <div role="alert" key={row.id}>
       第 {index + 1} 项 · {row.error} 再次点击「{draft.retryAction}」重试。
     </div>)}
-    {draft.error && <div role="alert">{draft.error} <button type="button" onClick={draft.dismiss}>知道了</button></div>}
+    {showStatus && draft.error && <div role="alert">{draft.error} <button type="button" onClick={draft.dismiss}>知道了</button></div>}
   </div>
 }
 

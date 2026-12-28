@@ -2,19 +2,26 @@ package constant
 
 import (
 	"sync"
+
 	"github.com/allotroper/floqex/api/library/config"
 )
 
 type ParameterType string
 
 const (
-	ParameterTypeString ParameterType = "string"
-	ParameterTypeInt    ParameterType = "int"
-	ParameterTypeFloat  ParameterType = "float"
-	ParameterTypeBool   ParameterType = "bool"
-	ParameterTypeArray  ParameterType = "array"
-	ParameterTypeObject ParameterType = "object"
+	ParameterTypeString   ParameterType = "string"
+	ParameterTypeInt      ParameterType = "int"
+	ParameterTypeFloat    ParameterType = "float"
+	ParameterTypeBool     ParameterType = "bool"
+	ParameterTypeArray    ParameterType = "array"
+	ParameterTypeObject   ParameterType = "object"
+	ParameterTypeFile     ParameterType = "file"
+	ParameterTypeFileList ParameterType = "array[file]"
 )
+
+func (t ParameterType) IsFile() bool {
+	return t == ParameterTypeFile || t == ParameterTypeFileList
+}
 
 type NodeObjectSlug string
 

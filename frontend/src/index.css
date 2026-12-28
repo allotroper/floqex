@@ -4314,6 +4314,11 @@ g:hover > .wf-edge-path {
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
 }
 
+.wf-node-port--attachments {
+  font-family: inherit;
+  white-space: nowrap;
+}
+
 /* ---------- 底部运行输出面板（视口固定，不随主区域滚动） ---------- */
 
 .wf-run-panel {
@@ -5212,6 +5217,47 @@ g:hover > .wf-edge-path {
   line-height: 1.5;
 }
 
+.wf-reader-settings,
+.wf-attachment-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.375rem;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.wf-reader-kinds {
+  display: grid;
+  gap: 0.45rem;
+  margin: 0.125rem 0 0.375rem;
+}
+
+.wf-reader-kind-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+}
+
+.wf-attachment-field .wf-editor-section-title,
+.wf-reader-settings .form-group {
+  margin-bottom: 0;
+}
+
+.wf-attachment-field > code {
+  justify-self: start;
+  padding: 0.2rem 0.45rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-bg-elevated);
+  max-width: 100%;
+}
+
+.wf-attachment-field .ci-hint,
+.wf-reader-settings .ci-hint {
+  margin: 0 0 0.375rem;
+  font-size: 0.75rem;
+  line-height: 1.55;
+}
+
 .wf-code-textarea {
   font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', monospace !important;
   font-size: 0.75rem !important;
@@ -5344,6 +5390,10 @@ g:hover > .wf-edge-path {
 
 .wf-editor-param-row .tf-select.wf-param-type {
   flex: 0 0 92px;
+}
+
+.wf-editor-param-row .tf-select.wf-reader-type {
+  flex-basis: 122px;
 }
 
 .wf-editor-param-row .tf-select-trigger {

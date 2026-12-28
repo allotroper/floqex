@@ -1,4 +1,4 @@
-import type { ChatAttachment, AttachmentRef, ImageRef } from './chatAttachments'
+import type { ChatAttachment, AttachmentRef, FileLimits } from './chatAttachments'
 import { api, postStream, type ApiResponse } from './client'
 import type { ApiResponseSettings } from './apiManagement'
 import type { Effect, Policy, ToolBinding } from './mcp'
@@ -11,7 +11,9 @@ export interface WorkflowField {
   has_default?: boolean
 }
 export interface WorkflowSpec {
+  accepts_files?: boolean
   accepts_documents?: boolean
+  file_limits?: FileLimits
   accepts_images?: boolean
   app_id: string
   version_id: string
@@ -31,6 +33,7 @@ export interface WorkflowInput {
   value?: unknown
 }
 export interface WorkflowBinding {
+  forward_files?: boolean
   forward_documents?: boolean
   forward_images?: boolean
   id: string
@@ -53,13 +56,27 @@ export interface WorkflowBinding {
 export type WorkflowStage = 'pre' | 'post' | 'tools' | 'manual'
 export type NodeStage = WorkflowStage | 'handoff'
 export type WorkflowSet = Partial<Record<WorkflowStage, WorkflowBinding[]>>
+export function receivesFiles(role: Pick<Role, 'receive_files' | 'receive_documents'>) {
+  return (role.receive_files ?? role.receive_documents) === true
+}
+
+export function forwardsFiles(binding: Pick<WorkflowBinding, 'forward_files' | 'forward_documents'>) {
+  return (binding.forward_files ?? binding.forward_documents) === true
+}
+
+export function acceptsFiles(value: { accepts_files?: boolean; accepts_documents?: boolean }) {
+  return (value.accepts_files ?? value.accepts_documents) === true
+}
+
 export interface WorkflowChoice {
   binding_id: string
   mode: 'agent' | 'direct'
   inputs: Record<string, unknown>
 }
 export interface ManualWorkflow {
+  accepts_files?: boolean
   accepts_documents?: boolean
+  file_limits?: FileLimits
   accepts_images?: boolean
   binding_id: string
   name: string
@@ -77,7 +94,9 @@ export interface RoleModelParams {
 }
 
 export interface Role {
+  receive_files?: boolean
   receive_documents?: boolean
+  allow_file_history?: boolean
   receive_images?: boolean
   allow_image_history?: boolean
   id: string
@@ -246,7 +265,7 @@ export function harnessApi(workspace: string, app: string) {
     }, options),
     release: (draft_revision: number) =>
       api.post<ApiResponse<{ release_id: string; version_id: string }>>(base + '/release', { draft_revision }, options),
-    debug: (query: string, request_id: string, draft_revision: number, failure_policy?: FailurePolicy, workflow?: WorkflowChoice, attachments?: ImageRef[]) =>
+    debug: (query: string, request_id: string, draft_revision: number, failure_policy?: FailurePolicy, workflow?: WorkflowChoice, attachments?: AttachmentRef[]) =>
       api.post<ApiResponse<HarnessRun>>(base + '/harness/debug-runs', { query, request_id, draft_revision, failure_policy, workflow, attachments }, options),
     async grants(conversation_id: string, signal: AbortSignal) {
       const { data } = await api.get<ApiResponse<{ items: Grant[] }>>(base + '/skill-grants',

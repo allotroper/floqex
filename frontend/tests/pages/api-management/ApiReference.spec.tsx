@@ -462,8 +462,19 @@ test('本地图片只出现在调试草稿中，示例不包含文件信息，�
   assert.match(example, /file_upload_1/)
   assert.doesNotMatch(example, /private-|blob:/)
   const progress = renderToStaticMarkup(<CallResult id="run" busy uploading={0} failure="" />)
-  assert.match(progress, /正在上传图片 1/)
+  assert.match(progress, /正在准备附件 1/)
   assert.doesNotMatch(progress, /正在等待响应/)
+})
+
+test('发布版本不接图时保留附件入口和配置提示，禁止添加或读取旧草稿', () => {
+  const html = renderToStaticMarkup(<DebugImages sources={[{ type: 'image', file_id: 'file_previous' }]}
+    disabled={false} unavailableReason="请开启接收本轮图片并重新发布。" change={() => {}} onError={() => {}} />)
+  assert.match(html, /role="status">请开启接收本轮图片并重新发布。/)
+  assert.match(html, /type="file"[^>]*disabled/)
+  for (const label of ['选择图片', '添加图片链接', '填写 ID']) {
+    assert.match(html, new RegExp('<button[^>]+disabled[^>]*>[^]*?</svg>' + label + '</button>'))
+  }
+  assert.doesNotMatch(html, /file_previous/)
 })
 
 test('公开文档覆盖上传、纯图、图文、顺序、有效期及查询审批恢复', () => {
@@ -472,4 +483,17 @@ test('公开文档覆盖上传、纯图、图文、顺序、有效期及查询�
   assert.match(html, /multipart\/form-data/)
   assert.match(html, /attachments.*file_id.*url/s)
   assert.match(html, /仅发图.*图文混合.*到期.*恢复审批.*换序/s)
+})
+
+
+test('文件调试可以独立启用，附件 ID 进入示例但本地文件名和内容不外露', () => {
+  const sources = [{ type: 'file' as const, file: new File(['raw'], 'private.zip', { type: 'application/zip' }) }]
+  const html = renderToStaticMarkup(<DebugImages sources={sources} acceptsImages={false} acceptsFiles disabled={false}
+    change={() => {}} onError={() => {}} />)
+  assert.match(html, /待发送.*private.zip.*选择文件.*填写文件 ID/s)
+  assert.doesNotMatch(html, /解析|提取文字|添加图片链接|<img/)
+  const preview = debugPreviewParams({ ...emptyParams, appId: '1', accepts_files: true, attachments: sources })
+  const example = renderToStaticMarkup(<Examples id="run" params={preview} base={base} />)
+  assert.match(example, /file_upload_1/)
+  assert.doesNotMatch(example, /private.zip|blob:/)
 })

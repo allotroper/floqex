@@ -1,6 +1,6 @@
 import { useId, type ReactNode } from 'react'
 import { ImageIcon, Cpu, FileText, GitFork, Plug, Plus, Settings2, SlidersHorizontal, Sparkles } from 'lucide-react'
-import type { Role, RoleModelParams } from '@/api/harness'
+import { receivesFiles, type Role, type RoleModelParams } from '@/api/harness'
 import { toolBindingKey } from '@/api/mcp'
 import type { Provider } from '@/api/workspace'
 import Checkbox from '@/components/Checkbox'
@@ -41,7 +41,7 @@ export function sameSettings(role: Role, saved?: Role) {
   if (!saved || (role.timeout_seconds ?? 0) !== (saved.timeout_seconds ?? 0)) return false
   if ((role.node_id || role.id) !== (saved.node_id || saved.id)) return false
   if (role.model_params?.enable_thinking !== saved.model_params?.enable_thinking) return false
-  if (!!role.receive_documents !== !!saved.receive_documents || !!role.receive_images !== !!saved.receive_images ||
+  if (receivesFiles(role) !== receivesFiles(saved) || !!role.allow_file_history !== !!saved.allow_file_history || !!role.receive_images !== !!saved.receive_images ||
     !!role.allow_image_history !== !!saved.allow_image_history) return false
   if (!!role.allow_skill_drafts !== !!saved.allow_skill_drafts) return false
   const skills = role.skill_bindings ?? []
@@ -160,17 +160,19 @@ export default function RoleSettings({ role, mainRole, mcp, unavailable, imageNo
       </Section>
     </>}
     <Section title="文件权限" icon={ImageIcon} {...group('vision')} warning={visionIssue}
-      summary={visionIssue ? '需要视觉模型' : [role.receive_images && '图片', role.allow_image_history && '历史图片', role.receive_documents && '文档'].filter(Boolean).join('、') || '关闭'}>
+      summary={visionIssue ? '需要视觉模型' : [role.receive_images && '图片', role.allow_image_history && '历史图片', receivesFiles(role) && '文件', role.allow_file_history && '历史文件'].filter(Boolean).join('、') || '关闭'}>
       <div className="ci-vision">
         <Checkbox label="接收本轮图片" checked={!!role.receive_images} disabled={disabled}
           onChange={receive_images => update({ receive_images })} />
         <Checkbox label="允许按需回看本会话的历史图片" checked={!!role.allow_image_history} disabled={disabled}
           onChange={allow_image_history => update({ allow_image_history })} />
-        <Checkbox label="接收本轮文档文字（仅广场）" checked={!!role.receive_documents}
-          onChange={receive_documents => update({ receive_documents })} />
+        <Checkbox label="接收本轮文件" checked={receivesFiles(role)} disabled={disabled}
+          onChange={receive_files => update({ receive_files, receive_documents: undefined })} />
+        <Checkbox label="允许按需读取本会话的历史文件" checked={!!role.allow_file_history} disabled={disabled}
+          onChange={allow_file_history => update({ allow_file_history })} />
         <span className="ci-hint">{role.app_id ? '仅授予所引用智能体的主角色。' :
           !role.model_id && !root ? '沿用主模型' + (effective ? '「' + effective.model_name + '」' : '') + '。' : ''}
-          文件权限仅对该角色生效。文档只传本轮提取的文字，无需视觉模型。图片回看需在已发布的多轮对话中使用。
+          文件权限仅对该角色生效。模型收到附件引用，可按需使用文件工具读取，或调用文档解析。历史文件与图片仅在支持历史记录的对话中可用。
         </span>
         {imageNotice}
         {visionIssue && <span role="alert">调试或发布前，请选择支持图片输入的模型。</span>}

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { requireImageRefs, sameAttachments, type AttachmentRef } from '@/api/chatAttachments'
+import { sameAttachments, type AttachmentRef } from '@/api/chatAttachments'
 import { getApiErrorMessage } from '@/api/client'
 import { harnessApi, harnessFailure, type SkillChoices, type FailurePolicy, type HarnessRun, type RunAction, type WorkflowChoice } from '@/api/harness'
 import { useAuth } from '@/contexts/AuthContext'
@@ -184,7 +184,7 @@ export function useHarnessRun(workspace: string, app: string, mode: 'debug' | 'p
     saveBookmark(key, marker)
     try {
       const { data } = mode === 'debug'
-        ? await client.debug(query, request.current.id, revision!, policy, workflow, requireImageRefs(attachments))
+        ? await client.debug(query, request.current.id, revision!, policy, workflow, attachments)
         : await client.submit(query, request.current.id, conversation || undefined, policy, skills, workflow, attachments)
       const next = data.data
       if (next?.query !== query || !sameAttachments(attachments, next?.attachments)) throw new InvalidRun()

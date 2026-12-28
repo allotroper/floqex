@@ -5,7 +5,7 @@ import {
   SlidersHorizontal, SquarePen, Workflow, X,
 } from 'lucide-react'
 import ChatAttachments, { useAttachmentDraft } from '@/components/ChatAttachments'
-import { attachmentTitle, documentExtensions, documentFile, documentHint, fileHint, fileSelectionError,
+import { attachmentTitle, defaultFileLimits, fileHint, isImageFile, validFileLimits,
   imageFormats, imageHint, maxAttachments, validAttachments, type AttachmentRef, type ChatAttachment } from '@/api/chatAttachments'
 import { consumeWorkflowStream, missingAttachmentInput, type WorkflowGraph } from '@/api/workflow'
 import { workspaceApi, type PlazaChatConversation, type PlazaChatMessage, type ReleasedApp } from '@/api/workspace'
@@ -144,14 +144,17 @@ export default function PlazaChat({
   const menu = useWorkflows(workspaceId, appId, 'menu', harness && active, refreshVersion)
   const workflow = useManualWorkflow(menu.items)
   const direct = workflow.choice?.mode === 'direct'
-  const attachments = useAttachmentDraft(workspaceId, appId, 'plaza', !task.denied, active)
+  const access = plazaFileAccess(app, workflow.choice, workflow.current, menu.items)
+  const advertisedLimits = workflow.current?.file_limits ?? app.file_limits
+  const fileLimits = access.file ? undefined : validFileLimits(advertisedLimits) ? advertisedLimits : defaultFileLimits
+  const max = fileLimits?.max_files ?? maxAttachments
+  const attachments = useAttachmentDraft(workspaceId, appId, 'plaza', !task.denied, active, fileLimits)
   const running = streaming || task.active || task.busy || attachments.uploading
   const fileInput = useRef<HTMLInputElement>(null)
-  const [fileNotice, setFileNotice] = useState<'all' | 'image' | 'document'>()
-  const access = plazaFileAccess(app, workflow.choice, workflow.current, menu.items)
-  const acceptedTypes = access.image ? documentExtensions : access.document ? imageFormats : [...imageFormats, ...documentExtensions]
-  const pickerHint = access.all || (access.image ? documentHint : access.document ? imageHint : fileHint)
-  const kind = (file: File) => documentFile(file) ? 'document' : 'image'
+  const [fileNotice, setFileNotice] = useState<'all' | 'image' | 'file'>()
+  const acceptedTypes = access.file ? imageFormats.join(',') : undefined
+  const pickerHint = access.all || (access.file ? imageHint : fileHint(fileLimits))
+  const kind = (file: File) => isImageFile(file) ? 'image' : 'file'
   const mismatch = attachments.rows.find(row => access[kind(row.file)])
   const fileReason = mismatch ? access[kind(mismatch.file)] : fileNotice ? access[fileNotice] : ''
   const canSend = !!input.trim() || attachments.rows.length > 0
@@ -406,7 +409,7 @@ export default function PlazaChat({
   }
 
   function pickFiles() {
-    if (running || opening || !active || attachments.rows.length >= maxAttachments) return
+    if (running || opening || !active || attachments.rows.length >= max) return
     if (access.all) setFileNotice('all')
     else fileInput.current?.click()
   }
@@ -418,7 +421,7 @@ export default function PlazaChat({
       return
     }
     const disallowed = files.find(file => access[kind(file)])
-    if (files.every(file => !fileSelectionError([file])) && disallowed) {
+    if (disallowed) {
       setFileNotice(kind(disallowed))
       return
     }
@@ -649,9 +652,9 @@ export default function PlazaChat({
                 />
               </form>
               <div className="plaza-composer-actions">
-                <PlazaComposerMenu count={attachments.rows.length} disabled={running || opening}
+                <PlazaComposerMenu count={attachments.rows.length} max={max} disabled={running || opening}
                   hint={pickerHint} unavailable={access.all} onFiles={pickFiles}
-                  formats={access.image ? '文档' : access.document ? '图片' : '图片和文档'}
+                  formats={access.image ? '文件' : access.file ? '图片' : '图片和文件'}
                   onWorkflow={harness && menu.items.length ? () => workflow.setEditing(workflow.current?.binding_id ?? '') : undefined}
                   onParameters={fields.length ? () => setEditing(fields) : undefined} />
                 {harness && <div className="plaza-agent-actions">
@@ -661,7 +664,7 @@ export default function PlazaChat({
                   <TaskPolicy task={task} disabled={attachments.uploading || opening} />
                 </div>}
                 {!access.all && <input type="file" ref={fileInput} multiple hidden
-                  accept={acceptedTypes.join(',')}
+                  accept={acceptedTypes}
                   disabled={opening || running}
                   onChange={event => {
                     selectFiles(Array.from(event.target.files ?? []))
@@ -675,8 +678,8 @@ export default function PlazaChat({
                 )}
                 {!harness && fields.length === 0 && <span className="plaza-workflow-label"><Workflow size={15} aria-hidden />工作流</span>}
                 <button type="submit" form="plaza-message-form" className="plaza-send" disabled={!canSend || running || opening || slash != null || blocked}
-                  aria-label={attachments.uploading ? '上传附件中' : running ? '生成中' : '发送'}
-                  title={attachments.uploading ? '上传附件中…' : running ? '生成中…' : '发送'}>
+                  aria-label={attachments.uploading ? '正在准备附件' : running ? '生成中' : '发送'}
+                  title={attachments.uploading ? '正在准备附件…' : running ? '生成中…' : '发送'}>
                   {running ? <LoaderCircle size={18} className="plaza-spin" aria-hidden /> : <ArrowUp size={21} aria-hidden />}
                 </button>
               </div>

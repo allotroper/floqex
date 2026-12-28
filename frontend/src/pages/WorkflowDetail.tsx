@@ -12,8 +12,20 @@ import {
   workflowApi,
   typedReturnFields,
   sameReturnFields,
-  receivesTurnImages,
-  setTurnImages,
+  attachmentReaderChoices,
+  promptReaderReferences,
+  attachmentStartSource,
+  createsWorkflowCycle,
+  hasAttachmentInput,
+  migrateWorkflowAttachments,
+  workflowAttachmentCapabilities,
+  workflowAttachmentDependencies,
+  workflowAttachmentError,
+  fileReadOperation,
+  fileReaderIncludes,
+  fileReaderMode,
+  fileReaderName,
+  fileExtractOutputs,
   sameAttachmentNodes,
   workflowDebugInputs,
   consumeWorkflowStream,
@@ -23,6 +35,7 @@ import {
   type WorkflowNode,
   type WorkflowNodeInput,
   type WorkflowNodeOutput,
+  type WorkflowAttachmentSource,
   type WorkflowGraph,
   type WorkflowEdge,
 } from '@/api/workflow'
@@ -38,8 +51,8 @@ import { sameResponseMode } from '@/api/apiManagement'
 import PublishMenu from '@/components/PublishMenu'
 import ApiResponseMode from '@/components/ApiResponseMode'
 import Checkbox from '@/components/Checkbox'
-import { requireImageRefs } from '@/api/chatAttachments'
-import ChatAttachments, { useDebugImageAccess, useAttachmentDraft } from '@/components/ChatAttachments'
+import { isImageFile } from '@/api/chatAttachments'
+import ChatAttachments, { useDebugAttachmentAccess, useAttachmentDraft } from '@/components/ChatAttachments'
 import Select from '@/components/Select'
 import type { GroupedSelectGroup } from '@/components/GroupedSelect'
 import KnowledgeBaseRetrievalSettings from '@/components/KnowledgeBaseRetrievalSettings'
@@ -85,6 +98,7 @@ const WORKFLOW_NODE_TYPE_LABELS: Record<string, string> = {
   intent_recognition: '意图识别',
   memory_write: '记忆添加',
   memory_read: '记忆读取',
+  file_read: '文件读取',
   output_message: '输出消息',
   end: '结束',
 }
@@ -218,9 +232,10 @@ function getDirectDownstreamNodes(graph: WorkflowGraph, nodeId: string): Workflo
 }
 
 function getUpstreamNodes(graph: WorkflowGraph, nodeId: string): WorkflowNode[] {
+  const edges = [...graph.edges, ...workflowAttachmentDependencies(graph)]
   const visited = new Set<string>()
   const queue: string[] = []
-  for (const e of graph.edges) {
+  for (const e of edges) {
     if (e.to_node_id === nodeId) {
       visited.add(e.from_node_id)
       queue.push(e.from_node_id)
@@ -228,14 +243,54 @@ function getUpstreamNodes(graph: WorkflowGraph, nodeId: string): WorkflowNode[] 
   }
   while (queue.length > 0) {
     const cur = queue.shift()!
-    for (const e of graph.edges) {
+    for (const e of edges) {
       if (e.to_node_id === cur && !visited.has(e.from_node_id)) {
         visited.add(e.from_node_id)
         queue.push(e.from_node_id)
       }
     }
   }
-  return graph.nodes.filter((n) => visited.has(n.id))
+  const consumer = graph.nodes.find(node => node.id === nodeId)
+  return graph.nodes.filter((n) => n.id !== nodeId && visited.has(n.id)).map(node =>
+    node.slug === 'file_read' ? { ...node, outputs: { data: attachmentReaderOutputs(node, consumer).filter(output =>
+      node.operation === 'extract' || output.name !== 'text' || output.type !== 'array') } } : node)
+}
+
+function attachmentCaption(graph: WorkflowGraph | null, source?: WorkflowAttachmentSource) {
+  const node = graph?.nodes.find(item => item.id === source?.node_id)
+  return source && node ? node.name + ' · ' + source.field : '来源不可用'
+}
+
+function attachmentReaderOutputs(node: WorkflowNode, consumer?: WorkflowNode): WorkflowNodeOutput[] {
+  if (node.slug !== 'file_read') return node.outputs?.data ?? []
+  if (node.operation === 'extract') return fileExtractOutputs(node)
+  const files = fileReaderIncludes(node, 'files')
+  const images = fileReaderIncludes(node, 'images')
+  if (!files) return images ? [{ name: 'images', type: 'array' }] : []
+  const mode = fileReadOperation(fileReaderMode(node))
+  if (mode.value === 'list') {
+    const referenced = new Set((consumer?.return_fields ?? [])
+      .filter(field => field.source === 'node' && field.node_id === node.id).map(field => field.field))
+    for (const value of [consumer?.system_prompt, consumer?.user_prompt, ...(consumer?.inputs?.data ?? []).map(input => input.value)]) {
+      if (typeof value !== 'string') continue
+      for (const match of value.matchAll(/\{\{([^{}.]+)\.([^{}]+)\}\}/g)) {
+        if (match[1] === node.id) referenced.add(match[2])
+      }
+    }
+    const legacy = (node.outputs?.data ?? []).filter(output => output.name !== 'files' &&
+      output.name !== 'images' && output.name !== 'text' && referenced.has(output.name))
+    return [{ name: 'text', type: 'array' }, ...(images ? [{ name: 'images', type: 'array' }] : []),
+      { name: 'files', type: 'array' }, ...legacy]
+  }
+  return [{ name: 'text', type: 'string' }, ...(images ? [{ name: 'images', type: 'array' }] : []),
+    { name: 'files', type: 'array' }, { name: 'result', type: 'object' }, { name: 'results', type: 'array' }]
+}
+
+function workflowOutputType(node: WorkflowNode, output: WorkflowNodeOutput) {
+  if (node.slug === 'file_read' && output.name === 'files') return 'Array[File]'
+  if (node.slug === 'file_read' && output.name === 'images') return 'Array[Image]'
+  if (node.slug === 'file_read' && output.name === 'text' && output.type === 'array') return 'Array[String]'
+  return output.type
 }
 
 function parseCodeOutputKeys(language: string, code: string): string[] {
@@ -488,12 +543,12 @@ function VarRefInput({ value, onChange, placeholder, multiline, upstreamNodes }:
   )
 
   const collectParams = (n: WorkflowNode) => {
-    const params: { name: string; source: string }[] = []
+    const params: { name: string; source: string; type?: string }[] = []
     for (const inp of n.inputs?.data ?? []) {
       if (inp.name) params.push({ name: inp.name, source: 'input' })
     }
     for (const out of n.outputs?.data ?? []) {
-      if (out.name) params.push({ name: out.name, source: 'output' })
+      if (out.name) params.push({ name: out.name, source: 'output', type: workflowOutputType(n, out) })
     }
     return params
   }
@@ -555,7 +610,7 @@ function VarRefInput({ value, onChange, placeholder, multiline, upstreamNodes }:
                 >
                   <span className="wf-varref-item-name">{p.name}</span>
                   <span className={`wf-varref-item-badge wf-varref-item-badge--${p.source}`}>
-                    {p.source === 'input' ? '输入' : '输出'}
+                    {p.source === 'input' ? '输入' : p.type || '输出'}
                   </span>
                 </button>
               ))}
@@ -752,6 +807,35 @@ function NodeEditorPanel({
   const builtInOutputNames = new Set((template?.outputs?.data ?? []).map((p) => p.name))
 
   const upstreamNodes = getUpstreamNodes(graph, node.id)
+  const userPromptReaders = new Map<string, WorkflowNode>()
+  const readerReferences = node.slug === 'llm' ? promptReaderReferences(node.user_prompt)
+    .filter(ref => graph.nodes.find(source => source.id === ref.id)?.slug === 'file_read') : []
+  if (node.slug === 'llm') {
+    for (const field of ['text', 'images', 'files'] as const) {
+      const selected = field === 'text' ? undefined : readerReferences.find(ref => ref.field === field)
+      for (const reader of attachmentReaderChoices(graph, node.id, field)) {
+        if (selected && selected.id !== reader.id) continue
+        const previous = userPromptReaders.get(reader.id)
+        const output = attachmentReaderOutputs(reader, node).find(item => item.name === field)
+        if (!output) continue
+        userPromptReaders.set(reader.id, { ...reader, inputs: undefined,
+          outputs: { data: [...(previous?.outputs?.data ?? []), output] } })
+      }
+    }
+  }
+  const ordinaryPromptNodes = upstreamNodes.map(source => source.slug === 'file_read' ? {
+    ...source, outputs: { data: (source.outputs?.data ?? []).filter(output =>
+      output.name !== 'images' && output.name !== 'files' && !(source.operation !== 'extract' && output.name === 'text' && output.type === 'array')) },
+  } : source)
+  const userPromptNodes = new Map(ordinaryPromptNodes.map(source => [source.id, source]))
+  for (const [id, reader] of userPromptReaders) {
+    const ordinary = userPromptNodes.get(id)
+    const outputs = ordinary?.outputs?.data ?? []
+    userPromptNodes.set(id, { ...reader, inputs: ordinary?.inputs, outputs: {
+      data: [...outputs, ...(reader.outputs?.data ?? []).filter(output => !outputs.some(item => item.name === output.name))],
+    } })
+  }
+
   const directDownstreamNodes = getDirectDownstreamNodes(graph, node.id)
 
   const [datasets, setDatasets] = useState<Dataset[]>([])
@@ -866,6 +950,20 @@ function NodeEditorPanel({
 
   const isCodeNode = slug === 'code'
   const isStartNode = slug === 'start'
+  const isFileReadNode = slug === 'file_read'
+  const includesImages = isFileReadNode && fileReaderIncludes(node, 'images')
+  const includesFiles = isFileReadNode && fileReaderIncludes(node, 'files')
+  const legacyReader = isFileReadNode && node.operation !== 'extract'
+  const readerInputNames: readonly string[] = fileReadOperation(fileReaderMode(node)).inputs
+  const acceptsInput = (name: string) => !isFileReadNode ||
+    legacyReader && (includesImages && name === 'ordinal' || includesFiles && readerInputNames.includes(name))
+  const updateReaderKinds = (include_images: boolean, include_files: boolean) => {
+    const patch = { include_images, include_files }
+    onUpdate(legacyReader ? patch : { ...patch, outputs: { data: fileExtractOutputs({ ...node, ...patch }) } })
+  }
+  const expectedAttachmentSource = attachmentStartSource(graph)
+  const badReaderSource = !hasAttachmentInput(graph, node)
+  const outputs = attachmentReaderOutputs(node)
   const isIntentRecognitionNode = slug === 'intent_recognition'
   const isKnowledgeBaseNode = slug === 'knowledge_base'
   const isMemoryWriteNode = slug === 'memory_write'
@@ -1048,6 +1146,11 @@ function NodeEditorPanel({
           <div className="form-group">
             <ApiResponseMode settings={node} onChange={onUpdate} />
           </div>
+          <div className="form-group wf-attachment-field">
+            <span className="wf-editor-section-title">内置附件</span>
+            <span><code>attachments</code> · Array[File] · 可选</span>
+            <small className="ci-hint">从本轮提交的附件取得，供文件读取节点使用。普通业务参数独立配置。</small>
+          </div>
         </div>}
 
         {(slug === 'llm' || slug === 'intent_recognition') && (
@@ -1077,22 +1180,6 @@ function NodeEditorPanel({
           </div>
         )}
 
-        {slug === 'llm' && <div className="wf-editor-section ci-vision" {...fieldProps('vision')}>
-          <div className="wf-editor-section-title">文件输入</div>
-          <Checkbox label="接收开始节点的本轮图片" checked={receivesTurnImages(node)}
-            onChange={value => onUpdate(setTurnImages(node, value))} />
-          {receivesTurnImages(node) && <>
-            <span className="ci-hint">来源为「开始 · 本轮图片」。按发送顺序传给此模型，后续轮次不会自动携带。</span>
-            {!providers.find(p => p.id === providerConfig?.provider_id)?.models?.find(m =>
-              m.id === providerConfig?.model_id)?.supports_vision &&
-              <span role="alert">调试或发布前，请选择支持图片输入的模型。</span>}
-          </>}
-          <Checkbox label="接收本轮文档文字（仅广场）" checked={!!node.receive_documents}
-            onChange={receive_documents => onUpdate({ receive_documents })} />
-          <span className="ci-hint">发布后仅将当前消息中文档提取出的文字传给此节点，无需视觉模型。</span>
-          {imageNotice}
-        </div>}
-
         {/* LLM: 提示词 */}
         {slug === 'llm' && (
           <div className="wf-editor-section">
@@ -1104,7 +1191,8 @@ function NodeEditorPanel({
                 rows={3}
                 value={((node as Record<string, unknown>).system_prompt as string) ?? ''}
                 placeholder="输入系统提示词，输入 @ 引用变量"
-                upstreamNodes={upstreamNodes}
+                upstreamNodes={ordinaryPromptNodes.filter(source => !userPromptReaders.has(source.id) ||
+                  (source.inputs?.data.length ?? 0) + (source.outputs?.data.length ?? 0) > 0)}
                 onChange={(val) => setField('system_prompt', val)}
               />
             </div>
@@ -1115,9 +1203,16 @@ function NodeEditorPanel({
                 rows={3}
                 value={((node as Record<string, unknown>).user_prompt as string) ?? ''}
                 placeholder="输入用户提示词，输入 @ 引用变量"
-                upstreamNodes={upstreamNodes}
+                upstreamNodes={[...userPromptNodes.values()]}
                 onChange={(val) => setField('user_prompt', val)}
               />
+              {userPromptReaders.size > 0 && !readerReferences.length &&
+                <small className="ci-hint">输入 @ 可选择文件读取节点的输出。</small>}
+              {readerReferences.some(ref => ref.field === 'images') &&
+                !providers.find(p => p.id === providerConfig?.provider_id)?.models?.find(m =>
+                  m.id === providerConfig?.model_id)?.supports_vision &&
+                <span role="alert">调试或发布前，请选择支持图片输入的模型。</span>}
+              {imageNotice}
             </div>
           </div>
         )}
@@ -1367,19 +1462,44 @@ function NodeEditorPanel({
           </div>
         )}
 
+        {isFileReadNode && <div className="wf-editor-section wf-reader-settings">
+          <div className="wf-attachment-field" {...fieldProps('attachment_source')}>
+            <span className="wf-editor-section-title">附件来源</span>
+            <code>{attachmentCaption(graph, node.attachment_source)}</code>
+            {badReaderSource && <div role="alert">附件来源应为开始节点的 attachments。
+              {expectedAttachmentSource && <button type="button" className="btn btn-secondary btn-sm"
+                onClick={() => onUpdate({ attachment_source: expectedAttachmentSource })}>改用开始节点附件</button>}
+            </div>}
+          </div>
+          <div className="wf-reader-kinds" role="group" aria-label="附件类型" {...fieldProps('include_files')}>
+            <span className="wf-editor-section-title">附件类型</span>
+            <div className="wf-reader-kind-options">
+              <Checkbox label="图片" checked={includesImages}
+                disabled={includesImages && !includesFiles}
+                onChange={include_images => updateReaderKinds(include_images, includesFiles)} />
+              <Checkbox label="文件" checked={includesFiles}
+                disabled={includesFiles && !includesImages}
+                onChange={include_files => updateReaderKinds(includesImages, include_files)} />
+            </div>
+          </div>
+          {!legacyReader && includesFiles && <p className="ci-hint">提取文件正文到 text，每个文件对应一项。没有文件时，提示词中的引用展开为空字符串。</p>}
+          {!legacyReader && includesImages && <p className="ci-hint">通过 images 将图片传给视觉模型。</p>}
+        </div>}
+
         {/* 输入参数 */}
-        <div className="wf-editor-section">
+        {(!isFileReadNode || legacyReader && (includesImages || includesFiles && readerInputNames.length > 0)) && <div className="wf-editor-section">
           <div className="wf-editor-list-header">
             <div className="wf-editor-section-title">输入参数</div>
-            <button type="button" className="wf-editor-add-btn" onClick={addInput}>
+            {!isFileReadNode && <button type="button" className="wf-editor-add-btn" onClick={addInput}>
               +
-            </button>
+            </button>}
           </div>
-          {(node.inputs?.data ?? []).length === 0 && (
+          {!node.inputs?.data?.some(inp => acceptsInput(inp.name)) && (
             <p className="text-muted wf-editor-empty">暂无输入参数</p>
           )}
           {(node.inputs?.data ?? []).map((inp, i) => {
-            const isBuiltIn = builtInInputNames.has(inp.name)
+            if (!acceptsInput(inp.name)) return null
+            const isBuiltIn = isFileReadNode || builtInInputNames.has(inp.name)
             const isStart = slug === 'start'
             return (
               <div key={i} className="wf-editor-param-card" {...fieldProps(`inputs.${inp.name}`)}>
@@ -1439,7 +1559,7 @@ function NodeEditorPanel({
               </div>
             )
           })}
-        </div>
+        </div>}
 
         {/* 意图识别：意图匹配列表（占据原「输出参数」区域） */}
         {isIntentRecognitionNode && (
@@ -1506,7 +1626,7 @@ function NodeEditorPanel({
         <div className="wf-editor-section">
           <div className="wf-editor-list-header">
             <div className="wf-editor-section-title">输出参数</div>
-            {!isCodeNode && (
+            {!isCodeNode && !isFileReadNode && (
               <button type="button" className="wf-editor-add-btn" onClick={addOutput}>
                 +
               </button>
@@ -1517,11 +1637,11 @@ function NodeEditorPanel({
               根据代码 return 语句自动解析字段名，请选择实际返回类型
             </p>
           )}
-          {(node.outputs?.data ?? []).length === 0 && !isCodeNode && (
+          {outputs.length === 0 && !isCodeNode && (
             <p className="text-muted wf-editor-empty">暂无输出参数</p>
           )}
-          {(node.outputs?.data ?? []).map((out, i) => {
-            const isBuiltIn = builtInOutputNames.has(out.name)
+          {outputs.map((out, i) => {
+            const isBuiltIn = isFileReadNode || builtInOutputNames.has(out.name)
             const isAutoDetected = isCodeNode
             const isReadOnly = isBuiltIn || isAutoDetected
             return (
@@ -1536,9 +1656,9 @@ function NodeEditorPanel({
                 />
                 <Select
                   aria-label={`输出参数 ${out.name || i + 1} 的类型`}
-                  className="wf-param-type"
+                  className={isFileReadNode ? 'wf-param-type wf-reader-type' : 'wf-param-type'}
                   value={out.type}
-                  options={PARAM_TYPES}
+                  options={isFileReadNode ? [{ value: out.type, label: workflowOutputType(node, out) }] : PARAM_TYPES}
                   disabled={isBuiltIn}
                   onChange={(type) => updateOutput(i, { type })}
                 />
@@ -1637,12 +1757,23 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   const [thinkExpanded, setThinkExpanded] = useState(true)
   const [showRunPanel, setShowRunPanel] = useState(false)
   const [runPanelFullscreen, setRunPanelFullscreen] = useState(false)
-  const imageAccess = useDebugImageAccess(workspaceId)
-  const images = useAttachmentDraft(workspaceId ?? '', appId ?? '', 'debug', imageAccess.enabled)
-  const configuredForImages = !!graph?.nodes.some(receivesTurnImages)
-  const acceptsImages = imageAccess.enabled && configuredForImages
-  const imageMismatch = !acceptsImages && images.rows.length > 0
-  const runBusy = running || saving || images.uploading
+  const attachmentAccess = useDebugAttachmentAccess(workspaceId)
+  const attachments = useAttachmentDraft(workspaceId ?? '', appId ?? '', 'debug', attachmentAccess.enabled, true, attachmentAccess.fileLimits)
+  const attachmentCapabilities = useMemo(() => graph ? workflowAttachmentCapabilities(graph) : undefined, [graph])
+  const configuredForImages = attachmentCapabilities?.images === true
+  const configuredForFiles = attachmentCapabilities?.files === true
+  const acceptsImages = attachmentAccess.enabled && configuredForImages
+  const acceptsFiles = !!attachmentAccess.fileLimits && configuredForFiles
+  const canAttach = acceptsImages || acceptsFiles
+  function canUse(file: File) {
+    return isImageFile(file) ? acceptsImages : acceptsFiles
+  }
+  function selectFiles(files: File[]) {
+    if (files.some(file => !canUse(file))) return attachments.reportError('当前工作流不接收所选附件，请检查模型节点和文件读取节点。')
+    void attachments.append(files)
+  }
+  const attachmentMismatch = attachments.rows.some(row => !canUse(row.file))
+  const runBusy = running || saving || attachments.uploading
   const [startInputs, setStartInputs] = useState<Record<string, string>>({})
 
   const [appMeta, setAppMeta] = useState<App | null>(null)
@@ -1764,9 +1895,10 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
             ...n,
             position: n.position ?? { x: 100 + i * 300, y: 100 + i * 120 },
           }))
+          const migrated = migrateWorkflowAttachments(g, nodesRes.data.data?.find(node => node.slug === 'file_read'))
           savedGraph.current = g
-          setGraph(g)
-          initStartInputs(g)
+          setGraph(migrated)
+          initStartInputs(migrated)
         }
         if (nodesRes.data.data) {
           setNodeObjects(nodesRes.data.data)
@@ -1900,6 +2032,11 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
       const newNode: WorkflowNode = {
         ...structuredClone(template),
         id: crypto.randomUUID(),
+        ...(template.slug === 'file_read' && {
+          attachment_source: attachmentStartSource(graph), operation: 'extract', include_images: true, include_files: true,
+          inputs: { data: [] }, outputs: { data: [{ name: 'text', type: 'array' }, { name: 'images', type: 'array' }] },
+          name: fileReaderName(new Set(graph.nodes.map(node => node.name))),
+        }),
         position: {
           x: Math.round((cx - pan.x) / GRID_SIZE) * GRID_SIZE,
           y: Math.round((cy - pan.y) / GRID_SIZE) * GRID_SIZE,
@@ -2074,7 +2211,9 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
             const exists = graph.edges.some(
               (edge) => edge.from_node_id === connecting.fromNodeId && edge.to_node_id === toNodeId,
             )
-            if (!exists) {
+            if (!exists && createsWorkflowCycle(graph, connecting.fromNodeId, toNodeId)) {
+              showToast('该连线会使节点循环依赖，请检查流程连线和附件来源。', 'error')
+            } else if (!exists) {
               setGraph({
                 ...graph,
                 edges: [...graph.edges, { from_node_id: connecting.fromNodeId, to_node_id: toNodeId }],
@@ -2114,10 +2253,12 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     if (!workspaceId || !appId || !graph || saving) return false
     setSaving(true)
     try {
+      const badAttachment = workflowAttachmentError(graph)
+      if (badAttachment) throw new Error(badAttachment)
       const payload = typedReturnFields(graph)
       const { data } = await workflowApi.saveDraws(workspaceId, appId, payload, true)
       if (!sameAttachmentNodes(payload, data.data?.graph)) {
-        throw new Error('模型节点的文件输入设置未保存，请刷新并检查服务版本')
+        throw new Error('附件来源设置未完整保存，请刷新并检查服务版本')
       }
       if (!sameReturnFields(payload, data.data?.graph)) {
         throw new Error('输出消息的返回字段未完整保存，请刷新并检查服务版本')
@@ -2142,13 +2283,13 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
 
   const handleRun = async () => {
     if (!workspaceId || !appId || !graph || runPending.current || runBusy || publishing) return
-    if (images.blocked || imageMismatch) {
+    if (attachments.blocked || attachmentMismatch) {
       setShowRunPanel(true)
       return
     }
     let inputs
     try {
-      inputs = workflowDebugInputs(graph, startInputs, images.rows.length > 0)
+      inputs = workflowDebugInputs(graph, startInputs, attachments.rows.length > 0)
     } catch (err) {
       setRunErrors([(err as Error).message])
       setShowRunPanel(true)
@@ -2163,7 +2304,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
       return
     }
     setShowRunPanel(true)
-    const prepared = images.rows.length ? await images.prepare() : { refs: undefined }
+    const prepared = attachments.rows.length ? await attachments.prepare() : { refs: undefined }
     if (!prepared || !runPending.current) {
       runPending.current = false
       return
@@ -2186,7 +2327,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
     setThinkExpanded(true)
     prevIsThinking.current = false
     try {
-      const response = await workflowApi.runWorkflow(workspaceId, appId, inputs, requireImageRefs(prepared.refs))
+      const response = await workflowApi.runWorkflow(workspaceId, appId, inputs, prepared.refs)
       let events: WorkflowRunNode[] = []
       const result = await consumeWorkflowStream(response, {
         onStart: setCurrentRunId,
@@ -2209,11 +2350,11 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
         },
       })
       if (result.status === 'succeeded') {
-        images.reset()
+        attachments.reset()
         setRunFinished(true)
         return
       }
-      images.requireReupload()
+      attachments.requireReupload()
       if (result.status === 'failed') {
         const failures = getNodeFailures(events, graph, startInputs)
         const first = failures.values().next().value
@@ -2229,7 +2370,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
       const message = result.detail ? `${result.message}（${result.detail}）` : result.message
       setRunErrors((prev) => [...prev, message])
     } catch {
-      images.requireReupload()
+      attachments.requireReupload()
       setRunErrors((prev) => [...prev, '无法连接工作流服务，请重试'])
     } finally {
       runPending.current = false
@@ -2487,9 +2628,9 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                 type="button"
                 className="btn btn-primary btn-sm"
                 onClick={running ? handleStopRun : handleRun}
-                disabled={saving || images.uploading || publishing || (running && (!currentRunId || stopping)) || (!running && showRunPanel && (images.blocked || imageMismatch))}
+                disabled={saving || attachments.uploading || publishing || (running && (!currentRunId || stopping)) || (!running && showRunPanel && (attachments.blocked || attachmentMismatch))}
               >
-                {images.uploading ? '上传中…' : running ? (stopping ? '结束中…' : '■ 结束运行') : '▶ 运行'}
+                {attachments.uploading ? '准备附件中…' : running ? (stopping ? '结束中…' : '■ 结束运行') : '▶ 运行'}
               </button>
               {workspaceId && appId && (
                 <PublishMenu
@@ -2641,7 +2782,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                   ? (node.inputs?.data ?? [])
                   : node.slug === 'output_message'
                     ? (node.inputs?.data ?? [])
-                    : (node.outputs?.data ?? [])
+                    : attachmentReaderOutputs(node)
               return (
                 <div
                   key={node.id}
@@ -2695,8 +2836,15 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                       <ChevronRight size={14} aria-hidden />
                     </button>
                   ) : node.description && <div className="wf-node-desc">{node.description}</div>}
-                  {cardPortList.length > 0 && (
+                  {node.slug === 'file_read' && <div className="wf-node-desc" title={attachmentCaption(graph, node.attachment_source)}>
+                    来源 · {attachmentCaption(graph, node.attachment_source)}
+                  </div>}
+                  {node.slug === 'file_read' && fileReaderIncludes(node, 'files') && fileReaderMode(node) === 'list' &&
+                    <div className="wf-node-desc">引用 text 时提取正文，每个文件一项。</div>}
+                  {(cardPortList.length > 0 || (node.slug === 'start' && node.attachment_input)) && (
                     <div className="wf-node-ports">
+                      {node.slug === 'start' && node.attachment_input &&
+                        <span className="wf-node-port wf-node-port--attachments" title="内置可选附件">attachments: Array[File] · 可选</span>}
                       {cardPortList.map((o) => {
                         const source = node.slug === 'start' && startFailures.get(o.name)
                         return source ? (
@@ -2711,7 +2859,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                           </button>
                         ) : (
                           <span key={o.name} className="wf-node-port">
-                            {o.name}: {o.type}
+                            {o.name}: {workflowOutputType(node, o)}
                           </span>
                         )
                       })}
@@ -2774,7 +2922,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
         {selectedNode && (
           <NodeEditorPanel
             node={selectedNode}
-            imageNotice={imageAccess.notice}
+            imageNotice={attachmentAccess.notice}
             failure={activeFailures.get(selectedNode.id)}
             locating={reveal?.id === selectedNode.id}
             nodeObjects={nodeObjects}
@@ -2823,8 +2971,8 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
               </div>
             </div>
             <div className="wf-run-panel-body">
-              {(startPanelOutputs.length > 0 || showConversationReset || configuredForImages || imageMismatch) && (
-                <div className="wf-run-inputs" {...images.dropZone(runBusy || !acceptsImages)}>
+              {(startPanelOutputs.length > 0 || showConversationReset || configuredForImages || configuredForFiles || attachmentMismatch) && (
+                <div className="wf-run-inputs" {...attachments.dropZone(runBusy || !canAttach, selectFiles)}>
                   <div className="wf-run-inputs-head">
                     <div className="wf-run-inputs-title">开始节点输入</div>
                     {showConversationReset && (
@@ -2834,7 +2982,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                         title="清空会话 ID，下次运行将开启新对话"
                         disabled={runBusy}
                         onClick={() => {
-                          images.reset()
+                          attachments.reset()
                           setStartInputs((prev) => ({ ...prev, conversation_id: '' }))
                           if (wfConvStorageKey) {
                             try {
@@ -2849,9 +2997,9 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
                       </button>
                     )}
                   </div>
-                  {configuredForImages && imageAccess.notice}
-                  {(acceptsImages || imageMismatch) && <ChatAttachments draft={images} canAdd={acceptsImages} disabled={runBusy} />}
-                  {imageMismatch && <div className="wf-run-input-error" role="alert">请移除图片或为 LLM 节点开启图片输入。</div>}
+                  {(configuredForImages || configuredForFiles) && attachmentAccess.notice}
+                  {(canAttach || attachmentMismatch) && <ChatAttachments draft={attachments} canAdd={canAttach} images={acceptsImages} files={acceptsFiles} disabled={runBusy} onFiles={selectFiles} />}
+                  {attachmentMismatch && <div className="wf-run-input-error" role="alert">请移除不受支持的附件，或检查文件读取节点及模型的附件来源。</div>}
                   {startPanelOutputs.map((o, i) => {
                     const failure = startFailures.get(o.name)
                     return (

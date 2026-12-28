@@ -1,3 +1,4 @@
+import { acceptsFiles, forwardsFiles, receivesFiles } from '@/api/harness'
 import { canonical, parseValue } from '@/api/workflowValue'
 export { fieldTypes, parseValue } from '@/api/workflowValue'
 import type {
@@ -128,9 +129,9 @@ export function brokenReference(draft: HarnessDraft) {
 }
 
 function comparableRows(rows: WorkflowBinding[] = []) {
-  return rows.map(row => ({
+  return rows.map(({ forward_documents, ...row }) => ({
     ...row, node_id: row.source_binding_id ? undefined : row.node_id || row.id,
-    forward_images: !!row.forward_images, forward_documents: !!row.forward_documents,
+    forward_images: !!row.forward_images, forward_files: forwardsFiles({ ...row, forward_documents }),
     follow_latest: !!row.follow_latest, optional: !!row.optional, allow_switch: !!row.allow_switch,
     role_ids: [...(row.role_ids ?? [])].sort(), inputs: row.inputs ?? {},
     name: row.name || '', description: row.description || '', mode: row.mode || '',
@@ -160,13 +161,20 @@ export function sameWorkflowBindings(before: HarnessDraft, after: HarnessDraft) 
 }
 
 export function draftAcceptsImages(draft: HarnessDraft) {
+  return draftAcceptsAttachment(draft, role => role.receive_images === true, row => row.forward_images === true)
+}
+
+export function draftAcceptsFiles(draft: HarnessDraft) {
+  return draftAcceptsAttachment(draft, receivesFiles, forwardsFiles)
+}
+
+function draftAcceptsAttachment(draft: HarnessDraft, receives: (role: Role) => boolean, forwards: (row: WorkflowBinding) => boolean) {
   const roles = [draft.root_role, ...draft.roles]
-  const receives = (row: WorkflowBinding) => row.forward_images === true
-  return roles.some(role => role.receive_images) ||
+  return roles.some(receives) ||
     [draft, ...roles].some(owner =>
-      stages.some(stage => stage !== 'manual' && owner.workflows?.[stage]?.some(receives))) ||
-    draft.delegations.some(edge => edge.workflows?.some(receives)) ||
-    !!draft.pending_workflows?.some(chain => chain.workflows.some(receives))
+      stages.some(stage => stage !== 'manual' && owner.workflows?.[stage]?.some(forwards))) ||
+    draft.delegations.some(edge => edge.workflows?.some(forwards)) ||
+    !!draft.pending_workflows?.some(chain => chain.workflows.some(forwards))
 }
 
 export function manualMenu(set: WorkflowSet | undefined, specs: WorkflowSpec[]): ManualWorkflow[] {
@@ -176,6 +184,7 @@ export function manualMenu(set: WorkflowSet | undefined, specs: WorkflowSpec[]):
     const fields = [{ ...textField, required: true, has_default: false }, ...spec.inputs ?? []]
     return [{
       ...(row.forward_images && { accepts_images: true }),
+      ...(forwardsFiles(row) && acceptsFiles(spec) && { accepts_files: true, file_limits: spec.file_limits }),
       binding_id: row.id, name: row.name || spec.name, description: row.description || spec.description,
       mode: row.mode === 'direct' ? 'direct' : 'agent', allow_switch: row.allow_switch,
       inputs: fields.filter(field => row.inputs?.[field.name]?.source === 'argument'),

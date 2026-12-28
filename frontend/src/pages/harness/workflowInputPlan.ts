@@ -1,4 +1,4 @@
-import type { WorkflowBinding, WorkflowField, WorkflowInput, WorkflowSpec, NodeStage } from '@/api/harness'
+import { acceptsFiles, forwardsFiles, type WorkflowBinding, type WorkflowField, type WorkflowInput, type WorkflowSpec, type NodeStage } from '@/api/harness'
 import type { SelectOption } from '@/components/Select'
 import { fieldTypes, lookup, parseValue, stepOptions, textField } from './workflowBindings'
 
@@ -98,8 +98,8 @@ export function workflowParameters(spec: WorkflowSpec, binding: WorkflowBinding,
   const issues = rows.filter(row => row.issue)
   // Files use the caller's scoped turn, never an argument, fixed value or step result.
   const images = { allowed: spec.accepts_images === true, selected: binding.forward_images === true }
-  const documents = { allowed: spec.accepts_documents === true, selected: binding.forward_documents === true }
-  return { rows, obsolete, issues, images, documents, inputs: issues.length || obsolete.length ? undefined : Object.fromEntries(mapped) }
+  const files = { allowed: acceptsFiles(spec), selected: forwardsFiles(binding) }
+  return { rows, obsolete, issues, images, files, inputs: issues.length || obsolete.length ? undefined : Object.fromEntries(mapped) }
 }
 
 export type ParameterPlan = ReturnType<typeof workflowParameters>

@@ -1,8 +1,8 @@
 import { getApiErrorMessage } from '@/api/client'
 import { fileDigest } from '@/utils/fileDigest'
 import {
-  attachmentRefs, documentFile, documentTextError, fileSelectionError, imageSelectionError,
-  uploadChatAttachment, type ChatAttachment,
+  attachmentRefs, isImageFile, fileSelectionError, imageSelectionError,
+  uploadChatAttachment, type ChatAttachment, type FileLimits,
 } from '@/api/chatAttachments'
 
 interface DraftAttachment {
@@ -12,6 +12,7 @@ interface DraftAttachment {
   url: string
   error?: string
   receipt?: ChatAttachment
+  progress?: number
 }
 
 interface Snapshot {
@@ -23,7 +24,7 @@ interface Snapshot {
 }
 
 function preview(file: File) {
-  return documentFile(file) ? '' : URL.createObjectURL(file)
+  return isImageFile(file) ? URL.createObjectURL(file) : ''
 }
 
 function release(row: DraftAttachment) {
@@ -32,17 +33,22 @@ function release(row: DraftAttachment) {
 
 // One in-memory draft per app. Only prepare() may send file bytes. Keep a
 // synchronous lock so two send events cannot start overlapping batches.
-export function createAttachmentDraft(workspace: string, app: string, origin: 'debug' | 'plaza', enabled: boolean) {
+export function createAttachmentDraft(workspace: string, app: string, origin: 'debug' | 'plaza', enabled: boolean, initialLimits?: FileLimits) {
   let state: Snapshot = { rows: [], error: '', notice: '', checking: false, uploading: false }
   let visible = true
   let id = 0
   let batch: AbortController | undefined
   let selection: { controller: AbortController; ready: Promise<void> } | undefined
+  let limits = initialLimits
   const listeners = new Set<() => void>()
 
   function update(change: Partial<Snapshot>) {
     state = { ...state, ...change }
     for (const notify of listeners) notify()
+  }
+
+  function updateRow(id: number, change: Partial<DraftAttachment>) {
+    update({ rows: state.rows.map(item => item.id === id ? { ...item, ...change } : item) })
   }
 
   function cancel() {
@@ -51,7 +57,7 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
     selection?.controller.abort()
     batch = undefined
     selection = undefined
-    update({ checking: false, uploading: false })
+    update({ checking: false, uploading: false, rows: state.rows.map(row => ({ ...row, progress: undefined })) })
   }
 
   function reset() {
@@ -89,7 +95,7 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
 
   async function checkSelection(files: File[], signal: AbortSignal) {
     if (signal.aborted) return
-    const validate = origin === 'plaza' ? fileSelectionError : imageSelectionError
+    const validate = (rows: File[]) => limits ? fileSelectionError(rows, limits) : imageSelectionError(rows)
     const invalid = files.map(file => validate([file])).find(Boolean)
     if (invalid) return update({ error: invalid })
     try {
@@ -144,29 +150,44 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
     if (!visible || batch || selection || state.error) return
     if (!state.rows.length) return { receipts: [], refs: undefined }
     if (!enabled) return
+    const files = state.rows.map(row => row.file)
+    const error = limits ? fileSelectionError(files, limits) : imageSelectionError(files)
+    if (error) {
+      update({ error })
+      return
+    }
     const controller = new AbortController()
     batch = controller
     const { signal } = controller
-    const rows = state.rows.map(row => ({ ...row, error: undefined,
+    const rows = state.rows.map(row => ({ ...row, error: undefined, progress: undefined,
       receipt: row.receipt && row.receipt.expires_at > Date.now() ? row.receipt : undefined }))
     update({ rows, uploading: true })
 
     // Keep successful receipts for retries. The selection order is independent
-    // of the order in which uploads and document conversions complete.
+    // of the order in which uploads complete.
     const pending = rows.filter(row => !row.receipt)
     async function worker() {
       while (!signal.aborted) {
         const row = pending.shift()
         if (!row) return
         let change: Partial<DraftAttachment>
+        let lastProgress = -1
+        let settled = false
         try {
-          change = { receipt: await uploadChatAttachment(workspace, app, origin, row.file, signal, row.digest) }
+          const receipt = await uploadChatAttachment(workspace, app, origin, row.file, signal, row.digest, percent => {
+            if (settled || signal.aborted || batch !== controller || percent <= lastProgress) return
+            lastProgress = percent
+            updateRow(row.id, { progress: percent })
+          })
+          change = { receipt }
         } catch (err) {
           change = { error: getApiErrorMessage(err, '文件上传失败。') }
+        } finally {
+          settled = true
         }
         if (signal.aborted) return
         if (change.error) pending.length = 0
-        update({ rows: state.rows.map(item => item.id === row.id ? { ...item, ...change } : item) })
+        updateRow(row.id, { ...change, progress: undefined })
       }
     }
 
@@ -174,7 +195,7 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
       await Promise.all([worker(), worker()])
       if (signal.aborted) return
       const receipts = state.rows.flatMap(row => row.receipt ? [row.receipt] : [])
-      if (receipts.length !== rows.length || documentTextError(receipts)) return
+      if (receipts.length !== rows.length) return
       if (receipts.some(row => row.expires_at <= Date.now())) {
         update({ error: '附件已过期，请关闭提示后重试。' })
         return
@@ -194,6 +215,8 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
       return () => { listeners.delete(notify) }
     },
     snapshot: () => state, setVisible, append, remove, move, prepare, cancel, reset, requireReupload,
+    setFileLimits: (next?: FileLimits) => { limits = next },
+    reportError: (error: string) => update({ error }),
     dismiss: () => update({ error: '', notice: '' }),
   }
 }

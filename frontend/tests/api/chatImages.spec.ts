@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
-import { AxiosError } from 'axios'
+import { AxiosError, type AxiosProgressEvent, type AxiosRequestConfig } from 'axios'
 import { api } from '@/api/client'
 import { createAttachmentDraft } from '@/components/attachmentDraft'
 import { harnessApi } from '@/api/harness'
 import { workflowApi } from '@/api/workflow'
 import { workspaceApi } from '@/api/workspace'
 import {
-  getChatImagesEnabled, imageSelectionError, attachmentRefs, sameAttachments, validAttachments,
-  uploadChatAttachment, readAttachment, requireImageRefs, documentFile, documentName, fileSelectionError,
-  documentTextError, attachmentTitle, type ChatImage, type ChatDocument,
+  getChatAttachmentSettings, imageSelectionError, attachmentRefs, sameAttachments, validAttachments,
+  uploadChatAttachment, readAttachment, attachmentName, attachmentDownloadName, fileSelectionError,
+  defaultFileLimits, attachmentTitle, type ChatImage, type ChatFile, type ChatDocument,
 } from '@/api/chatAttachments'
 
 const uploadMiss = { data: { status: 0, data: { attachment: null } } }
@@ -25,19 +25,22 @@ test('调试仅在当前工作空间明确开放时启用图片上传，旧版�
   const signal = new AbortController().signal
   let result: unknown = { status: 0, data: { chat_images_enabled: true, can_edit: false } }
   const get = t.mock.method(api, 'get', async () => ({ data: result }))
-  assert.equal(await getChatImagesEnabled('work/a', signal), true)
+  assert.deepEqual(await getChatAttachmentSettings('work/a', signal), { enabled: true, fileLimits: undefined })
+  result = { status: 0, data: { chat_images_enabled: true, file_limits: defaultFileLimits } }
+  assert.deepEqual(await getChatAttachmentSettings('work/a', signal), { enabled: true, fileLimits: defaultFileLimits })
   const [path, config] = get.mock.calls[0].arguments
   assert.equal(path, '/v1/workspace/work%2Fa/storage/settings')
   assert.equal(config?.signal, signal)
   assert.equal(config?.skipErrorToast, true)
   for (const data of [{ chat_images_enabled: false }, { can_edit: true }]) {
     result = { status: 0, data }
-    assert.equal(await getChatImagesEnabled('b', signal), false)
+    assert.equal((await getChatAttachmentSettings('b', signal)).enabled, false)
   }
   for (const invalid of [{ status: 0, data: { chat_images_enabled: 'true' } },
-    { status: 1, data: { chat_images_enabled: true } }, { status: 0, data: null }]) {
+    { status: 1, data: { chat_images_enabled: true } }, { status: 0, data: null },
+    { status: 0, data: { file_limits: { ...defaultFileLimits, max_bytes: -1 } } }]) {
     result = invalid
-    await assert.rejects(() => getChatImagesEnabled('b', signal), /文件输入设置/)
+    await assert.rejects(() => getChatAttachmentSettings('b', signal), /文件输入设置/)
   }
 })
 
@@ -96,7 +99,7 @@ test('站内上传携带入口身份，预览通过同一应用的受保护接�
 })
 
 test('工作流与 Agent 的调试、发布运行都在顶层传图片，不占用 inputs.files', async t => {
-  const attachments = requireImageRefs(attachmentRefs([image]))
+  const attachments = attachmentRefs([image, savedFile])
   const post = t.mock.method(api, 'post', async () => ({ data: {} }))
   const agent = harnessApi('w', 'a')
   await agent.debug('', 'r', 1, undefined, undefined, attachments)
@@ -130,49 +133,106 @@ const document: ChatDocument = {
   size_bytes: 5, text_bytes: 32768, expired: false, expires_at: Date.now() + 100000,
 }
 
-test('图片和文档共享个数及大小限制，文档按扩展名识别和累加提取字节数', () => {
-  for (const ext of ['txt', 'MD', 'markdown', 'csv', 'PDF', 'xlsx', 'docx', 'pptx']) {
-    const file = { name: '文件.' + ext, size: 1, type: '' }
-    assert.ok(documentFile(file))
-    assert.equal(fileSelectionError([file]), '')
-    assert.ok(imageSelectionError([file]))
+const savedFile: ChatFile = {
+  type: 'file', file_id: 'file_02', name: '说明.bin', mime_type: 'application/octet-stream',
+  size_bytes: 5, expired: false, expires_at: Date.now() + 100000,
+}
+
+test('任意非图片文件使用发布限额，混发仍保留独立的图片大小限制', () => {
+  for (const type of ['', 'application/zip', 'text/csv', 'application/pdf']) {
+    assert.equal(fileSelectionError([{ size: 1, type }]), '')
+    assert.ok(imageSelectionError([{ size: 1, type }]))
   }
-  const file = { name: 'a.md', size: 4 * 1024 * 1024, type: '' }
-  const png = { name: 'a.png', size: 4 * 1024 * 1024, type: 'image/png' }
+  const file = { size: 20 * 1024 * 1024, type: 'application/zip' }
+  const png = { size: 4 * 1024 * 1024, type: 'image/png' }
   assert.equal(fileSelectionError([png, file, file]), '')
-  assert.match(fileSelectionError([png, file, file, file]), /12 MiB/)
+  assert.match(fileSelectionError([png, file, file, file]), /50 MiB/)
   assert.match(fileSelectionError([png, file, file, png, file]), /4 个/)
-  assert.match(fileSelectionError([{ ...file, name: 'a.md.zip' }]), /支持/)
-  assert.equal(documentTextError([document, image, document]), '')
-  assert.match(documentTextError([document, { ...document, text_bytes: 32769 }]), /64 KiB/)
-  assert.equal(documentName('../测试.docx'), '测试.docx')
-  assert.equal(documentName('报告.pdf.exe'), '文档')
+  assert.match(fileSelectionError([{ ...file, size: file.size + 1 }]), /20 MiB/)
+  assert.match(fileSelectionError([{ ...png, size: file.size }]), /5 MiB/)
+  assert.match(fileSelectionError([png, png, png, png]), /12 MiB/)
+  const littleLimit = { max_bytes: 2 * 1024 * 1024, max_total_bytes: 7 * 1024 * 1024, max_files: 4 }
+  assert.equal(fileSelectionError([png], littleLimit), '')
+  assert.equal(fileSelectionError([png, { ...file, size: 2 * 1024 * 1024 }], littleLimit), '')
+  assert.match(fileSelectionError([png, { ...file, size: 3 * 1024 * 1024 }], littleLimit), /2 MiB/)
+  const mixedLimit = { ...littleLimit, max_total_bytes: 5 * 1024 * 1024 }
+  assert.match(fileSelectionError([png, { ...file, size: 2 * 1024 * 1024 }], mixedLimit), /总大小不能超过 5 MiB/)
+  assert.equal(attachmentName('../测试.docx'), '测试.docx')
+  assert.equal(attachmentDownloadName('报告.pdf.exe'), '报告.pdf.exe.bin')
+  assert.equal(attachmentDownloadName('CON.pdf'), '文件.bin')
 })
 
-test('广场图文混排只传有序类型和标识，拒绝调试提交文档或回执冒用类型', async t => {
-  const attachments = attachmentRefs([document, image])
-  assert.deepEqual(attachments, [{ type: 'document', file_id: document.file_id }, { type: 'image', file_id: image.file_id }])
-  assert.ok(validAttachments([document, image]))
-  assert.ok(!validAttachments([document], false))
-  assert.ok(!sameAttachments([document], [{ type: 'image', file_id: document.file_id }]))
-  assert.ok(!sameAttachments([document, image], [image, document]))
-  assert.throws(() => requireImageRefs(attachments), /只接收图片/)
+test('只在实际传输时显示每个附件的进度，取消后忽略旧事件和回执', async t => {
+  const draft = createAttachmentDraft('w', 'a', 'debug', true, defaultFileLimits)
+  t.after(draft.reset)
+  const sent: Array<{ progress: (event: AxiosProgressEvent) => void; finish: () => void }> = []
+  t.mock.method(api, 'post', async (url: string, body: FormData, config: AxiosRequestConfig) => {
+    if (checkUpload(url)) {
+      assert.equal(config.onUploadProgress, undefined)
+      return uploadMiss
+    }
+    assert.ok(config.onUploadProgress)
+    const progress = config.onUploadProgress
+    await new Promise<void>(finish => sent.push({ progress, finish }))
+    return { data: { status: 0, data: body.get('file') === png ? image : savedFile } }
+  })
+  await draft.append([png, pdf])
+  const pending = draft.prepare()
+  await Promise.resolve()
+  const tick = (index: number, loaded: number, total?: number) => sent[index].progress({
+    loaded, total, bytes: loaded, lengthComputable: total !== undefined,
+  })
+  tick(0, 25)
+  assert.deepEqual(draft.snapshot().rows.map(row => row.progress), [undefined, undefined])
+  tick(0, 25, 100)
+  tick(1, 13, 18)
+  tick(0, 20, 100)
+  assert.deepEqual(draft.snapshot().rows.map(row => row.progress), [25, 72])
+  tick(1, 18, 18)
+  assert.equal(draft.snapshot().rows[1].progress, 100)
+  assert.equal(draft.snapshot().rows[1].receipt, undefined)
+  draft.cancel()
+  tick(0, 100, 100)
+  assert.deepEqual(draft.snapshot().rows.map(row => row.progress), [undefined, undefined])
+  sent.splice(0).forEach(upload => upload.finish())
+  assert.equal(await pending, undefined)
+  assert.ok(draft.snapshot().rows.every(row => !row.receipt))
+
+  const retry = draft.prepare()
+  await Promise.resolve()
+  tick(0, 68, 100)
+  tick(1, 10, 100)
+  assert.deepEqual(draft.snapshot().rows.map(row => row.progress), [68, 10])
+  sent.forEach(upload => upload.finish())
+  assert.deepEqual((await retry)?.refs, attachmentRefs([image, savedFile]))
+  tick(0, 100, 100)
+  assert.deepEqual(draft.snapshot().rows.map(row => row.progress), [undefined, undefined])
+})
+
+test('广场与调试以文件原始字节查重并发送 ID，历史旧文档仍能下载', async t => {
+  const attachments = attachmentRefs([savedFile, image])
+  assert.deepEqual(attachments, [{ type: 'file', file_id: savedFile.file_id }, { type: 'image', file_id: image.file_id }])
+  assert.ok(validAttachments([document, image, savedFile]))
+  assert.ok(!validAttachments([savedFile], false))
+  assert.ok(!sameAttachments([savedFile], [{ type: 'image', file_id: savedFile.file_id }]))
+  assert.ok(!sameAttachments([savedFile, image], [image, savedFile]))
   assert.equal(attachmentTitle(attachments), '文件对话（2 个）')
   const post = t.mock.method(api, 'post', async (url: string) =>
-    checkUpload(url) ? uploadMiss : { data: { status: 0, data: document } })
+    checkUpload(url) ? uploadMiss : { data: { status: 0, data: savedFile } })
   const signal = new AbortController().signal
-  const file = new File(['hello'], 'a.pdf', { type: 'application/octet-stream' })
-  await assert.rejects(() => uploadChatAttachment('w', 'a', 'debug', file, signal), /广场/)
-  assert.equal(post.mock.calls.length, 0)
-  assert.deepEqual(await uploadChatAttachment('w', 'a', 'plaza', file, signal), document)
-  assert.equal((post.mock.calls[0].arguments[1] as { name: string }).name, file.name)
-  assert.ok((post.mock.calls[1].arguments[2]?.timeout ?? 0) > 60000)
+  const file = new File(['hello'], 'example.bin', { type: 'application/octet-stream' })
+  for (const origin of ['debug', 'plaza'] as const) {
+    assert.deepEqual(await uploadChatAttachment('w', 'a', origin, file, signal), savedFile)
+    assert.deepEqual(post.mock.calls.at(-2)?.arguments[1], {
+      type: 'file', origin, sha256: createHash('sha256').update('hello').digest('hex'),
+      mime_type: file.type, name: file.name, size_bytes: file.size,
+    })
+    assert.equal((post.mock.calls.at(-1)?.arguments[1] as FormData).get('file'), file)
+  }
   await assert.rejects(() => uploadChatAttachment('w', 'a', 'plaza',
     new File(['hello'], 'a.png', { type: 'image/png' }), signal), /上传结果无效/)
-  await harnessApi('w', 'a').submit('', 'p', 'c', undefined, undefined, undefined, attachments)
-  assert.deepEqual((post.mock.calls.at(-1)!.arguments[1] as { attachments: unknown }).attachments, attachments)
   const get = t.mock.method(api, 'get', async () => ({ data: file }))
-  assert.equal(await readAttachment('w', 'a', document, signal), file)
+  for (const item of [document, savedFile]) assert.equal(await readAttachment('w', 'a', item, signal), file)
   assert.equal(get.mock.calls[0].arguments[0], '/v1/workspace/w/apps/a/attachments/doc_01/content')
   await assert.rejects(() => readAttachment('w', 'a', { ...document, size_bytes: 10 }, signal), /无法读取/)
 })
@@ -181,7 +241,7 @@ const png = new File(['image'], 'image.png', { type: image.mime_type })
 const pdf = new File(['hello'], 'a.pdf', { type: document.mime_type })
 
 test('广场草稿只在发送时上传，保留排序，移除和切换应用时释放本地预览', async t => {
-  const draft = createAttachmentDraft('w', 'a', 'plaza', true)
+  const draft = createAttachmentDraft('w', 'a', 'plaza', true, defaultFileLimits)
   t.after(draft.reset)
   const revoked = t.mock.method(URL, 'revokeObjectURL')
   let finish!: () => void
@@ -190,7 +250,7 @@ test('广场草稿只在发送时上传，保留排序，移除和切换应用�
     if (checkUpload(url)) return uploadMiss
     const doc = form.get('file') === pdf
     if (doc) await pause
-    return { data: { status: 0, data: doc ? document : image } }
+    return { data: { status: 0, data: doc ? savedFile : image } }
   })
   const different = new File(['other'], 'other.png', { type: png.type })
   await draft.append([png, pdf, different])
@@ -213,7 +273,7 @@ test('广场草稿只在发送时上传，保留排序，移除和切换应用�
   draft.remove(draft.snapshot().rows[1])
   assert.deepEqual(draft.snapshot().rows.map(row => row.file), [pdf, png])
   finish()
-  assert.deepEqual(await sending, { receipts: [document, image], refs: attachmentRefs([document, image]) })
+  assert.deepEqual(await sending, { receipts: [savedFile, image], refs: attachmentRefs([savedFile, image]) })
   assert.equal(draft.snapshot().uploading, false)
   draft.reset()
   assert.equal(revoked.mock.calls.length, 3)
@@ -222,7 +282,7 @@ test('广场草稿只在发送时上传，保留排序，移除和切换应用�
 })
 
 test('部分上传失败不返回可发送的附件，重新发送只补传失败项，未确认会话可要求全部重传', async t => {
-  const draft = createAttachmentDraft('w', 'a', 'plaza', true)
+  const draft = createAttachmentDraft('w', 'a', 'plaza', true, defaultFileLimits)
   t.after(draft.reset)
   const sent: FormDataEntryValue[] = []
   t.mock.method(api, 'post', async (url: string, form: FormData) => {
@@ -230,19 +290,19 @@ test('部分上传失败不返回可发送的附件，重新发送只补传失�
     const file = form.get('file')!
     sent.push(file)
     if (file === png && sent.length <= 2) throw { response: { status: 507, data: { message: '存储空间不足' } } }
-    return { data: { status: 0, data: file === png ? image : document } }
+    return { data: { status: 0, data: file === png ? image : savedFile } }
   })
   await draft.append([png, pdf])
   assert.equal(await draft.prepare(), undefined)
   assert.equal(draft.snapshot().rows[0].error, '存储空间不足')
-  assert.equal(draft.snapshot().rows[1].receipt, document)
+  assert.equal(draft.snapshot().rows[1].receipt, savedFile)
   assert.equal(draft.snapshot().uploading, false)
   draft.move(1, 0)
-  assert.deepEqual((await draft.prepare())?.refs, attachmentRefs([document, image]))
+  assert.deepEqual((await draft.prepare())?.refs, attachmentRefs([savedFile, image]))
   assert.deepEqual(sent, [png, pdf, png])
   draft.requireReupload()
   assert.equal(sent.length, 3)
-  assert.deepEqual((await draft.prepare())?.refs, attachmentRefs([document, image]))
+  assert.deepEqual((await draft.prepare())?.refs, attachmentRefs([savedFile, image]))
   assert.deepEqual(sent, [png, pdf, png, pdf, png])
 })
 
@@ -273,35 +333,36 @@ test('取消、切换和清空草稿都会中断上传，迟到的响应不会�
   assert.equal(draft.snapshot().rows[0].receipt, image)
 })
 
-test('选取校验、解析总量与过期回执均阻止错误提交，关闭附件能力时仍允许纯文字', async t => {
+test('放宽后可选文件，限额收紧后保留草稿并阻止上传，关闭时仍能发送纯文字', async t => {
   const post = t.mock.method(api, 'post', async (url: string) => checkUpload(url) ? uploadMiss : ({
-    data: { status: 0, data: { ...document, text_bytes: 33000 } },
+    data: { status: 0, data: savedFile },
   }))
   const disabled = createAttachmentDraft('w', 'a', 'debug', false)
   await disabled.append([png])
   assert.deepEqual(await disabled.prepare(), { receipts: [], refs: undefined })
-  const debug = createAttachmentDraft('w', 'a', 'debug', true)
-  await debug.append([pdf])
-  assert.ok(debug.snapshot().error)
-  assert.equal(await debug.prepare(), undefined)
-  assert.equal(post.mock.calls.length, 0)
-
-  const draft = createAttachmentDraft('w', 'a', 'plaza', true)
-  await draft.append([pdf, new File(['other'], 'b.pdf', { type: pdf.type })])
+  const draft = createAttachmentDraft('w', 'a', 'debug', true)
+  await draft.append([pdf])
+  assert.ok(draft.snapshot().error)
   assert.equal(await draft.prepare(), undefined)
-  assert.equal(post.mock.calls.length, 4)
-  draft.remove(draft.snapshot().rows[1])
-  assert.deepEqual((await draft.prepare())?.refs, attachmentRefs([document]))
-  assert.equal(post.mock.calls.length, 4)
-  t.mock.method(Date, 'now', () => document.expires_at + 1)
+  draft.setFileLimits(defaultFileLimits)
+  await draft.append([pdf])
+  draft.setFileLimits({ max_bytes: 4, max_total_bytes: 4, max_files: 1 })
+  assert.equal(await draft.prepare(), undefined)
+  assert.match(draft.snapshot().error, /4 字节/)
+  assert.equal(post.mock.calls.length, 0)
+  assert.equal(draft.snapshot().rows[0].file, pdf)
+  draft.setFileLimits(defaultFileLimits)
+  draft.dismiss()
+  assert.deepEqual((await draft.prepare())?.refs, attachmentRefs([savedFile]))
+  assert.equal(post.mock.calls.length, 2)
+  t.mock.method(Date, 'now', () => savedFile.expires_at + 1)
   assert.equal(await draft.prepare(), undefined)
   assert.match(draft.snapshot().error, /过期/)
-  assert.equal(post.mock.calls.length, 6)
+  assert.equal(post.mock.calls.length, 4)
 })
 
-
 test('内容相同的文件即使改名也只在草稿中保留一份，选文件时没有网络请求', async t => {
-  const draft = createAttachmentDraft('w', 'a', 'plaza', true)
+  const draft = createAttachmentDraft('w', 'a', 'plaza', true, defaultFileLimits)
   t.after(draft.reset)
   const post = t.mock.method(api, 'post', async () => {
     throw new Error('unexpected request')
@@ -340,7 +401,7 @@ test('切换应用会中止正在检查的本地文件，旧结果不会追加�
 })
 
 test('连续选择会依次检查两批文件，全部检查完之前不能发送', async t => {
-  const draft = createAttachmentDraft('w', 'a', 'plaza', true)
+  const draft = createAttachmentDraft('w', 'a', 'plaza', true, defaultFileLimits)
   t.after(draft.reset)
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })

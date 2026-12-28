@@ -353,17 +353,22 @@ test('纯图任务恢复校验附件，重试签名绑定图片和顺序，空�
   assert.throws(() => checkRun({ ...original, attachments: [{ ...original.attachments[0], file_id: '' }] }, 'plaza'), InvalidRun)
 })
 
-test('仅广场允许恢复纯文档任务，文档错误有可操作的提示，重试签名区分文件类型', async () => {
+test('恢复纯文件任务和旧文档历史，失败提示与重试签名保留实际附件类型', async () => {
   const { submissionSignature } = await import('@/pages/harness/runStream')
-  const file = { type: 'document' as const, file_id: 'file_a', mime_type: 'text/plain', name: '测试.txt',
-    size_bytes: 10, text_bytes: 10, expires_at: Date.now() + 5000, expired: false }
-  const failed = { ...run('failed'), query: '', attachments: [file], error_code: 'document_unavailable' }
+  const file = { type: 'file' as const, file_id: 'file_a', mime_type: 'application/octet-stream', name: '测试.txt',
+    size_bytes: 10, expires_at: Date.now() + 5000, expired: false }
+  const failed = { ...run('failed'), query: '', attachments: [file], error_code: 'file_unavailable' }
   const [result] = await consume(frame('run.snapshot', failed))
-  assert.equal(result.attachments?.[0].type, 'document')
-  assert.throws(() => checkRun({ ...failed, origin: 'debug', conversation_id: '' }, 'debug'), InvalidRun)
+  assert.equal(result.attachments?.[0].type, 'file')
+  assert.deepEqual(checkRun({ ...failed, origin: 'debug', conversation_id: '' }, 'debug').attachments, [file])
   const task = { run: result, active: false } as Parameters<typeof RunProgress>[0]['task']
-  assert.match(renderToStaticMarkup(createElement(RunProgress, { task })), /文档不可用.*重新上传/)
-  const sign = (type: 'image' | 'document') => submissionSignature('', 1, 'c', undefined, undefined, undefined,
+  const render = (error_code: string) => renderToStaticMarkup(createElement(RunProgress, { task: { ...task, run: { ...result, error_code } } }))
+  assert.match(render('file_unavailable'), /文件不可用.*重新上传/)
+  assert.match(render('file_tools_unsupported'), /模型不支持文件工具调用/)
+  const old = { ...file, type: 'document' as const, text_bytes: 10 }
+  assert.deepEqual(checkRun({ ...failed, attachments: [old] }, 'plaza').attachments, [old])
+  const sign = (type: 'image' | 'document' | 'file') => submissionSignature('', 1, 'c', undefined, undefined, undefined,
     [{ type, file_id: file.file_id }])
-  assert.notEqual(sign('image'), sign('document'))
+  assert.notEqual(sign('image'), sign('file'))
+  assert.notEqual(sign('file'), sign('document'))
 })

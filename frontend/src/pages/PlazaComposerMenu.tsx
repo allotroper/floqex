@@ -4,6 +4,7 @@ import { maxAttachments } from '@/api/chatAttachments'
 
 type Props = {
   count: number
+  max?: number
   disabled: boolean
   hint: string
   formats: string
@@ -20,12 +21,12 @@ export function isFileShortcut(event: KeyboardEvent) {
     (apple ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)
 }
 
-export default function PlazaComposerMenu({ count, disabled, hint, formats, unavailable, onFiles, onWorkflow, onParameters }: Props) {
+export default function PlazaComposerMenu({ count, max = maxAttachments, disabled, hint, formats, unavailable, onFiles, onWorkflow, onParameters }: Props) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
   const menu = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState<'first' | 'last'>()
-  const full = count >= maxAttachments
+  const full = count >= max
   const expanded = !!open && !disabled && !full
 
   useEffect(() => {
@@ -100,7 +101,7 @@ export default function PlazaComposerMenu({ count, disabled, hint, formats, unav
 
   return <>
     <button type="button" ref={trigger} className="plaza-icon-btn plaza-add-trigger" disabled={disabled || full}
-      aria-label="添加文件" title={full ? '最多添加 ' + maxAttachments + ' 个文件' : '添加文件'}
+      aria-label="添加文件" title={full ? '最多添加 ' + max + ' 个文件' : '添加文件'}
       aria-haspopup="menu" aria-expanded={expanded} aria-controls={expanded ? id : undefined}
       onKeyDown={event => {
         if (isFileShortcut(event)) {
@@ -115,7 +116,7 @@ export default function PlazaComposerMenu({ count, disabled, hint, formats, unav
       <Plus size={21} strokeWidth={2} aria-hidden />
     </button>
     {expanded && <div id={id} ref={menu} role="menu" aria-label="添加" className="plaza-add-menu" onKeyDown={navigate}>
-      <div className="plaza-add-title" aria-hidden>添加 <span>{count}/{maxAttachments}</span></div>
+      <div className="plaza-add-title" aria-hidden>添加 <span>{count}/{max}</span></div>
       <button role="menuitem" type="button" tabIndex={-1} title={hint}
         aria-keyshortcuts={apple ? 'Meta+U' : 'Control+U'} onClick={() => choose(onFiles)}>
         <Paperclip size={18} aria-hidden />添加文件

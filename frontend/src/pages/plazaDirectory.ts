@@ -1,4 +1,4 @@
-import type { ManualWorkflow, WorkflowChoice } from '@/api/harness'
+import { acceptsFiles, type ManualWorkflow, type WorkflowChoice } from '@/api/harness'
 import type { AgentMode, ReleasedApp } from '@/api/workspace'
 
 export type SessionState = 'running' | 'approval' | 'paused' | 'draft' | 'conversation' | 'attention' | 'unread'
@@ -18,12 +18,12 @@ export function plazaMode(app: ReleasedApp): AgentMode {
 // can accept files even when the default conversation accepts text only.
 export function plazaFileAccess(app: ReleasedApp, choice?: WorkflowChoice, selected?: ManualWorkflow, menu: ManualWorkflow[] = []) {
   const direct = choice?.mode === 'direct'
-  function reason(flag: 'accepts_images' | 'accepts_documents') {
+  function reason(accepts: (input: ReleasedApp | ManualWorkflow) => boolean) {
     if (app.chat_images_enabled === false) return 'disabled'
     if (choice && !selected) return 'changed'
-    if (selected?.[flag] === true || (!direct && app[flag] === true)) return 'allowed'
+    if (selected && accepts(selected) || (!direct && accepts(app))) return 'allowed'
     if (direct) return 'direct'
-    if (menu.some(item => item[flag] === true)) return 'manual'
+    if (menu.some(accepts)) return 'manual'
     return app.chat_images_enabled === true ? 'release' : 'unknown'
   }
   function explain(code: ReturnType<typeof reason>, label: string) {
@@ -37,12 +37,12 @@ export function plazaFileAccess(app: ReleasedApp, choice?: WorkflowChoice, selec
       case 'unknown': return '当前无法上传此类文件，请确认工作空间和发布版本的文件设置。'
     }
   }
-  const images = reason('accepts_images')
-  const documents = reason('accepts_documents')
+  const images = reason(value => value.accepts_images === true)
+  const files = reason(acceptsFiles)
   const image = explain(images, '图片')
-  const document = explain(documents, '文档')
-  const all = images === documents ? explain(images, '图片或文档') : image && document ? image + document : ''
-  return { image, document, all }
+  const file = explain(files, '文件')
+  const all = images === files ? explain(images, '图片或文件') : image && file ? image + file : ''
+  return { image, file, all }
 }
 
 export function workspaceReleases(rows: ReleasedApp[], workspace: string) {

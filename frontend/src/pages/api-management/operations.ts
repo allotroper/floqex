@@ -51,6 +51,8 @@ export function paramsForAgent(agent?: ReleasedAgent): DebugParams {
     ...emptyParams,
     appId: agent?.id ?? '',
     accepts_images: agent?.accepts_images === true,
+    ...(agent?.accepts_files !== undefined && { accepts_files: agent.accepts_files }),
+    ...(agent?.file_limits && { file_limits: agent.file_limits }),
     mode: agent?.mode,
     stream: agent?.stream ?? false,
     async: agent?.async ?? false,

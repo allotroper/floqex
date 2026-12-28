@@ -24,6 +24,8 @@ const errors: Record<string, string> = {
   sandbox_cleanup: '沙箱清理失败，请联系管理员', script_failed: '技能脚本执行失败', size_limit: '返回内容超出限制',
   budget_exceeded: '本次任务已达到运行上限', model_error: '模型调用失败，请检查模型配置',
   invalid_checkpoint: '无法读取任务状态，请联系管理员检查服务版本是否一致或任务记录是否完整。',
+  file_tools_unsupported: '当前模型不支持文件工具调用，请更换支持工具调用的模型',
+  file_unavailable: '文件不可用，请检查访问权限或重新上传',
   document_unavailable: '文档不可用，请检查访问权限或重新上传',
   image_unavailable: '图片不可用，请检查访问权限或重新上传',
   image_model_error: '模型未能处理图片，请检查模型的图片输入能力和请求大小',

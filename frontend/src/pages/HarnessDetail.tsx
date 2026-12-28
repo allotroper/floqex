@@ -4,10 +4,11 @@ import { ArrowLeft, Bot, ChevronRight, GitFork, MessageCircle, Network, Play, Pl
 import { useAuth } from '@/contexts/AuthContext'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
-import { harnessApi, harnessFailure, type HarnessDraft, type Role, type WorkflowSpec } from '@/api/harness'
+import { acceptsFiles, forwardsFiles, receivesFiles, harnessApi, harnessFailure, type HarnessDraft, type Role, type WorkflowSpec } from '@/api/harness'
 import { workspaceApi, type Provider, type ReleasedApp } from '@/api/workspace'
 import { showToast } from '@/utils/toast'
-import ChatAttachments, { AttachmentHistory, useDebugImageAccess, useAttachmentDraft } from '@/components/ChatAttachments'
+import { isImageFile } from '@/api/chatAttachments'
+import ChatAttachments, { AttachmentHistory, useDebugAttachmentAccess, useAttachmentDraft } from '@/components/ChatAttachments'
 import Checkbox from '@/components/Checkbox'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { sameResponseMode } from '@/api/apiManagement'
@@ -30,7 +31,7 @@ import TaskPolicy from './harness/TaskPolicy'
 import { useHarnessRun } from './harness/useHarnessRun'
 import ManualPicker, { useManualWorkflow } from './harness/ManualWorkflow'
 import { useWorkflows } from './harness/WorkflowForm'
-import { draftAcceptsImages, brokenReference, clearRoleBindings, manualMenu, newBinding, sameWorkflowBindings, withoutShared } from './harness/workflowBindings'
+import { draftAcceptsFiles, draftAcceptsImages, brokenReference, clearRoleBindings, manualMenu, newBinding, sameWorkflowBindings, withoutShared } from './harness/workflowBindings'
 import './harness/editor.css'
 
 const limits = [
@@ -103,8 +104,8 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   const [reload, setReload] = useState(0)
   const [showPlazaLink, setShowPlazaLink] = useState(false)
   const [query, setQuery] = useState('')
-  const imageAccess = useDebugImageAccess(workspace)
-  const images = useAttachmentDraft(workspace, app, 'debug', imageAccess.enabled)
+  const attachmentAccess = useDebugAttachmentAccess(workspace)
+  const attachments = useAttachmentDraft(workspace, app, 'debug', attachmentAccess.enabled, true, attachmentAccess.fileLimits)
   const roles = draft ? [draft.root_role, ...draft.roles] : []
   const hasTools = roles.some(r => r.mcp_bindings?.length)
   const mcp = useMcpCatalog(workspace, hasTools || !!rolePanels.get(selected)?.expanded?.tools, reload)
@@ -209,11 +210,23 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
   const configuredForImages = !!manual.current?.accepts_images || (manual.choice?.mode === 'direct'
     ? [data, data.root_role].some(owner => owner.workflows?.pre?.some(row => row.forward_images))
     : draftAcceptsImages(data))
-  const acceptsImages = imageAccess.enabled && configuredForImages
-  const imageDisabled = disabled || task.busy || task.active
-  const imageMismatch = images.rows.length > 0 && !acceptsImages
-  const debugBlocked = imageDisabled || images.blocked || imageMismatch || (!!manual.choice && !manual.current) ||
-    (!query.trim() && !images.rows.length)
+  const configuredForFiles = !!(manual.current && acceptsFiles(manual.current)) || (manual.choice?.mode === 'direct'
+    ? [data, data.root_role].some(owner => owner.workflows?.pre?.some(forwardsFiles))
+    : draftAcceptsFiles(data))
+  const acceptsImages = attachmentAccess.enabled && configuredForImages
+  const acceptsRawFiles = !!attachmentAccess.fileLimits && configuredForFiles
+  const canAttach = acceptsImages || acceptsRawFiles
+  function canUse(file: File) {
+    return isImageFile(file) ? acceptsImages : acceptsRawFiles
+  }
+  function selectFiles(files: File[]) {
+    if (files.some(file => !canUse(file))) return attachments.reportError('当前调试配置不接收所选附件，请检查角色权限和工作流转交设置。')
+    void attachments.append(files)
+  }
+  const attachmentDisabled = disabled || task.busy || task.active
+  const attachmentMismatch = attachments.rows.some(row => !canUse(row.file))
+  const debugBlocked = attachmentDisabled || attachments.blocked || attachmentMismatch || (!!manual.choice && !manual.current) ||
+    (!query.trim() && !attachments.rows.length)
   const debug = panel === 'debug' || panel === 'path'
   const snapshot = !dirty && task.run?.origin === 'debug' && task.run.version_id === 'draft-' + data.revision
     ? task.run : undefined
@@ -292,12 +305,12 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
 
   function changeTarget(id: string) {
     if (id && !role.app_id && (role.prompt || role.model_id || role.allow_temporary || role.mcp_bindings?.length ||
-      role.skill_bindings?.length || role.allow_skill_drafts || role.receive_images || role.receive_documents || role.allow_image_history ||
+      role.skill_bindings?.length || role.allow_skill_drafts || role.receive_images || receivesFiles(role) || role.allow_file_history || role.allow_image_history ||
       Object.values(role.workflows ?? {}).some(list => list.length) || data.workflows?.tools?.some(row => row.role_ids?.includes(role.id)) ||
       role.model_params || Object.keys(rolePanel.inputs ?? {}).some(k => k !== 'timeout_seconds'))) {
       setConfirmation({
         title: '确认引用已发布的智能体？',
-        description: '引用后将清除当前角色的本地模型、参数、指令、MCP 工具、技能、工作流绑定和共享调用权限，并关闭图片、创建临时助手和技能草稿的权限。',
+        description: '引用后将清除当前角色的本地模型、参数、指令、MCP 工具、技能、工作流绑定和共享调用权限，并清除文件权限及创建临时助手和技能草稿的权限。',
         confirmText: '确认引用',
         onConfirm: () => applyTarget(id),
       })
@@ -310,7 +323,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
     const target = targets.find(t => t.app_id === id)
     const name = target && role.name.startsWith('子智能体 ') ? target.name : role.name
     changePanel(role.id, { ...rolePanel, inputs: { timeout_seconds: rolePanel.inputs?.timeout_seconds } })
-    const next = { ...role, name, receive_images: undefined, receive_documents: undefined, allow_image_history: undefined, prompt: '', provider_id: '', model_id: '', model_params: undefined, app_id: id || undefined,
+    const next = { ...role, name, receive_images: undefined, receive_files: undefined, receive_documents: undefined, allow_file_history: undefined, allow_image_history: undefined, prompt: '', provider_id: '', model_id: '', model_params: undefined, app_id: id || undefined,
       version_id: undefined, follow_latest: id ? false : undefined, allow_temporary: undefined, mcp_bindings: [],
       skill_bindings: [], allow_skill_drafts: undefined, ...clearRoleBindings(role, data.workflows) }
     edit({ ...data, workflows: withoutShared(data.workflows, role.id), roles: data.roles.map(r => r.id === role.id ? next : r) })
@@ -433,11 +446,11 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
         return release.data
       }
       if (action === '调试') {
-        const prepared = images.rows.length ? await images.prepare() : { refs: undefined }
+        const prepared = attachments.rows.length ? await attachments.prepare() : { refs: undefined }
         if (!mounted.current || !prepared) return
         await task.submit(query.trim(), {
           revision: current.revision, workflow: manual.choice, attachments: prepared.refs,
-          onAccepted: () => { images.reset(); manual.reset() },
+          onAccepted: () => { attachments.reset(); manual.reset() },
         })
       }
     } catch (e) {
@@ -570,13 +583,13 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
           </div>
           {panel === 'node' && nodeEdit ? <WorkflowNodeInspector draft={data} edit={nodeEdit} catalog={catalog}
             change={edit} disabled={disabled} close={closeNode} onRemove={requestRemove} onModify={() => setNodeDirty(true)} /> : debug ? <div className="he-fields">
-            <div {...images.dropZone(imageDisabled || !acceptsImages)}>
-              <label>测试任务<textarea rows={4} value={query} disabled={imageDisabled}
-                placeholder="输入要交给主智能体的任务" onChange={e => setQuery(e.target.value)} /></label>
-              {(acceptsImages || images.rows.length > 0) && <ChatAttachments draft={images} canAdd={acceptsImages} disabled={imageDisabled} />}
-              {imageMismatch && <div role="alert">当前配置不接收图片。请移除图片，或检查角色权限和工作流转交设置。</div>}
-              {imageAccess.notice}
-              {imageAccess.enabled && !configuredForImages && !imageMismatch && <span className="ci-hint">开启角色的「接收本轮图片」或工作流的「转交本轮图片」后可添加图片。</span>}
+            <div {...attachments.dropZone(attachmentDisabled || !canAttach, selectFiles)}>
+              <label>测试任务<textarea rows={4} value={query} disabled={attachmentDisabled}
+                placeholder="输入任务或添加附件" onChange={e => setQuery(e.target.value)} /></label>
+              {(canAttach || attachments.rows.length > 0) && <ChatAttachments draft={attachments} canAdd={canAttach} images={acceptsImages} files={acceptsRawFiles} disabled={attachmentDisabled} onFiles={selectFiles} />}
+              {attachmentMismatch && <div role="alert">当前配置不接收部分附件。请移除这些附件，或检查角色权限和工作流转交设置。</div>}
+              {attachmentAccess.notice}
+              {attachmentAccess.enabled && !canAttach && !attachmentMismatch && <span className="ci-hint">开启角色的本轮附件权限或工作流的附件转交设置后可添加相应附件。</span>}
             </div>
             <div className="he-select-field">
               <label htmlFor="he-task-policy">本次任务失败时</label>
@@ -584,9 +597,9 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
             </div>
             {!!data.workflows?.manual?.length && catalog.error &&
               <div role="alert">{catalog.error} <button className="he-link" onClick={catalog.retry}>重试</button></div>}
-            <ManualPicker state={manual} disabled={imageDisabled} />
+            <ManualPicker state={manual} disabled={attachmentDisabled} />
             <button className="btn btn-primary" disabled={debugBlocked} onClick={() => void apply('调试')}>
-              <Play size={15} />{images.uploading ? '上传中…' : dirty ? '保存并运行' : '开始运行'}</button>
+              <Play size={15} />{attachments.uploading ? '准备附件中…' : dirty ? '保存并运行' : '开始运行'}</button>
             {task.run && <div className="he-answer"><h3>任务</h3>
               <AttachmentHistory workspace={workspace} app={app} attachments={task.run.attachments} />{task.run.query}</div>}
             {snapshot && <button type="button" className="btn btn-secondary he-mobile-path" onClick={() => setPanel('path')}>
@@ -638,7 +651,7 @@ function Editor({ workspace, app }: { workspace: string; app: string }) {
               {!role.follow_latest && <small>{role.version_id ? '已固定发布版本' : '保存时将固定当前发布版本'}</small>}
             </>}
             <RoleSettings key={role.id} role={role} mainRole={data.root_role} workspace={workspace} providers={providers} setProviders={setProviders}
-              mcp={mcp} unavailable={affected.includes(role)} imageNotice={imageAccess.notice}
+              mcp={mcp} unavailable={affected.includes(role)} imageNotice={attachmentAccess.notice}
               panel={rolePanel} changePanel={next => changePanel(role.id, next)} update={update} disabled={disabled}
               canAdd={data.roles.length < 16} onAdd={() => add()} />
           </fieldset>}

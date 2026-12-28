@@ -1,7 +1,7 @@
 import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import {
-  debugDraftError, debugImageError, debugInputError, debugKeyError, debugPreviewParams, debugRequest,
+  debugDraftError, debugAttachmentError, debugInputError, debugKeyError, debugPreviewParams, debugRequest,
   DebugUploadExpired, needsDebugUpload, prepareDebugRun, sendDebug, submittedDebugDraft,
   type DebugDraft, type DebugParams, type DebugResponse,
 } from '@/api/apiDebug'
@@ -1100,8 +1100,8 @@ test('图片草稿校验涵盖混合来源、批次总大小、必填输入和�
   const large = { type: 'image' as const, file: new File([new Uint8Array(5 * 1024 * 1024)], 'large.png', { type: 'image/png' }) }
   const draft: DebugDraft = { ...params, query: '', accepts_images: true, attachments: [image] }
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected request') })
-  assert.match(debugImageError([large, large, large]), /12 MiB/)
-  assert.match(debugImageError([image, image, image, image, { type: 'image', file_id: 'existing' }]), /最多/)
+  assert.match(debugAttachmentError([large, large, large]), /12 MiB/)
+  assert.match(debugAttachmentError([image, image, image, image, { type: 'image', file_id: 'existing' }]), /最多/)
   for (const change of [
     { accepts_images: false },
     { inputFields: [{ type: 'string' as const, name: 'memo', required: true }] },
@@ -1133,4 +1133,44 @@ test('外部上传只使用授权 Key 和 file 字段，拒绝无效回执', asy
   assert.deepEqual(await uploadDebugImage(base, params.appId, file, key, signal), data)
   data.expired = true
   await assert.rejects(uploadDebugImage(base, params.appId, file, key, signal), /核对/)
+})
+
+test('外部文件查重命中与回退都使用真实类型，运行只携带顺序和引用', async t => {
+  const file = new File(['raw'], 'data.zip', { type: 'application/zip' })
+  const saved = { type: 'file', file_id: 'file_saved', name: file.name, mime_type: 'application/octet-stream',
+    size_bytes: file.size, expires_at: Date.now() + 10000, expired: false }
+  const draft: DebugDraft = { ...params, query: '', conversationId: '', requestId: '', accepts_files: true, attachments: [{ type: 'file', file }] }
+  let hit = true
+  let denied = false
+  const path = base + '/agents/' + params.appId + '/files'
+  const fetch = t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(init.credentials, 'omit')
+    assert.equal(init.redirect, 'error')
+    if (url.endsWith('/check-upload')) {
+      assert.equal(url, path + '/check-upload')
+      assert.deepEqual(init.headers, { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' })
+      const body = JSON.parse(String(init.body))
+      assert.match(body.sha256, /^[a-f0-9]{64}$/)
+      assert.deepEqual({ ...body, sha256: undefined }, { sha256: undefined, type: 'file',
+        name: file.name, mime_type: file.type, size_bytes: file.size })
+      if (denied) return new Response(null, { status: 404 })
+      return Response.json({ status: 0, data: { attachment: hit ? saved : null } })
+    }
+    assert.equal(url, path)
+    assert.ok(init.body instanceof FormData)
+    assert.deepEqual([...init.body.keys()], ['file'])
+    assert.equal(init.body.get('file'), file)
+    return Response.json({ status: 0, data: saved })
+  })
+  const ready = await prepareDebugRun(base, draft, key, signal, () => {})
+  assert.deepEqual(debugRequest('run', ready).body, { attachments: [{ type: 'file', file_id: saved.file_id }] })
+  assert.equal(fetch.mock.callCount(), 1)
+  hit = false
+  assert.deepEqual((await prepareDebugRun(base, draft, key, signal, () => {})).attachments, ready.attachments)
+  assert.equal(fetch.mock.callCount(), 3)
+  denied = true
+  await assert.rejects(prepareDebugRun(base, draft, key, signal, () => {}), /查重失败/)
+  assert.equal(fetch.mock.callCount(), 4)
+  await assert.rejects(prepareDebugRun(base, { ...draft, accepts_files: false }, key, signal, () => {}))
+  assert.equal(fetch.mock.callCount(), 4)
 })

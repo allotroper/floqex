@@ -69,13 +69,23 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
   const { method, path } = debugRequest(id, { ...emptyParams, appId: params.appId, runId: params.runId, approvalId: params.approvalId })
   const crossOrigin = new URL(base).origin !== window.location.origin
   const missing = id !== 'list' && !agents.length
+  const hasAttachments = params.accepts_images || params.accepts_files
+  let attachmentUnavailable = ''
+  if (missing || unavailable) {
+    attachmentUnavailable = '请选择有权调用的已发布应用。'
+  } else if (!hasAttachments) {
+    const setting = params.mode === 'harness'
+      ? '在角色设置中勾选「接收本轮图片」或「接收本轮文件」'
+      : '添加「文件读取」节点并使用开始节点的附件，模型需要附件时再选择该节点的输出'
+    attachmentUnavailable = '请确认工作空间已启用对话附件。' + setting + '。保存并重新发布后即可调试。'
+  }
   const scopes = grant && scopesForApp(grant, params.appId)
   const canRead = !scopes || scopes.includes('runs:read')
   const canRun = !scopes || scopes.includes('agents:run')
   const canApprove = params.mode === 'harness' && canRun && (!scopes || scopes.includes('runs:approve'))
   const deciding = confirm?.target === 'decide' ? confirm.input : undefined
   const approve = deciding?.decision === 'approve'
-  const pendingImages = confirm?.uploads
+  const pendingAttachments = confirm?.uploads
   const warning = crossOrigin ? '本次将把 API Key 和请求参数发送至 ' + new URL(base).origin + '。请确认此地址由你信任的服务提供。' : ''
   const waiting = id === 'run' && response?.outcome === 'pending' && response.status === 'waiting_approval'
   const canReplay = waiting && !!params.requestId && (!params.async || !!response.stream)
@@ -158,7 +168,7 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
             currentUpload = index
             setUploading(index)
             window.clearTimeout(timeout)
-            timeout = window.setTimeout(() => controller.abort('timeout'), 60_000)
+            timeout = window.setTimeout(() => controller.abort('timeout'), 120_000)
             return
           }
           setDrafts(previous => {
@@ -185,11 +195,11 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
       if (!controller.signal.aborted) setResponse(result)
     } catch (error) {
       if (error instanceof DebugUploadExpired) {
-        setFailure('待发送图片在等待期间到期，未发起运行。请重新发起调用，届时仅补传缺少有效回执的图片。')
+        setFailure('待发送附件在等待期间到期，未发起运行。请重新发起调用，届时仅准备缺少有效回执的附件。')
       } else if (!sent && currentUpload !== undefined) {
-        const reason = !controller.signal.aborted ? '上传失败，请检查图片格式、密钥权限和服务地址。'
+        const reason = !controller.signal.aborted ? '附件准备失败，请检查大小、格式、密钥权限和服务地址。'
           : controller.signal.reason === 'timeout' ? '上传超时。' : '上传已取消。'
-        setFailure('图片 ' + (currentUpload + 1) + ' ' + reason + '未发起运行，已保留草稿，可重新发起调用。')
+        setFailure('附件 ' + (currentUpload + 1) + ' ' + reason + '未发起运行，已保留草稿，可重新发起调用。')
       } else if (!sent) {
         setFailure(controller.signal.aborted ? '已停止等待。调试请求未发送。'
           : '无法读取所选 API Key，请刷新接口列表核对权限，或改用手动输入。')
@@ -265,7 +275,9 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
           <div className="api-input">
             <label htmlFor="debug-agent">智能体 <em>*</em> <code>app_id</code></label>
             <Select id="debug-agent" aria-label="智能体" value={params.appId} disabled={busy || missing}
-              placeholder="暂无可用智能体" options={agents.map(app => ({ value: app.id, label: app.name + ' · ' + app.id }))}
+              placeholder="暂无可用智能体" options={agents.map(app => ({
+                value: app.id, label: app.name + ' · ' + app.id + (id === 'run' && app.accepts_files ? ' · 支持文件' : id === 'run' && app.accepts_images ? ' · 支持图片' : ''),
+              }))}
               onChange={appId => change({ appId })} />
             {missing && !unavailable && <small>当前空间暂无可用的{operation.scope === 'runs:approve' ? ' Agent' : '智能体'}，<Link to="/apps">去发布</Link>。</small>}
             {id === 'run' && !missing && <small className="api-published-mode">
@@ -293,16 +305,17 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
           </> : <>
             <div className="api-input">
               <div className="api-query-label">
-                <label htmlFor="debug-query">问题 {!params.accepts_images && <em>*</em>} <code>query</code></label>
+                <label htmlFor="debug-query">问题 {!hasAttachments && <em>*</em>} <code>query</code></label>
                 <button type="button" className="api-text-button" disabled={busy}
                   title={params.inputFields?.length ? '用示例填入问题和开始节点参数' : '填入示例问题'}
                   onClick={() => change(sampleParams(params.mode, params.inputFields))}>填入示例</button>
               </div>
               <textarea ref={question} id="debug-query" disabled={busy} rows={3} value={params.query}
-                placeholder={params.accepts_images ? "输入问题或直接发送图片" : "输入要发送给智能体的问题"} onChange={e => change({ query: e.target.value })} />
+                placeholder={hasAttachments ? "输入问题或直接发送附件" : "输入要发送给智能体的问题"} onChange={e => change({ query: e.target.value })} />
             </div>
-            {params.accepts_images && <DebugImages sources={draft.attachments} disabled={busy || missing || unavailable}
-              uploading={uploading} change={attachments => change({ attachments })} onError={setError} />}
+            <DebugImages sources={draft.attachments} disabled={busy} unavailableReason={attachmentUnavailable}
+              acceptsImages={!hasAttachments || params.accepts_images === true} acceptsFiles={params.accepts_files === true}
+              fileLimits={params.file_limits} uploading={uploading} change={attachments => change({ attachments })} onError={setError} />
             <div className="api-input">
               <label htmlFor="debug-conversation">会话 ID <code>conversation_id</code></label>
               <input id="debug-conversation" inputMode="numeric" placeholder="选填，留空创建新会话" disabled={busy}
@@ -355,11 +368,11 @@ function Explorer({ workspace, catalog, configured, local, reload }: DocsProps &
       </article>
     </section>
     <ConfirmDialog open={!!confirm}
-      title={pendingImages ? '确认跨域上传图片并调用？' : deciding ? approve ? '批准本次 MCP 工具调用？' : '拒绝调用并终止运行？' : '确认跨域调用？'}
+      title={pendingAttachments ? '确认跨域发送附件并调用？' : deciding ? approve ? '批准本次 MCP 工具调用？' : '拒绝调用并终止运行？' : '确认跨域调用？'}
       confirmText={deciding ? approve ? '确认批准' : '确认拒绝' : '确认调用'}
       variant={deciding && !approve ? 'danger' : 'primary'} onCancel={() => setConfirm(undefined)}
       onConfirm={() => { if (confirm) void execute(confirm.target, confirm.input, confirm.uploads) }}
-      description={pendingImages ? '将先上传 ' + pendingImages + ' 张本地图片，全部成功后再发起调用。' + warning : deciding ? '运行 ' + deciding.runId + '，审批 ' + deciding.approvalId +
+      description={pendingAttachments ? '将先准备 ' + pendingAttachments + ' 个本地附件（可能上传文件），全部成功后再发起调用。' + warning : deciding ? '运行 ' + deciding.runId + '，审批 ' + deciding.approvalId +
         (deciding.toolName ? '，工具 ' + deciding.toolName : '') + '。' +
         (approve ? '工具可能写入外部系统。流式任务将直接继续返回响应。' : '本次调用不会执行，原任务将终止。') + warning : warning} />
   </div>
@@ -414,7 +427,7 @@ export function CallResult({ id, response, failure, busy, uploading, canReplay, 
     {recovery}
   </>
   if (busy && !response) return <div className="api-result-placeholder" role="status"><LoaderCircle size={24} />
-    {uploading === undefined ? '正在等待响应…' : '正在上传图片 ' + (uploading + 1) + '…'}</div>
+    {uploading === undefined ? '正在等待响应…' : '正在准备附件 ' + (uploading + 1) + '…'}</div>
   if (!response) return <div className="api-result-placeholder"><Braces size={26} />发起调用后，在这里查看响应内容。</div>
   const { httpStatus, elapsedMs, text, outcome, runId, conversationId, stream, mcpError, answer, events, completedSteps } = response
   const display = stream && busy ? response.steps ? undefined : text : outcome === 'success' ? answer : undefined

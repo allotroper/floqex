@@ -69,6 +69,7 @@
 .ci-draft .ci-remove:not(:disabled):hover, .ci-lightbox button:hover { color: white; background: black; }
 .ci-controls { display: flex; align-items: center; justify-content: space-evenly; min-height: 24px; }
 .ci-controls button { width: 22px; height: 24px; }
+.ci-upload-percent { font-variant-numeric: tabular-nums; font-size: 10px; }
 .ci-hint { color: var(--color-text-muted); }
 .ci-picker button:focus-visible, .ci-strip button:focus-visible, .ci-lightbox button:focus-visible {
   outline: 2px solid var(--color-accent);

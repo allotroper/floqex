@@ -184,12 +184,13 @@ test('转交本轮图片由绑定单独授权，保留同名普通参数和版�
   assert.match(render(workflowParameters({ ...target, accepts_images: false }, binding, 'tools', [], [], new Map())), /此版本未接收图片/)
 })
 
-test('文档使用独立工作流权限，版本撤销后要求修复转交', () => {
+test('文件使用独立工作流权限，兼容旧字段，显式关闭优先', () => {
   const target = { ...spec, accepts_documents: true }
   const binding = { ...newBinding('tools', target), forward_documents: true }
   const plan = workflowParameters(target, binding, 'tools', [], [target], new Map())
-  assert.deepEqual(plan.documents, { selected: true, allowed: true })
+  assert.deepEqual(plan.files, { selected: true, allowed: true })
   assert.equal(plan.images.selected, false)
-  assert.match(render(plan, 'tools'), /转交本轮文档文字/)
-  assert.match(render(workflowParameters({ ...target, accepts_documents: false }, binding, 'tools', [], [], new Map())), /此版本未接收文档/)
+  assert.deepEqual(workflowParameters({ ...target, accepts_files: false }, { ...binding, forward_files: false }, 'tools', [], [], new Map()).files, { selected: false, allowed: false })
+  assert.match(render(plan, 'tools'), /转交本轮文件/)
+  assert.match(render(workflowParameters({ ...target, accepts_documents: false }, binding, 'tools', [], [], new Map())), /此版本未接收文件/)
 })

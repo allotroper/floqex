@@ -3,18 +3,32 @@ import { isAxiosError } from 'axios'
 import { fileDigest } from '@/utils/fileDigest'
 
 export const imageFormats = ['image/jpeg', 'image/png', 'image/webp']
-export const documentExtensions = ['.txt', '.md', '.markdown', '.csv', '.docx', '.pdf', '.xlsx', '.pptx']
 export const maxAttachments = 4
 const MiB = 1024 * 1024
 export const imageHint = '仅限静态 JPEG、PNG、WebP，最多 4 张。单张不超过 5 MiB 和 2000 万像素，合计不超过 12 MiB。'
-const documentFormats = 'TXT、Markdown、CSV、Word（DOCX）、PDF、Excel（XLSX）、PowerPoint（PPTX）'
-const fileLimits = '最多 4 个文件，单个不超过 5 MiB，合计不超过 12 MiB，文档提取文字合计不超过 64 KiB。'
-export const documentHint = '支持 ' + documentFormats + ' 文档。' + fileLimits
-export const fileHint = '支持静态 JPEG、PNG、WebP 图片和 ' + documentFormats + ' 文档。' + fileLimits
+
+export interface FileLimits {
+  max_bytes: number
+  max_total_bytes: number
+  max_files: number
+}
+
+const imageLimits: FileLimits = { max_bytes: 5 * MiB, max_total_bytes: 12 * MiB, max_files: maxAttachments }
+export const defaultFileLimits: FileLimits = { max_bytes: 20 * MiB, max_total_bytes: 50 * MiB, max_files: maxAttachments }
+
+function byteLimit(bytes: number) {
+  return bytes % MiB === 0 ? bytes / MiB + ' MiB' : bytes.toLocaleString('zh-CN') + ' 字节'
+}
+
+export function fileHint(limits: FileLimits = defaultFileLimits) {
+  return '每次最多 ' + limits.max_files + ' 个附件，单个文件最多 ' + byteLimit(limits.max_bytes) +
+    '，合计最多 ' + byteLimit(limits.max_total_bytes) + '。'
+}
 
 export type ImageRef = { type: 'image'; file_id: string }
-export type ImageSource = ImageRef | { type: 'image'; url: string }
-export type AttachmentRef = ImageRef | { type: 'document'; file_id: string }
+export type FileRef = { type: 'file'; file_id: string }
+export type AttachmentSource = { type: 'image' | 'file'; file_id: string } | { type: 'image'; url: string }
+export type AttachmentRef = ImageRef | FileRef | { type: 'document'; file_id: string }
 interface Metadata {
   file_id: string
   mime_type: string
@@ -35,34 +49,47 @@ export interface ChatDocument extends Metadata {
   text_bytes: number
 }
 
-export type ChatAttachment = ChatImage | ChatDocument
+export interface ChatFile extends Metadata {
+  type: 'file'
+  name: string
+  text_bytes?: number
+}
 
-function sizeError(files: Pick<File, 'size'>[], images: boolean) {
-  if (files.length > maxAttachments) return images ? '每次最多发送 4 张图片，请减少本次选择的数量。' : '每次最多发送 4 个文件。'
-  if (files.some(file => !file.size || file.size > 5 * MiB)) return images
-    ? '图片不能为空，单张不能超过 5 MiB。' : '文件不能为空，单个不能超过 5 MiB。'
-  if (files.reduce((sum, file) => sum + file.size, 0) > 12 * MiB) return '文件总大小不能超过 12 MiB，请先压缩或移除文件。'
+export type ChatAttachment = ChatImage | ChatDocument | ChatFile
+
+type FileSelection = Pick<File, 'type' | 'size'> & Partial<Pick<File, 'name'>>
+
+export function isImageFile(file: Pick<FileSelection, 'type' | 'name'>) {
+  return imageFormats.includes(file.type) || /\.(?:jpe?g|png|webp)$/i.test(file.name ?? '')
+}
+
+function sizeError<T extends Pick<File, 'size'>>(files: T[], limits: FileLimits, images: boolean, counted = files) {
+  if (files.length > limits.max_files) return '每次最多发送 ' + limits.max_files + (images ? ' 张图片。' : ' 个附件。')
+  if (counted.some(file => !file.size || file.size > limits.max_bytes)) {
+    return (images ? '图片不能为空，单张不能超过 ' : '文件不能为空，单个不能超过 ') + byteLimit(limits.max_bytes) + '。'
+  }
+  if (files.reduce((sum, file) => sum + file.size, 0) > limits.max_total_bytes) {
+    return (images ? '图片' : '附件') + '总大小不能超过 ' + byteLimit(limits.max_total_bytes) + '，请先压缩或移除附件。'
+  }
   return ''
 }
 
-export function imageSelectionError(files: Pick<File, 'size' | 'type'>[]) {
-  if (files.some(file => !imageFormats.includes(file.type))) return '请选择静态 JPEG、PNG 或 WebP 图片。'
-  return sizeError(files, true)
+export function imageSelectionError(files: FileSelection[]) {
+  if (files.some(file => !isImageFile(file) || file.type && file.type !== 'application/octet-stream' && !imageFormats.includes(file.type))) return '请选择静态 JPEG、PNG 或 WebP 图片。'
+  return sizeError(files, imageLimits, true)
 }
 
-export function documentFile(file: Pick<File, 'name'>) {
-  const name = file.name.toLowerCase()
-  return documentExtensions.some(ext => name.endsWith(ext))
+export function fileSelectionError(files: FileSelection[], limits: FileLimits = defaultFileLimits) {
+  const images = files.filter(isImageFile)
+  const imageError = imageSelectionError(images)
+  return imageError || (files.length === images.length ? '' : sizeError(files, limits, false, files.filter(file => !isImageFile(file))))
 }
 
-export function fileSelectionError(files: Pick<File, 'name' | 'type' | 'size'>[]) {
-  if (files.some(file => !documentFile(file) && !imageFormats.includes(file.type))) return fileHint
-  return sizeError(files, false)
-}
-
-export function documentTextError(files: ChatAttachment[]) {
-  const size = files.reduce((sum, item) => item.type === 'document' ? sum + item.text_bytes : sum, 0)
-  return size > 64 * 1024 ? '文档提取文字合计超过 64 KiB，请移除文件或分次发送。' : ''
+export function validFileLimits(limits: unknown): limits is FileLimits {
+  if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return false
+  const { max_bytes, max_total_bytes, max_files } = limits as FileLimits
+  return [max_bytes, max_total_bytes, max_files].every(n => Number.isSafeInteger(n) && n > 0) &&
+    max_bytes <= max_total_bytes
 }
 
 function validID(id: string) {
@@ -80,21 +107,34 @@ export function isChatImage(image: ChatAttachment): image is ChatImage {
     [image.width, image.height].every(n => Number.isSafeInteger(n) && n > 0)
 }
 
+export function isChatFile(item: ChatAttachment): item is ChatFile {
+  return item?.type === 'file' && validMetadata(item) && item.mime_type === 'application/octet-stream' &&
+    typeof item.name === 'string' && !!item.name &&
+    (item.text_bytes === undefined || Number.isSafeInteger(item.text_bytes) && item.text_bytes >= 0)
+}
+
 function isChatDocument(item: ChatAttachment): item is ChatDocument {
   return item?.type === 'document' && validMetadata(item) && typeof item.name === 'string' && !!item.name &&
     Number.isSafeInteger(item.text_bytes) && item.text_bytes >= 0
 }
 
-// Never trust a path, executable suffix, control character or bidi override
-// as the download name, even if the upstream metadata is malformed.
-export function documentName(name: string) {
+export function attachmentName(name: string) {
   const clean = name.replace(/^.*[\\/]/, '').replace(/[\p{Cc}\p{Cf}<>:"|?*]/gu, '').trim()
-  return documentFile({ name: clean }) && !clean.startsWith('.') ? clean : '文档'
+  return clean && !clean.startsWith('.') ? clean : '文件'
 }
 
-export function validAttachments(files?: ChatAttachment[], documents = true) {
+// These downloads are raw attachments. Avoid executable names and Windows device names.
+export function attachmentDownloadName(name: string) {
+  const leaf = attachmentName(name).replace(/[ .]+$/u, '')
+  const base = leaf.split('.')[0].trim()
+  if (/^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/iu.test(base)) return '文件.bin'
+  if (/\.(?:app|bat|cmd|com|command|cpl|desktop|dll|exe|hta|jar|js|jse|lnk|msi|ps1|reg|scr|sh|url|vb|vbe|vbs|wsf)$/i.test(leaf)) return leaf + '.bin'
+  return leaf
+}
+
+export function validAttachments(files?: ChatAttachment[], includeFiles = true) {
   return files === undefined || (Array.isArray(files) && files.length <= maxAttachments &&
-    files.every(file => isChatImage(file) || (documents && isChatDocument(file))))
+    files.every(file => isChatImage(file) || includeFiles && (isChatFile(file) || isChatDocument(file))))
 }
 
 // Only send the ordered, opaque references. Never repeat metadata, browser URLs or local file names.
@@ -109,33 +149,27 @@ export function sameAttachments(a?: AttachmentRef[], b?: AttachmentRef[]) {
 
 function validRefs(rows?: AttachmentRef[]) {
   return rows === undefined || Array.isArray(rows) && rows.every(row =>
-    (row?.type === 'image' || row?.type === 'document') && validID(row.file_id))
-}
-
-export function requireImageRefs(files?: AttachmentRef[]): ImageRef[] | undefined {
-  return files?.map(item => {
-    if (item.type !== 'image') throw new Error('此入口只接收图片。')
-    return item
-  })
+    (row?.type === 'image' || row?.type === 'file' || row?.type === 'document') && validID(row.file_id))
 }
 
 export function attachmentTitle(files?: AttachmentRef[]) {
   if (!files?.length) return ''
-  return files.some(item => item.type === 'document') ? '文件对话（' + files.length + ' 个）' : '图片对话（' + files.length + ' 张）'
+  return files.some(item => item.type !== 'image') ? '文件对话（' + files.length + ' 个）' : '图片对话（' + files.length + ' 张）'
 }
 
 // Draft editors can be configured before a workspace enables uploads.
 // Published apps expose the effective capability in their own catalogs.
-export async function getChatImagesEnabled(workspace: string, signal: AbortSignal): Promise<boolean> {
-  const { data: { status, data } } = await api.get<ApiResponse<{ chat_images_enabled?: boolean }>>(
+export async function getChatAttachmentSettings(workspace: string, signal: AbortSignal) {
+  const { data: { status, data } } = await api.get<ApiResponse<{ chat_images_enabled?: boolean; file_limits?: FileLimits | null }>>(
     '/v1/workspace/' + encodeURIComponent(workspace) + '/storage/settings',
     { signal, skipSuccessToast: true, skipErrorToast: true },
   )
   if (status !== 0 || !data || typeof data !== 'object' || Array.isArray(data) ||
-      (data.chat_images_enabled !== undefined && typeof data.chat_images_enabled !== 'boolean')) {
+      (data.chat_images_enabled !== undefined && typeof data.chat_images_enabled !== 'boolean') ||
+      (data.file_limits != null && !validFileLimits(data.file_limits))) {
     throw new Error('无法确认工作空间的文件输入设置。')
   }
-  return data.chat_images_enabled === true
+  return { enabled: data.chat_images_enabled === true, fileLimits: data.file_limits ?? undefined }
 }
 
 function uploadPath(workspace: string, app: string) {
@@ -144,18 +178,22 @@ function uploadPath(workspace: string, app: string) {
 
 const options = { skipSuccessToast: true, skipErrorToast: true, timeout: 60000 }
 
-export async function uploadChatAttachment(workspace: string, app: string, origin: 'debug' | 'plaza', file: File, signal: AbortSignal, digest?: string) {
-  const isDocument = documentFile(file)
-  if (origin !== 'plaza' && isDocument) throw new Error('仅在广场支持上传文档。')
+export async function uploadChatAttachment(
+  workspace: string, app: string, origin: 'debug' | 'plaza', file: File, signal: AbortSignal,
+  digest?: string, onProgress?: (percent: number) => void,
+) {
+  const image = isImageFile(file)
   const path = uploadPath(workspace, app)
   const validReceipt = (item: ChatAttachment) =>
-    (isDocument ? isChatDocument(item) : isChatImage(item)) && item.size_bytes === file.size && !item.expired
+    (image ? isChatImage(item) : isChatFile(item)) && item.size_bytes === file.size && !item.expired
   const sha256 = digest ?? await fileDigest(file, signal)
   signal.throwIfAborted()
   try {
     const { data } = await api.post<ApiResponse<{ attachment: ChatAttachment | null }>>(
       path + '/check-upload', {
-        origin, sha256, name: isDocument ? file.name : '', size_bytes: file.size, mime_type: file.type,
+        origin, sha256, name: image ? '' : file.name, size_bytes: file.size,
+        mime_type: image && file.type === 'application/octet-stream' ? '' : file.type,
+        ...(!image && { type: 'file' }),
       }, { ...options, signal },
     )
     signal.throwIfAborted()
@@ -177,7 +215,12 @@ export async function uploadChatAttachment(workspace: string, app: string, origi
   form.append('origin', origin)
   form.append('file', file)
   const { data } = await api.post<ApiResponse<ChatAttachment>>(path, form, {
-    ...options, timeout: isDocument ? 90000 : options.timeout, signal, headers: { 'Content-Type': 'multipart/form-data' },
+    ...options, timeout: image ? options.timeout : 120000, signal, headers: { 'Content-Type': 'multipart/form-data' },
+    onUploadProgress: onProgress && (({ loaded, total, lengthComputable }) => {
+      if (!signal.aborted && lengthComputable && total !== undefined && total > 0 && Number.isFinite(total) && Number.isFinite(loaded)) {
+        onProgress(Math.min(100, Math.max(0, Math.floor(loaded / total * 100))))
+      }
+    }),
   })
   signal.throwIfAborted()
   if (data.status !== 0 || !validReceipt(data.data)) {
@@ -189,7 +232,7 @@ export async function uploadChatAttachment(workspace: string, app: string, origi
 export async function readAttachment(workspace: string, app: string, item: Pick<ChatAttachment, 'type' | 'file_id' | 'mime_type' | 'size_bytes'>, signal: AbortSignal) {
   const { data } = await api.get<Blob>(uploadPath(workspace, app) + '/' + encodeURIComponent(item.file_id) + '/content',
     { ...options, signal, responseType: 'blob' })
-  const expected = item.type === 'document' ? 'application/octet-stream' : item.mime_type
+  const expected = item.type !== 'image' ? 'application/octet-stream' : item.mime_type
   if (data.type !== expected || data.size !== item.size_bytes) throw new Error('无法读取此文件')
   return data
 }

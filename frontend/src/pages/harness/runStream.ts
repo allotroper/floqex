@@ -40,7 +40,7 @@ export function checkRun(run: HarnessRun, origin: HarnessRun['origin'] | null, i
   if (!origin || typeof run?.run_id !== 'string' || !run.run_id || (id && run.run_id !== id) || run.origin !== origin ||
     (origin === 'plaza' && (typeof run.conversation_id !== 'string' || !run.conversation_id)) ||
     (conversation && run.conversation_id !== conversation) || (origin === 'debug' && run.conversation_id) ||
-    typeof run.query !== 'string' || !validAttachments(run.attachments, origin === 'plaza') || (!run.query.trim() && !run.attachments?.length) ||
+    typeof run.query !== 'string' || !validAttachments(run.attachments) || (!run.query.trim() && !run.attachments?.length) ||
     (run.answer != null && typeof run.answer !== 'string') ||
     (run.workflow_reason != null && typeof run.workflow_reason !== 'string') ||
     [run.include_steps, run.stream, run.async].some(flag => flag !== undefined && typeof flag !== 'boolean') ||

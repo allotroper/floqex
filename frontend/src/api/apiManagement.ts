@@ -1,3 +1,4 @@
+import { validFileLimits, type FileLimits } from './chatAttachments'
 import { api, type ApiResponse } from './client'
 
 export const apiScopes = [
@@ -41,6 +42,8 @@ export interface WorkflowInputField {
 
 export interface ReleasedAgent extends ApiResponseSettings {
   accepts_images?: boolean
+  accepts_files?: boolean
+  file_limits?: FileLimits
   id: string
   name: string
   mode: 'workflow' | 'harness'
@@ -123,10 +126,14 @@ function checkedAgent(app: ReleasedAgent): ReleasedAgent {
     throw new Error(mismatch)
   }
   const agent: ReleasedAgent = { id: app.id, name: app.name, mode: app.mode }
-  for (const flag of ['stream', 'async', 'accepts_images'] as const) {
+  for (const flag of ['stream', 'async', 'accepts_images', 'accepts_files'] as const) {
     if (app[flag] === undefined) continue
     if (typeof app[flag] !== 'boolean') throw new Error(mismatch)
     agent[flag] = app[flag]
+  }
+  if (app.file_limits != null) {
+    if (!validFileLimits(app.file_limits)) throw new Error(mismatch)
+    agent.file_limits = app.file_limits
   }
   if (agent.stream && agent.async) throw new Error(mismatch)
   if (app.include_steps !== undefined) {

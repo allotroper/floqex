@@ -1,4 +1,8 @@
-import { imageSelectionError, isChatImage, maxAttachments, type ChatImage, type ImageSource } from './chatAttachments'
+import {
+  defaultFileLimits, fileSelectionError, imageSelectionError, isChatFile, isChatImage, isImageFile, maxAttachments,
+  type AttachmentSource, type ChatAttachment, type ChatImage, type FileLimits,
+} from './chatAttachments'
+import { fileDigest } from '@/utils/fileDigest'
 import { parseValue } from './workflowValue'
 import type { ApiResponseSettings, ReleasedAgent, WorkflowInputField } from './apiManagement'
 import { streamEvents } from './sse'
@@ -19,7 +23,9 @@ export interface PendingApproval {
 
 export interface DebugParams extends ApiResponseSettings {
   accepts_images?: boolean
-  attachments?: ImageSource[]
+  accepts_files?: boolean
+  file_limits?: FileLimits
+  attachments?: AttachmentSource[]
   include_steps?: boolean
   appId: string
   query: string
@@ -39,8 +45,8 @@ export interface DebugParams extends ApiResponseSettings {
 
 // Browser-only drafts. Neither request builders nor copyable examples accept File objects.
 type DebugReceipt = Pick<ChatImage, 'file_id' | 'expires_at'> & { submitted?: boolean }
-export type DebugImageDraft = ImageSource | { type: 'image'; file: File; receipt?: DebugReceipt }
-export type DebugDraft = Omit<DebugParams, 'attachments'> & { attachments?: DebugImageDraft[] }
+export type DebugAttachmentDraft = AttachmentSource | { type: 'image' | 'file'; file: File; receipt?: DebugReceipt }
+export type DebugDraft = Omit<DebugParams, 'attachments'> & { attachments?: DebugAttachmentDraft[] }
 
 // The server changes the retention period when a run binds a file. Never
 // replace that ID on a retry, even if the client did not receive the response.
@@ -49,7 +55,7 @@ export function submittedDebugDraft(draft: DebugDraft): DebugDraft {
     ? { ...item, receipt: { ...item.receipt, submitted: true } } : item) }
 }
 
-export function needsDebugUpload(item: DebugImageDraft, now = Date.now()) {
+export function needsDebugUpload(item: DebugAttachmentDraft, now = Date.now()) {
   return 'file' in item && (!item.receipt || (!item.receipt.submitted && item.receipt.expires_at <= now))
 }
 
@@ -59,16 +65,22 @@ export function debugPreviewParams(draft: DebugDraft): DebugParams {
   const { attachments, ...params } = draft
   if (!attachments) return params
   return { ...params, attachments: attachments.map((item, index) => 'file' in item
-    ? { type: 'image', file_id: 'file_upload_' + (index + 1) } : item) }
+    ? { type: item.type, file_id: 'file_upload_' + (index + 1) } : item) }
 }
 
-export function debugImageError(images: DebugImageDraft[]) {
-  if (images.length > maxAttachments) return '每次最多发送 4 张图片，请减少本次选择的数量。'
-  return imageSelectionError(images.flatMap(item => 'file' in item ? [item.file] : []))
+export function debugAttachmentError(items: DebugAttachmentDraft[], limits?: FileLimits) {
+  const max = limits?.max_files ?? maxAttachments
+  if (items.length > max) return '每次最多发送 ' + max + ' 个附件，请减少本次选择的数量。'
+  const files = items.flatMap(item => 'file' in item ? [item.file] : [])
+  if (items.some(item => 'file' in item && (item.type === 'image') !== isImageFile(item.file))) {
+    return '请检查选择的附件与输入类型是否匹配。'
+  }
+  return limits ? fileSelectionError(files, limits) : imageSelectionError(files)
 }
 
 export function debugDraftError(endpoint: DebugEndpoint, draft: DebugDraft) {
-  return (endpoint === 'run' && debugImageError(draft.attachments ?? [])) ||
+  const limits = draft.accepts_files ? draft.file_limits ?? defaultFileLimits : undefined
+  return (endpoint === 'run' && debugAttachmentError(draft.attachments ?? [], limits)) ||
     debugInputError(endpoint, debugPreviewParams(draft))
 }
 
@@ -108,7 +120,7 @@ export function debugAccept(id: DebugEndpoint, params: DebugParams): string | un
 
 interface RunBody {
   query?: string
-  attachments?: ImageSource[]
+  attachments?: AttachmentSource[]
   conversation_id?: string
   request_id?: string
   inputs?: Record<string, unknown>
@@ -117,7 +129,7 @@ interface RunBody {
 function requestBody(params: DebugParams) {
   const body: RunBody = params.query || !params.attachments?.length ? { query: params.query } : {}
   if (params.attachments?.length) body.attachments = params.attachments.map(item => 'file_id' in item
-    ? { type: 'image', file_id: item.file_id } : { type: 'image', url: item.url })
+    ? { type: item.type, file_id: item.file_id } : { type: 'image', url: item.url })
   if (params.conversationId.trim()) body.conversation_id = params.conversationId.trim()
   if (params.requestId) body.request_id = params.requestId
   if (params.mode === 'harness') {
@@ -205,17 +217,19 @@ export function debugInputError(endpoint: DebugEndpoint, params: DebugParams): s
   }
   const attachments = params.attachments
   if (attachments !== undefined) {
-    if (!Array.isArray(attachments) || attachments.length > maxAttachments) return 'attachments 最多允许 4 张图片。'
-    if (attachments.length && !params.accepts_images) return '此发布版本不支持图片输入。'
+    const max = params.accepts_files ? params.file_limits?.max_files ?? maxAttachments : maxAttachments
+    if (!Array.isArray(attachments) || attachments.length > max) return 'attachments 最多允许 ' + max + ' 个附件。'
+    if (attachments.some(item => item?.type === 'image') && !params.accepts_images) return '此发布版本不支持图片输入。'
+    if (attachments.some(item => item?.type === 'file') && !params.accepts_files) return '此发布版本不支持文件输入。'
     for (const [index, item] of attachments.entries()) {
-      if (item?.type !== 'image' || Object.keys(item).length !== 2 ||
+      if ((item?.type !== 'image' && item?.type !== 'file') || Object.keys(item).length !== 2 ||
         ('file_id' in item ? typeof item.file_id !== 'string' || !/^[a-zA-Z0-9_-]{1,96}$/.test(item.file_id)
-          : !validImageURL(item.url))) {
-        return '请检查 attachments[' + index + ']，每张图片只能填写文件 ID 或公网 HTTPS 地址。'
+          : item.type !== 'image' || !('url' in item) || !validImageURL(item.url))) {
+        return '请检查 attachments[' + index + ']，使用文件 ID，图片也可填写公网 HTTPS 地址。'
       }
     }
   }
-  if (!params.query.trim() && !attachments?.length) return '请填写问题（query）' + (params.accepts_images ? '或添加图片。' : '。')
+  if (!params.query.trim() && !attachments?.length) return '请填写问题（query）' + (params.accepts_images || params.accepts_files ? '或添加附件。' : '。')
   if (params.query.includes('\0') || utf8.encode(params.query).length > 32 * 1024) {
     return '问题（query）不能包含空字符，最多 32 KiB。'
   }
@@ -239,23 +253,47 @@ function validImageURL(raw: string) {
   } catch { return false }
 }
 
-export async function uploadDebugImage(base: string, appId: string, file: File, secret: string, signal: AbortSignal): Promise<ChatImage> {
-  const error = debugKeyError(secret) || imageSelectionError([file])
+async function uploadDebugAttachment(base: string, appId: string, file: File, secret: string, signal: AbortSignal, limits?: FileLimits) {
+  const image = isImageFile(file)
+  const error = debugKeyError(secret) || (limits ? fileSelectionError([file], limits) : imageSelectionError([file]))
   if (error || !isID(appId)) throw new Error(error || '请选择已发布的智能体。')
+  const path = '/agents/' + appId + '/files'
+  const config = {
+    method: 'POST', signal, credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
+  } as const
+  const authorization = { Authorization: 'Bearer ' + secret.trim() }
+  const validReceipt = (item: ChatAttachment): boolean =>
+    (image ? isChatImage(item) : isChatFile(item) && item.size_bytes === file.size) &&
+    !item.expired && !item.file_id.includes(secret.trim())
+  if (!image) {
+    const sha256 = await fileDigest(file, signal)
+    signal.throwIfAborted()
+    const check = await fetch(requestURL(base, path + '/check-upload'), {
+      ...config, headers: { ...authorization, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ type: 'file', sha256, name: file.name, mime_type: file.type, size_bytes: file.size }),
+    })
+    if (!check.ok) throw new Error('文件查重失败（HTTP ' + check.status + '）。')
+    const result = await check.json()
+    signal.throwIfAborted()
+    const found = result?.data?.attachment
+    if (result?.status !== 0 || (found !== null && (!found || !validReceipt(found)))) throw new Error('无法核对文件查重结果。')
+    if (found !== null) return found as ChatAttachment
+  }
   const body = new FormData()
   body.append('file', file)
   signal.throwIfAborted()
-  const response = await fetch(requestURL(base, '/agents/' + appId + '/files'), {
-    method: 'POST', body, signal, headers: { Authorization: 'Bearer ' + secret.trim() },
-    credentials: 'omit', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer',
-  })
-  if (!response.ok) throw new Error('上传失败（HTTP ' + response.status + '），请核对权限和图片格式。')
+  const response = await fetch(requestURL(base, path), { ...config, body, headers: authorization })
+  if (!response.ok) throw new Error('上传失败（HTTP ' + response.status + '），请核对权限和附件大小。')
   const result = await response.json()
   signal.throwIfAborted()
-  if (result?.status !== 0 || !isChatImage(result.data) || result.data.expired || result.data.file_id.includes(secret.trim())) {
-    throw new Error('无法核对图片上传结果。')
-  }
-  return result.data
+  if (result?.status !== 0 || !validReceipt(result.data)) throw new Error('无法核对附件上传结果。')
+  return result.data as ChatAttachment
+}
+
+export async function uploadDebugImage(base: string, appId: string, file: File, secret: string, signal: AbortSignal): Promise<ChatImage> {
+  const result = await uploadDebugAttachment(base, appId, file, secret, signal)
+  if (!isChatImage(result)) throw new Error('无法核对图片上传结果。')
+  return result
 }
 
 // Called only after the user submits and confirms the target. Commit each
@@ -275,7 +313,7 @@ export async function prepareDebugRun(
     throw new DebugUploadExpired()
   }
   let deadline = Infinity
-  const resolved: ImageSource[] = []
+  const resolved: AttachmentSource[] = []
   for (const [index, item] of attachments.entries()) {
     signal.throwIfAborted()
     if (!('file' in item)) {
@@ -285,12 +323,14 @@ export async function prepareDebugRun(
     let receipt = item.receipt
     if (!receipt || needsDebugUpload(item, now)) {
       onUpload(index)
-      const { file_id, expires_at } = await uploadDebugImage(base, params.appId, item.file, secret, signal)
+      const { file_id, expires_at } = item.type === 'image'
+        ? await uploadDebugImage(base, params.appId, item.file, secret, signal)
+        : await uploadDebugAttachment(base, params.appId, item.file, secret, signal, params.file_limits ?? defaultFileLimits)
       receipt = { file_id, expires_at }
       onUpload(index, receipt)
     }
     if (!receipt.submitted) deadline = Math.min(deadline, receipt.expires_at)
-    resolved.push({ type: 'image', file_id: receipt.file_id })
+    resolved.push({ type: item.type, file_id: receipt.file_id })
   }
   signal.throwIfAborted()
   if (deadline <= Date.now()) throw new DebugUploadExpired()

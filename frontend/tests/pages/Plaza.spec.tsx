@@ -138,26 +138,32 @@ test('工作空间和当前发布版本共同控制广场文件类型，直接�
   const choice = { binding_id: 'b', mode: 'direct' as const, inputs: {} }
   const entry = { ...choice, inputs: [], name: '提取合同', accepts_documents: true }
   assert.equal(plazaFileAccess(app).image, '')
-  assert.match(plazaFileAccess(app).document, /当前发布版本未配置接收文档/)
-  assert.match(plazaFileAccess({ ...app, accepts_images: false }).all, /图片或文档/)
-  assert.match(plazaFileAccess(app, undefined, undefined, [entry]).document, /请先选择/)
+  assert.match(plazaFileAccess(app).file, /当前发布版本未配置接收文件/)
+  assert.match(plazaFileAccess({ ...app, accepts_images: false }).all, /图片或文件/)
+  assert.match(plazaFileAccess(app, undefined, undefined, [entry]).file, /请先选择/)
   assert.match(plazaFileAccess(app, choice).all, /重新选择/)
   assert.match(plazaFileAccess(app, choice, entry).image, /所选工作流/)
-  assert.equal(plazaFileAccess(app, choice, entry).document, '')
+  assert.equal(plazaFileAccess(app, choice, entry).file, '')
+  assert.match(plazaFileAccess(app, choice, { ...entry, accepts_files: false }).file, /所选工作流/)
+  assert.equal(plazaFileAccess({ ...app, accepts_files: true }).file, '')
   assert.equal(plazaFileAccess(app, { ...choice, mode: 'agent' }, entry).image, '')
   assert.match(plazaFileAccess({ ...app, chat_images_enabled: false }, choice, entry).all, /工作空间未启用/)
 })
 
-test('文档历史只展示文件名和鉴权下载按钮，到期后去掉按钮，文档不作为媒体嵌入', () => {
-  const file = { type: 'document' as const, file_id: 'private_id', name: '合同.docx', size_bytes: 100,
-    text_bytes: 33, mime_type: 'application/octet-stream', expires_at: Date.now() + 10000, expired: false }
-  const render = (expired: boolean) => renderToStaticMarkup(<PlazaChatMessages appName="助手" userName="我" running={false}
-    workspace="w" app="a" messages={[{ role: 'user', id: '1', content: '', attachments: [{ ...file, expired }] }]} />)
-  const valid = render(false)
-  assert.match(valid, /下载 合同.docx/)
-  assert.doesNotMatch(valid, /private_id|<img|<iframe|href=/)
-  assert.match(render(true), /文件已过期/)
-  assert.doesNotMatch(render(true), /下载|private_id/)
+test('文件和旧文档历史只显示名称及鉴权下载，到期后去掉下载按钮', () => {
+  for (const type of ['file', 'document'] as const) {
+    const common = { file_id: 'private_id', name: '合同.docx', size_bytes: 100,
+      mime_type: 'application/octet-stream', expires_at: Date.now() + 10000 }
+    const render = (expired: boolean) => renderToStaticMarkup(<PlazaChatMessages appName="助手" userName="我" running={false}
+      workspace="w" app="a" messages={[{ role: 'user', id: '1', content: '', attachments: [
+        type === 'file' ? { ...common, type, expired } : { ...common, type, expired, text_bytes: 33 },
+      ] }]} />)
+    const valid = render(false)
+    assert.match(valid, /下载 合同.docx/)
+    assert.doesNotMatch(valid, /private_id|<img|<iframe|href=/)
+    assert.match(render(true), /文件已过期/)
+    assert.doesNotMatch(render(true), /下载|private_id/)
+  }
 })
 
 test('广场通过加号展开附件菜单，未开放时仍能查看原因，上传满额或运行中禁止打开', () => {

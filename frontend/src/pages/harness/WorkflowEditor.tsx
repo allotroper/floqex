@@ -281,7 +281,7 @@ export function BindingForm({ draft, role, catalog, edit, close, save, position,
             summary={inputIssues ? inputIssues + ' 项待配置' : plan.rows.length + ' 项参数'}>
             <WorkflowInputMapping plan={plan} stage={stage} onDemand={onDemand} submitted={submitted} map={map}
               onImages={forward_images => update({ forward_images })}
-              onDocuments={forward_documents => update({ forward_documents })}
+              onFiles={forward_files => update({ forward_files, forward_documents: undefined })}
               changeConstant={(field, raw) => {
                 setConstants(new Map(constants).set(field.name, { type: field.type, raw }))
                 modified()
@@ -327,7 +327,7 @@ export function BindingForm({ draft, role, catalog, edit, close, save, position,
                     <small>手动调用有独立的输入映射，角色的调用参数不受影响。</small>
                     <WorkflowInputMapping plan={chatPlan} stage="manual" submitted={submitted} map={mapChat}
                       onImages={forward_images => updateChat({ forward_images })}
-                      onDocuments={forward_documents => updateChat({ forward_documents })}
+                      onFiles={forward_files => updateChat({ forward_files, forward_documents: undefined })}
                       changeConstant={(field, raw) => {
                         setChatConstants(new Map(chatConstants).set(field.name, { type: field.type, raw }))
                         modified()

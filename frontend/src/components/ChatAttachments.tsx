@@ -2,22 +2,21 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { ArrowLeft, ArrowRight, Download, FileText, ImagePlus, LoaderCircle, X } from 'lucide-react'
 import { createAttachmentDraft } from './attachmentDraft'
 import {
-  getChatImagesEnabled, imageFormats, imageHint, maxAttachments, readAttachment,
-  documentFile, documentName, documentTextError, type ChatDocument,
-  type ChatAttachment, type ChatImage,
+  getChatAttachmentSettings, imageFormats, imageHint, maxAttachments, readAttachment,
+  isImageFile, attachmentName, attachmentDownloadName, fileHint, type ChatAttachment, type ChatImage, type FileLimits,
 } from '@/api/chatAttachments'
 import PlazaDialog from '@/pages/PlazaDialog'
 import './chat-attachments.css'
 
-export function useDebugImageAccess(workspace?: string) {
-  const [access, setAccess] = useState<{ workspace: string; state: 'enabled' | 'disabled' | 'error' }>()
+export function useDebugAttachmentAccess(workspace?: string) {
+  const [access, setAccess] = useState<{ workspace: string; state: 'enabled' | 'disabled' | 'error'; fileLimits?: FileLimits }>()
   const [revision, setRevision] = useState(0)
   useEffect(() => {
     if (!workspace) return
     const request = new AbortController()
     const { signal } = request
-    getChatImagesEnabled(workspace, signal).then(enabled => {
-      if (!signal.aborted) setAccess({ workspace, state: enabled ? 'enabled' : 'disabled' })
+    getChatAttachmentSettings(workspace, signal).then(({ enabled, fileLimits }) => {
+      if (!signal.aborted) setAccess({ workspace, state: enabled ? 'enabled' : 'disabled', fileLimits })
     }).catch(() => {
       if (!signal.aborted) setAccess({ workspace, state: 'error' })
     })
@@ -32,10 +31,10 @@ export function useDebugImageAccess(workspace?: string) {
         setRevision(n => n + 1)
       }}>重试</button>
     </span> : null
-  return { enabled: state === 'enabled', notice }
+  return { enabled: state === 'enabled', fileLimits: state === 'enabled' ? access?.fileLimits : undefined, notice }
 }
 
-export function useAttachmentDraft(workspace: string, app: string, origin: 'debug' | 'plaza', active = true, visible = true) {
+export function useAttachmentDraft(workspace: string, app: string, origin: 'debug' | 'plaza', active = true, visible = true, fileLimits?: FileLimits) {
   const draft = useMemo(() => createAttachmentDraft(workspace, app, origin, active), [workspace, app, origin, active])
   const { rows, error, notice, checking, uploading } = useSyncExternalStore(draft.subscribe, draft.snapshot, draft.snapshot)
 
@@ -43,6 +42,7 @@ export function useAttachmentDraft(workspace: string, app: string, origin: 'debu
     draft.setVisible(visible)
     return () => draft.setVisible(false)
   }, [draft, visible])
+  useLayoutEffect(() => draft.setFileLimits(fileLimits), [draft, fileLimits])
 
   function dropZone(disabled: boolean, select: (files: File[]) => void = draft.append) {
     return {
@@ -63,9 +63,8 @@ export function useAttachmentDraft(workspace: string, app: string, origin: 'debu
   }
 
   const receipts = rows.flatMap(row => row.receipt ? [row.receipt] : [])
-  const limitError = documentTextError(receipts)
-  return { ...draft, rows, receipts, error, notice, checking, uploading, limitError, dropZone,
-    blocked: checking || uploading || !!error || !!limitError, retryAction: origin === 'plaza' ? '发送' : '运行' }
+  return { ...draft, rows, receipts, error, notice, checking, uploading, dropZone, fileLimits,
+    blocked: checking || uploading || !!error, retryAction: origin === 'plaza' ? '发送' : '运行' }
 }
 
 function Thumbnail({ src, label }: { src: string; label: string }) {
@@ -91,22 +90,27 @@ function DocumentSummary({ name, bytes, status }: { name: string; bytes: number;
   </div>
 }
 
-export default function ChatAttachments({ draft, disabled: busy, canAdd = true, previewOnly = false }: {
+export default function ChatAttachments({ draft, disabled: busy, canAdd = true, images = true, files = false, previewOnly = false, onFiles = draft.append }: {
   draft: ReturnType<typeof useAttachmentDraft>
   disabled: boolean
   canAdd?: boolean
+  images?: boolean
+  files?: boolean
   previewOnly?: boolean
+  onFiles?: (files: File[]) => void
 }) {
   const input = useRef<HTMLInputElement>(null)
   const disabled = busy || draft.checking
+  const max = files ? draft.fileLimits?.max_files ?? maxAttachments : maxAttachments
+  const hint = files ? fileHint(draft.fileLimits) : imageHint
   return <div className="ci-picker">
     {draft.rows.length > 0 && <div className="ci-strip">
       {draft.rows.map((row, index) => {
-        const doc = documentFile(row.file)
-        const number = '第 ' + (index + 1) + (doc ? ' 个文档' : ' 张图片')
+        const doc = !isImageFile(row.file)
+        const number = '第 ' + (index + 1) + (doc ? ' 个文件' : ' 张图片')
         return <div className={doc ? 'ci-draft ci-doc' : 'ci-draft'} key={row.id}>
-          {doc ? <DocumentSummary name={documentName(row.file.name)} bytes={row.file.size}
-            status={draft.uploading && !row.error && !row.receipt ? '上传并提取文字…' : undefined} /> :
+          {doc ? <DocumentSummary name={attachmentName(row.file.name)} bytes={row.file.size}
+            status={draft.uploading && !row.error && !row.receipt ? '正在检查或上传…' : undefined} /> :
             row.url && <Thumbnail src={row.url} label={number} />}
           <button type="button" className="ci-remove" aria-label={'移除' + number} title="移除" disabled={disabled}
             onClick={() => draft.remove(row)}><X size={13} /></button>
@@ -114,7 +118,12 @@ export default function ChatAttachments({ draft, disabled: busy, canAdd = true, 
             {draft.rows.length > 1 && <button type="button" aria-label={'前移' + number} disabled={disabled || index === 0}
               onClick={() => draft.move(index, index - 1)}><ArrowLeft size={13} /></button>}
             {draft.uploading && !row.error && !row.receipt
-              ? <LoaderCircle className="ci-spin" size={14} aria-label="上传中" /> : index + 1}
+              ? row.progress === undefined
+                ? <LoaderCircle className="ci-spin" size={14} aria-label="准备附件中" />
+                : <span className="ci-upload-percent" role="progressbar" aria-label={number + '上传进度'}
+                  aria-valuenow={row.progress} aria-valuetext={row.progress === 100 ? '已传输，等待服务端确认' : row.progress + '%'}
+                  title={row.progress === 100 ? '已传输，等待服务端确认' : undefined}>{row.progress}%</span>
+              : index + 1}
             {draft.rows.length > 1 && <button type="button" aria-label={'后移' + number} disabled={disabled || index === draft.rows.length - 1}
               onClick={() => draft.move(index, index + 1)}><ArrowRight size={13} /></button>}
           </div>
@@ -123,7 +132,7 @@ export default function ChatAttachments({ draft, disabled: busy, canAdd = true, 
     </div>}
     {draft.uploading && <div className="ci-progress" role="status">
       正在准备附件 {draft.receipts.length}/{draft.rows.length}
-      <button type="button" onClick={draft.cancel}>取消上传</button>
+      <button type="button" onClick={draft.cancel}>取消准备</button>
     </div>}
     {draft.checking && <div className="ci-progress" role="status">
       正在检查附件
@@ -131,17 +140,16 @@ export default function ChatAttachments({ draft, disabled: busy, canAdd = true, 
     </div>}
     {draft.notice && <div className="ci-hint" role="status">{draft.notice}</div>}
     {canAdd && !previewOnly && <>
-      <input ref={input} type="file" hidden multiple accept={imageFormats.join(',')} disabled={busy}
-        onChange={event => { void draft.append(Array.from(event.target.files ?? [])); event.target.value = '' }} />
-      <button type="button" className="ci-add" disabled={busy || draft.rows.length >= maxAttachments}
-        title={imageHint} onClick={() => input.current?.click()}><ImagePlus size={16} />添加图片</button>
-      <span className="ci-hint">{draft.rows.length ? draft.rows.length + ' / ' + maxAttachments : '可拖拽或粘贴，最多 4 张'}
+      <input ref={input} type="file" hidden multiple accept={!files && images ? imageFormats.join(',') : undefined} disabled={busy}
+        onChange={event => { void onFiles(Array.from(event.target.files ?? [])); event.target.value = '' }} />
+      <button type="button" className="ci-add" disabled={busy || draft.rows.length >= max}
+        title={hint} onClick={() => input.current?.click()}><ImagePlus size={16} />{files ? '添加文件' : '添加图片'}</button>
+      <span className="ci-hint" title={hint}>{draft.rows.length ? draft.rows.length + ' / ' + max : '可拖拽或粘贴，最多 ' + max + (files ? ' 个附件' : ' 张图片')}
         {!draft.uploading && draft.rows.length > draft.receipts.length && ' · 运行时上传'}</span>
     </>}
     {draft.rows.map((row, index) => row.error && <div role="alert" key={row.id}>
       第 {index + 1} 项 · {row.error} 再次点击「{draft.retryAction}」重试。
     </div>)}
-    {draft.limitError && <div role="alert">{draft.limitError}</div>}
     {draft.error && <div role="alert">{draft.error} <button type="button" onClick={draft.dismiss}>知道了</button></div>}
   </div>
 }
@@ -162,12 +170,12 @@ function useExpired(file: ChatAttachment) {
   return file.expired || expired || deadline <= Date.now()
 }
 
-function SavedDocument({ workspace, app, file }: { workspace: string; app: string; file: ChatDocument }) {
+function SavedDocument({ workspace, app, file }: { workspace: string; app: string; file: Exclude<ChatAttachment, ChatImage> }) {
   const unavailable = useExpired(file)
   const request = useRef<AbortController>()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  const name = documentName(file.name)
+  const name = attachmentName(file.name)
   useEffect(() => () => request.current?.abort(), [workspace, app, file.file_id, unavailable])
   async function download() {
     if (request.current || unavailable) return
@@ -182,7 +190,7 @@ function SavedDocument({ workspace, app, file }: { workspace: string; app: strin
       const url = URL.createObjectURL(blob)
       try {
         link.href = url
-        link.download = name
+      link.download = attachmentDownloadName(file.name)
         link.click()
       } finally {
         window.setTimeout(() => URL.revokeObjectURL(url), 1000)
@@ -249,7 +257,7 @@ export function AttachmentHistory({ workspace, app, attachments }: { workspace: 
   if (!attachments?.length) return null
   return <div className="ci-strip" aria-label="消息附件">{attachments.map((file, index) => {
     const key = workspace + ':' + app + ':' + file.file_id + ':' + index
-    return file.type === 'document'
+    return file.type !== 'image'
       ? <SavedDocument key={key} workspace={workspace} app={app} file={file} />
       : <SavedImage key={key} workspace={workspace} app={app} image={file} index={index} />
   })}

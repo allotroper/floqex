@@ -1,4 +1,4 @@
-import type { ImageRef } from './chatAttachments'
+import type { AttachmentRef } from './chatAttachments'
 import { canonical, parseValue } from './workflowValue'
 import { api, postStream, type ApiResponse } from './client'
 import type { ApiResponseSettings } from './apiManagement'
@@ -44,8 +44,21 @@ export function workflowNodeIconSrc(node: Pick<WorkflowNode, 'icon_svg' | 'icon_
   return url || undefined
 }
 
+export interface WorkflowAttachmentSource {
+  node_id: string
+  field: 'attachments' | 'images' | 'files'
+}
+
 export interface WorkflowNode extends ApiResponseSettings {
+  attachment_input?: boolean
+  attachment_source?: WorkflowAttachmentSource
+  image_source?: WorkflowAttachmentSource
+  file_source?: WorkflowAttachmentSource
+  receive_files?: boolean
   receive_documents?: boolean
+  operation?: FileReadOperation
+  include_images?: boolean
+  include_files?: boolean
   vision?: { enable?: boolean; source?: string; Enable?: boolean; Source?: string; [key: string]: unknown }
   id: string
   name: string
@@ -72,25 +85,349 @@ export interface WorkflowGraph {
   edges: WorkflowEdge[]
 }
 
-export function receivesTurnImages(node: WorkflowNode) {
-  const { vision } = node
-  return node.slug === 'llm' && (vision?.enable ?? vision?.Enable) === true &&
-    (vision?.source ?? vision?.Source) === 'turn.attachments'
+const fileOnlyOperation = { value: 'list', label: '提供文件引用', inputs: [] } as const
+
+export const fileReadOperations = [
+  { value: 'extract', label: '提取正文', inputs: [] },
+  { value: 'attachments', label: '读取附件', inputs: [] },
+  { value: 'images', label: '仅读取图片', inputs: ['ordinal'] },
+  fileOnlyOperation,
+  { value: 'read', label: '分段读取文本', inputs: ['file_id', 'filename', 'ordinal', 'all', 'offset', 'limit'] },
+  { value: 'search', label: '搜索文本', inputs: ['file_id', 'filename', 'ordinal', 'all', 'query', 'offset', 'limit'] },
+  { value: 'parse', label: '提取文档文字', inputs: ['file_id', 'filename', 'ordinal', 'all', 'query', 'offset', 'limit'] },
+] as const
+
+export type FileReadOperation = typeof fileReadOperations[number]['value']
+
+export function fileReadOperation(value?: string) {
+  return fileReadOperations.find(option => option.value === value) ?? fileOnlyOperation
 }
 
-export function setTurnImages(node: WorkflowNode, enable: boolean) {
-  const vision = { ...node.vision, enable, source: enable ? 'turn.attachments' : undefined }
-  delete vision.Enable
-  delete vision.Source
-  return { vision }
+export function fileReaderIncludes(node: WorkflowNode, output: 'images' | 'files'): boolean {
+  const operation = node.operation || 'list'
+  if (!fileReadOperations.some(item => item.value === operation)) return false
+  const configured = output === 'images' ? node.include_images : node.include_files
+  if (typeof configured === 'boolean') return configured
+  if (operation === 'extract' || operation === 'attachments') return true
+  return output === 'images' ? operation === 'images' : operation !== 'images'
+}
+
+export function fileExtractOutputs(node: WorkflowNode): WorkflowNodeOutput[] {
+  const outputs: WorkflowNodeOutput[] = []
+  if (fileReaderIncludes(node, 'files')) outputs.push({ name: 'text', type: 'array' })
+  if (fileReaderIncludes(node, 'images')) outputs.push({ name: 'images', type: 'array' })
+  return outputs
+}
+
+export function fileReaderMode(node: WorkflowNode): FileReadOperation {
+  return node.operation === 'attachments' || node.operation === 'images'
+    ? 'list' : fileReadOperation(node.operation).value
+}
+
+export type ReaderOutput = 'text' | 'images' | 'files'
+
+export function promptReaderReferences(prompt: unknown) {
+  return typeof prompt === 'string'
+    ? Array.from(prompt.matchAll(/\{\{([^{}.\s]+)\.(text|images|files)\}\}/g),
+        ([token, id, field]) => ({ token, id, field: field as ReaderOutput }))
+    : []
+}
+
+function providesAttachmentOutput(node: WorkflowNode, output: ReaderOutput) {
+  if (node.slug !== 'file_read' || (node.operation === 'extract' && output === 'files')) return false
+  return fileReaderIncludes(node, output === 'images' ? 'images' : 'files')
+}
+
+export function fileReaderName(names: Set<string>) {
+  let name = '文件读取'
+  let index = 2
+  while (names.has(name)) name = '文件读取 ' + index++
+  return name
+}
+
+export function attachmentStartSource(graph: WorkflowGraph): WorkflowAttachmentSource | undefined {
+  const start = graph.nodes.find(node => node.slug === 'start')
+  return start && { node_id: start.id, field: 'attachments' }
+}
+
+// Attachment references inform upstream choices and cycle checks only.
+// The canvas renders the explicit control edges in graph.edges.
+export function workflowAttachmentDependencies(graph: WorkflowGraph): WorkflowEdge[] {
+  return graph.nodes.flatMap(node => {
+    const parents = new Set(node.slug === 'file_read' && node.attachment_source
+      ? [node.attachment_source.node_id]
+      : node.slug === 'llm' ? promptReaderReferences(node.user_prompt)
+        .filter(ref => graph.nodes.some(source => source.id === ref.id && source.slug === 'file_read'))
+        .map(ref => ref.id) : [])
+    return Array.from(parents, from_node_id => ({ from_node_id, to_node_id: node.id }))
+  })
+}
+
+function workflowDependencyEdges(graph: WorkflowGraph) {
+  const known = new Set(graph.nodes.map(node => node.id))
+  const templateEdges = graph.nodes.flatMap(node => {
+    if (node.slug === 'start') return []
+    const refs = new Set<string>()
+    for (const text of [node.system_prompt, node.user_prompt, ...(node.inputs?.data ?? []).map(input => input.value)]) {
+      if (typeof text !== 'string') continue
+      for (const match of text.matchAll(/\{\{([^{}.]+)\.([^{}]+)\}\}/g)) refs.add(match[1])
+    }
+    if (node.slug === 'output_message') {
+      for (const field of node.return_fields ?? []) if (field.source === 'node' && field.node_id) refs.add(field.node_id)
+    }
+    return [...refs].flatMap(id => id !== node.id && known.has(id) ? [{ from_node_id: id, to_node_id: node.id }] : [])
+  })
+  return [...graph.edges, ...workflowAttachmentDependencies(graph), ...templateEdges]
+}
+
+function reachable(edges: WorkflowEdge[], from: string) {
+  const visited = new Set<string>()
+  const pending = [from]
+  while (pending.length) {
+    const id = pending.pop()!
+    if (visited.has(id)) continue
+    visited.add(id)
+    for (const edge of edges) {
+      if (edge.from_node_id === id && !visited.has(edge.to_node_id)) pending.push(edge.to_node_id)
+    }
+  }
+  return visited
+}
+
+export function createsWorkflowCycle(graph: WorkflowGraph, from: string, to: string) {
+  return reachable(workflowDependencyEdges(graph), to).has(from)
+}
+
+function referenceableNodeID(id: string) {
+  return !!id && !/[.{}\s\p{Cc}]/u.test(id)
+}
+
+export function hasAttachmentInput(graph: WorkflowGraph, node: WorkflowNode) {
+  const start = graph.nodes.find(item => item.id === node.attachment_source?.node_id)
+  return node.attachment_source?.field === 'attachments' && start?.slug === 'start' && referenceableNodeID(start.id) && start.attachment_input === true
+}
+
+export function attachmentReaderChoices(graph: WorkflowGraph, target: string, output: ReaderOutput) {
+  const downstream = reachable(workflowDependencyEdges(graph), target)
+  return graph.nodes.filter(node => node.slug === 'file_read' && referenceableNodeID(node.id) && hasAttachmentInput(graph, node) &&
+    providesAttachmentOutput(node, output) && !downstream.has(node.id))
+}
+
+export function workflowAttachmentCapabilities(graph: WorkflowGraph) {
+  const readers = graph.nodes.filter(node => node.slug === 'file_read' && hasAttachmentInput(graph, node))
+  return {
+    images: readers.some(node => providesAttachmentOutput(node, 'images')),
+    files: readers.some(node => fileReaderIncludes(node, 'files')),
+  }
+}
+
+export function workflowAttachmentError(graph: WorkflowGraph) {
+  for (const node of graph.nodes) {
+    if (node.slug === 'file_read' && !hasAttachmentInput(graph, node)) {
+      return '「' + node.name + '」的附件来源无效，请选择开始节点的附件。'
+    }
+    if (node.slug === 'file_read' &&
+      !fileReadOperations.some(option => option.value === (node.operation || 'list'))) {
+      return '「' + node.name + '」的文件处理方式无效。'
+    }
+    if (node.slug === 'file_read' && !fileReaderIncludes(node, 'images') && !fileReaderIncludes(node, 'files')) {
+      return '「' + node.name + '」至少需要勾选图片或文件。'
+    }
+    if (node.slug !== 'llm') continue
+    const sources = { images: new Set<string>(), files: new Set<string>() }
+    for (const { id, field } of promptReaderReferences(node.user_prompt)) {
+      const source = graph.nodes.find(item => item.id === id)
+      if (source && source.slug !== 'file_read') continue
+      if (!attachmentReaderChoices(graph, node.id, field).some(reader => reader.id === id)) {
+        return '「' + node.name + '」的用户提示词引用了无效的附件变量：' + id + '.' + field
+      }
+      if (field !== 'text') sources[field].add(id)
+    }
+    if (sources.images.size > 1 || sources.files.size > 1) {
+      return '「' + node.name + '」的 images 和 files 各只能引用一个文件读取节点。'
+    }
+  }
+  return ''
+}
+
+const generatedReaderID = /^a77ac001-0000-4000-8000-[0-9a-f]{12}$/
+const readerInputTypes = { file_id: 'string', filename: 'string', ordinal: 'int', all: 'bool', offset: 'int', limit: 'int', query: 'string' }
+const readerOutputTypes = { files: 'array', images: 'array', result: 'object', results: 'array', text: 'string' }
+
+function untouchedReaderFields(fields: WorkflowNode['inputs'] | WorkflowNode['outputs'], types: Record<string, string>) {
+  if (!fields) return true
+  const rows = fields.data ?? []
+  if (Object.keys(fields).some(key => key !== 'data')) return false
+  const names = new Set<string>()
+  return rows.every(field => {
+    if (!Object.prototype.hasOwnProperty.call(types, field.name) || types[field.name] !== field.type ||
+      names.has(field.name) || field.required || field.value != null ||
+      Object.keys(field).some(key => !['name', 'type', 'required', 'value'].includes(key))) return false
+    names.add(field.name)
+    return true
+  })
+}
+
+function wasGeneratedReader(node: WorkflowNode | undefined, name: string, operation: 'images' | 'list'): node is WorkflowNode {
+  if (!node || node.slug !== 'file_read' || node.operation !== operation || !generatedReaderID.test(node.id) ||
+    node.name !== name || node.description ||
+    Object.keys(node).some(key => !['id', 'name', 'slug', 'operation', 'description', 'required', 'attachment_source',
+      'position', 'icon_url', 'icon_svg', 'inputs', 'outputs'].includes(key))) return false
+  return untouchedReaderFields(node.inputs, { ...readerInputTypes, before: 'string' }) &&
+    untouchedReaderFields(node.outputs, readerOutputTypes)
+}
+
+function referencesEitherReader(value: unknown, imageID: string, fileID: string): boolean {
+  if (typeof value === 'string') return value.includes(imageID) || value.includes(fileID)
+  return !!value && typeof value === 'object' && Object.entries(value).some(([key, field]) =>
+    referencesEitherReader(key, imageID, fileID) || referencesEitherReader(field, imageID, fileID))
+}
+
+function inGeneratedPosition(node: WorkflowNode, owner: WorkflowNode, file: boolean) {
+  if (!node.position || !owner.position) return false
+  const x = Math.max(40, owner.position.x - 120)
+  const dy = node.position.y - owner.position.y
+  return (node.position.x === x || (file && node.position.x === x + 260)) && dy >= 160 && dy % 160 === 0
+}
+
+function mergeGeneratedAttachmentReaders(graph: WorkflowGraph): WorkflowGraph {
+  const byID = new Map(graph.nodes.map(node => [node.id, node]))
+  if (byID.size !== graph.nodes.length) return graph
+  const replacements = new Map<string, WorkflowNode>()
+  const removed = new Set<string>()
+  const names = new Set(graph.nodes.map(node => node.name))
+  for (const model of graph.nodes) {
+    if (model.slug !== 'llm' || model.image_source?.field !== 'images' || model.file_source?.field !== 'files') continue
+    const image = byID.get(model.image_source.node_id)
+    const file = byID.get(model.file_source.node_id)
+    if (!wasGeneratedReader(image, model.name + ' · 读取图片', 'images') ||
+      !wasGeneratedReader(file, model.name + ' · 列出文件', 'list') ||
+      !inGeneratedPosition(image, model, false) || !inGeneratedPosition(file, model, true) ||
+      image.icon_svg !== file.icon_svg || image.icon_url !== file.icon_url ||
+      image.attachment_source?.field !== 'attachments' || file.attachment_source?.field !== 'attachments' ||
+      image.attachment_source.node_id !== file.attachment_source.node_id ||
+      byID.get(image.attachment_source.node_id)?.slug !== 'start') continue
+    if (graph.edges.some(edge => [image.id, file.id].some(id => edge.from_node_id === id || edge.to_node_id === id))) continue
+    const { image_source: imageSource, file_source: fileSource, ...owner } = model
+    if (referencesEitherReader(owner, image.id, file.id) || graph.nodes.some(node => {
+      if (node.id === model.id) return false
+      if (node.id === image.id || node.id === file.id) {
+        const { id: _id, ...reader } = node
+        return referencesEitherReader(reader, image.id, file.id)
+      }
+      return referencesEitherReader(node, image.id, file.id)
+    })) continue
+    const name = fileReaderName(names)
+    names.add(name)
+    replacements.set(image.id, { ...image, name, operation: 'attachments' })
+    replacements.set(model.id, { ...model, image_source: imageSource, file_source: { ...fileSource, node_id: image.id } })
+    removed.add(file.id)
+  }
+  return removed.size ? { ...graph, nodes: graph.nodes.filter(node => !removed.has(node.id))
+    .map(node => replacements.get(node.id) ?? node) } : graph
+}
+
+export function migrateWorkflowAttachments(graph: WorkflowGraph, readerTemplate?: WorkflowNode): WorkflowGraph {
+  const source = attachmentStartSource(graph)
+  const working = mergeGeneratedAttachmentReaders(graph)
+  const taken = new Set(graph.nodes.map(node => node.id))
+  const names = new Set(working.nodes.map(node => node.name))
+  const generated: WorkflowNode[] = []
+  const occupied = working.nodes.flatMap(node => node.position ? [node.position] : [])
+  let nextID = 1
+  const readerID = () => 'a77ac001-0000-4000-8000-' + (nextID++).toString(16).padStart(12, '0')
+  function addReader(target: WorkflowNode, operation: 'attachments' | 'images' | 'list') {
+    let id = readerID()
+    while (taken.has(id)) id = readerID()
+    taken.add(id)
+    const position = {
+      x: Math.max(40, (target.position?.x ?? 160) - 120),
+      y: (target.position?.y ?? 100) + 160,
+    }
+    while (occupied.some(p => Math.abs(p.x - position.x) < 240 && Math.abs(p.y - position.y) < 145)) position.y += 160
+    occupied.push(position)
+    const name = fileReaderName(names)
+    names.add(name)
+    generated.push({
+      icon_url: readerTemplate?.icon_url, icon_svg: readerTemplate?.icon_svg,
+      inputs: { data: Object.entries(readerInputTypes).map(([name, type]) => ({ name, type })) },
+      outputs: { data: Object.entries(readerOutputTypes).map(([name, type]) => ({ name, type })) },
+      id, name, description: '', slug: 'file_read', operation, attachment_source: source, position,
+    })
+    return id
+  }
+  let changed = false
+  const nodes = working.nodes.map(node => {
+    if (node.slug === 'start' && node.attachment_input !== true) {
+      changed = true
+      return { ...node, attachment_input: true }
+    }
+    if (node.slug === 'file_read' && ('required' in node || (!node.attachment_source && source))) {
+      changed = true
+      const reader: WorkflowNode = { ...node, attachment_source: node.attachment_source ?? source }
+      delete reader.required
+      return reader
+    }
+    if (node.slug !== 'llm') return node
+    const { vision } = node
+    const fromTurn = (vision?.source ?? vision?.Source) === 'turn.attachments'
+    const oldImages = fromTurn && (vision?.enable ?? vision?.Enable) === true
+    const oldFiles = (node.receive_files ?? node.receive_documents) === true
+    if (!fromTurn && node.receive_files === undefined && node.receive_documents === undefined &&
+      !node.image_source && !node.file_source) return node
+    changed = true
+    const migrated = { ...node }
+    if (fromTurn) {
+      const remaining = { ...vision }
+      delete remaining.enable
+      delete remaining.Enable
+      delete remaining.source
+      delete remaining.Source
+      migrated.vision = Object.keys(remaining).length ? remaining : undefined
+    }
+    delete migrated.receive_files
+    delete migrated.receive_documents
+    const existing = promptReaderReferences(migrated.user_prompt).filter(ref =>
+      working.nodes.some(reader => reader.id === ref.id && providesAttachmentOutput(reader, ref.field)))
+    const addImages = source && oldImages && !migrated.image_source && !existing.some(ref => ref.field === 'images')
+    const addFiles = source && oldFiles && !migrated.file_source && !existing.some(ref => ref.field === 'files')
+    if (addImages || addFiles) {
+      const node_id = addReader(node, addImages && addFiles ? 'attachments' : addImages ? 'images' : 'list')
+      if (addImages) migrated.image_source = { node_id, field: 'images' }
+      if (addFiles) migrated.file_source = { node_id, field: 'files' }
+    }
+    let prompt = typeof migrated.user_prompt === 'string' ? migrated.user_prompt : ''
+    for (const [field, legacy] of [['images', migrated.image_source], ['files', migrated.file_source]] as const) {
+      if (!legacy || legacy.field !== field || !referenceableNodeID(legacy.node_id)) continue
+      if (existing.some(ref => ref.field === field)) continue
+      const token = '{{' + legacy.node_id + '.' + field + '}}'
+      prompt += (prompt ? '\n' : '') + token
+    }
+    if (prompt) migrated.user_prompt = prompt
+    delete migrated.image_source
+    delete migrated.file_source
+    return migrated
+  })
+  return changed ? { ...working, nodes: [...nodes, ...generated] } : working
 }
 
 export function sameAttachmentNodes(before: WorkflowGraph, after?: WorkflowGraph) {
-  const access = (graph: WorkflowGraph) => graph.nodes
-    .filter(node => receivesTurnImages(node) || (node.slug === 'llm' && node.receive_documents))
-    .map(node => [node.id, receivesTurnImages(node), !!node.receive_documents] as const)
-    .sort(([a], [b]) => a.localeCompare(b))
-  return !!after && JSON.stringify(access(before)) === JSON.stringify(access(after))
+  const ref = (source?: WorkflowAttachmentSource) => source ? [source.node_id, source.field] : undefined
+  const access = (graph: WorkflowGraph) => graph.nodes.flatMap((node): [string, unknown][] => {
+    if (node.slug === 'start') return [[node.id, ['start', node.attachment_input === true]]]
+    if (node.slug === 'file_read') return [[node.id, [fileReadOperation(node.operation).value, node.include_images,
+      node.include_files, ref(node.attachment_source)]]]
+    if (node.slug === 'llm') {
+      const tokens = promptReaderReferences(node.user_prompt)
+        .filter(ref => graph.nodes.some(source => source.id === ref.id && source.slug === 'file_read'))
+        .map(ref => ref.token)
+      if (tokens.length) return [[node.id, tokens]]
+    }
+    return []
+  }).sort(([a], [b]) => a.localeCompare(b))
+  return !!after && !after.nodes.some(node => node.slug === 'llm' &&
+    ('image_source' in node || 'file_source' in node)) &&
+    JSON.stringify(access(before)) === JSON.stringify(access(after))
 }
 
 export function migrateLegacyStartNodeFields(graph: WorkflowGraph): WorkflowGraph {
@@ -167,7 +504,9 @@ export function typedReturnFields(graph: WorkflowGraph): WorkflowGraph {
         names.add(name)
         if (field.source === 'node') {
           const upstream = graph.nodes.find(n => n.id === field.node_id)
-          const params = upstream?.slug === 'start' ? upstream.inputs?.data : upstream?.outputs?.data
+          const params = upstream?.slug === 'file_read' && upstream.operation === 'extract'
+            ? fileExtractOutputs(upstream)
+            : upstream?.slug === 'start' ? upstream.inputs?.data : upstream?.outputs?.data
           if (!params?.some(o => o.name === field.field && (o.type || 'string') === type)) {
             throw new Error('返回字段「' + name + '」的来源无效，请检查上游字段和类型')
           }
@@ -245,7 +584,7 @@ export const workflowApi = {
   getNodeObjects: () =>
     api.get<ApiResponse<WorkflowNode[]>>(`/v1/workflows/node-objects`),
 
-  runWorkflow: (workspaceId: string, appId: string, inputs: Record<string, unknown>, attachments?: ImageRef[]) =>
+  runWorkflow: (workspaceId: string, appId: string, inputs: Record<string, unknown>, attachments?: AttachmentRef[]) =>
     postStream(`/v1/workspace/${workspaceId}/apps/${appId}/workflows/draws/run`, { inputs, attachments }),
 
   stopWorkflowRun: (workspaceId: string, appId: string, runId: string) =>

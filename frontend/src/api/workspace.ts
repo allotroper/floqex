@@ -1,4 +1,4 @@
-import type { ChatAttachment, AttachmentRef } from './chatAttachments'
+import type { ChatAttachment, AttachmentRef, FileLimits } from './chatAttachments'
 import { api, postStream, type ApiResponse } from './client'
 
 export type AgentMode = 'harness' | 'workflow'
@@ -42,7 +42,9 @@ export interface AppReleaseInfo {
 export interface ReleasedApp extends App {
   chat_images_enabled?: boolean
   accepts_images?: boolean
+  accepts_files?: boolean
   accepts_documents?: boolean
+  file_limits?: FileLimits
   app_id: string
   mode: string
   execution_mode?: string

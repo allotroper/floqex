@@ -107,8 +107,8 @@ export function ImageAccessFields({ source, draft, change }: {
 }) {
   return <>
     <p>{source === 'environment' ? '当前沿用环境变量。修改开关或适用范围并保存后，将由后台管理。' : '开关和适用范围由后台管理。'}保存后立即生效，无需重启。</p>
-    <Toggle title="启用图片和广场文档输入" id="chat-images-enabled" value={draft.enabled}
-      hint="允许工作流和智能体接收图片，并允许广场用户发送文档。应用需配置接收相应附件并发布。关闭后停止接收新附件，已有附件仍按保留期限清理。"
+    <Toggle title="启用图片和文件输入" id="chat-images-enabled" value={draft.enabled}
+      hint="广场、调试和外部 API 均可上传文件。模型按需调用工具读取，上传成功不代表格式可解析。应用需配置接收相应附件并发布。关闭后停止接收新附件，已有附件仍按保留期限清理。"
       change={enabled => change({ ...draft, enabled })} />
     <div className="image-scope" id="chat-images-scope" tabIndex={-1}>
       <div className="image-scope-heading">

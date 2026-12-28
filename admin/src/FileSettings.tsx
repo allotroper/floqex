@@ -4,10 +4,18 @@ import { ApiError, errorText, filesApi, type FilePolicy, type FilePolicyInput } 
 import { accessChanged, imageAccess, ImageAccessFields, scopeError, type ImageAccess } from './ImageAccess'
 import { LoadState, Message, useNotice } from './ui'
 
-export function fileSettingsInput(current: FilePolicy, maxSize: string, chunkSize: string, retention: string, access: ImageAccess): FilePolicyInput | undefined {
+const MiB = 1024 * 1024
+
+export function fileSettingsInput(current: FilePolicy, maxSize: string, chunkSize: string, retention: string, access: ImageAccess, single?: string, total?: string): FilePolicyInput | undefined {
   if (scopeError(access)) return
   if (!/^\d+$/.test(retention) || !Number.isSafeInteger(Number(retention)) || Number(retention) < 1) return
+  const limits = single === undefined && total === undefined ? undefined : {
+    max_bytes: Number(single) * MiB, max_total_bytes: Number(total) * MiB, max_files: 4,
+  }
+  if (limits && (!Number.isInteger(Number(single)) || !Number.isInteger(Number(total)) ||
+    Number(single) < 1 || Number(single) > 100 || Number(total) < Math.max(12, Number(single)) || Number(total) > 400)) return
   const input = {
+    ...(limits && { file_limits: limits }),
     revision: current.revision,
     max_file_size_mb: Number(maxSize),
     chunk_size_mb: Number(chunkSize),
@@ -39,6 +47,8 @@ export default function FileSettings() {
   const [current, setCurrent] = useState<FilePolicy>()
   const [maxSize, setMaxSize] = useState('')
   const [chunkSize, setChunkSize] = useState('')
+  const [single, setSingle] = useState('')
+  const [total, setTotal] = useState('')
   const [retention, setRetention] = useState('')
   const [access, setAccess] = useState<ImageAccess>()
   const [reload, setReload] = useState(0)
@@ -57,6 +67,8 @@ export default function FileSettings() {
     setAccess(imageAccess(policy))
     setMaxSize(String(policy.max_file_size_mb))
     setChunkSize(String(policy.chunk_size_mb))
+    setSingle(String((policy.file_limits?.max_bytes ?? 20 * MiB) / MiB))
+    setTotal(String((policy.file_limits?.max_total_bytes ?? 50 * MiB) / MiB))
     setRetention(String(policy.chat_image_retention_days))
     setConflict(false)
   }
@@ -76,14 +88,16 @@ export default function FileSettings() {
   if (!current || !access) return <LoadState error={error} retry={refresh} />
 
   const changed = Number(maxSize) !== current.max_file_size_mb || Number(chunkSize) !== current.chunk_size_mb ||
+    Number(single) * MiB !== (current.file_limits?.max_bytes ?? 20 * MiB) ||
+    Number(total) * MiB !== (current.file_limits?.max_total_bytes ?? 50 * MiB) ||
     Number(retention) !== current.chat_image_retention_days || accessChanged(current, access)
 
   async function submit(event: FormEvent) {
     event.preventDefault()
     if (!current || !access || !changed || busy || conflict || scopeError(access)) return
-    const input = fileSettingsInput(current, maxSize, chunkSize, retention, access)
+    const input = fileSettingsInput(current, maxSize, chunkSize, retention, access, single, total)
     if (!input) {
-      setError('附件保留天数必须为正整数。')
+      setError('请检查保留天数和文件容量，每轮总量应不小于单个文件上限。')
       return
     }
     setBusy(true)
@@ -129,14 +143,36 @@ export default function FileSettings() {
         </div>
       </section>
       <section className="panel file-policy image-policy">
-        <h2><Images />对话图片与文档</h2>
+        <h2><Images />对话图片与文件</h2>
         <ImageAccessFields key={current.revision} source={current.chat_images_source} draft={access} change={setAccess} />
+        <div className="policy-row">
+          <div>
+            <label htmlFor="chat-file-size">单个文件上限</label>
+            <small id="chat-file-hint">可设为 1 至 100 MiB。图片仍限每张 5 MiB、2000 万像素。</small>
+          </div>
+          <div className="policy-input">
+            <input id="chat-file-size" aria-describedby="chat-file-hint" type="number" required min={1} max={100} step={1}
+              value={single} onChange={event => setSingle(event.target.value)} />
+            <span>MiB</span>
+          </div>
+        </div>
+        <div className="policy-row">
+          <div>
+            <label htmlFor="chat-total-size">每轮附件总量</label>
+            <small id="chat-total-hint">可设为 12 至 400 MiB，每轮最多 4 个附件，图片合计限 12 MiB。</small>
+          </div>
+          <div className="policy-input">
+            <input id="chat-total-size" aria-describedby="chat-total-hint" type="number" required min={12} max={400} step={1}
+              value={total} onChange={event => setTotal(event.target.value)} />
+            <span>MiB</span>
+          </div>
+        </div>
         <ImageRetention days={retention} onChange={setRetention} />
       </section>
-      <Message>{error}</Message>
+      <Message>{error || (Number(total) < Number(single) ? '每轮附件总量应不小于单个文件上限。' : '')}</Message>
       <div className="actions">
         {error && <button type="button" onClick={refresh}>重新加载设置</button>}
-        <button type="submit" className="primary" disabled={!changed || conflict || !!scopeError(access)}>{busy ? '处理中…' : '保存设置'}</button>
+        <button type="submit" className="primary" disabled={!changed || conflict || Number(total) < Number(single) || !!scopeError(access)}>{busy ? '处理中…' : '保存设置'}</button>
       </div>
     </fieldset>
   </form>

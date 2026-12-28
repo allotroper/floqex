@@ -58,7 +58,7 @@ test('指定工作空间时空列表和超过 500 个均阻止保存，旧 ID �
   assert.match(html, /无需重启/)
   assert.match(html, /移除工作空间 1900000000000000001/)
   assert.match(html, /role="switch"/)
-  assert.match(html, /允许广场用户发送文档/)
+  assert.match(html, /模型按需调用工具读取/)
   assert.match(html, /已有附件仍按保留期限清理/)
   const managed = renderToStaticMarkup(<ImageAccessFields source="admin" draft={imageAccess(global)} change={() => {}} />)
   assert.match(managed, /由后台管理/)
@@ -80,4 +80,12 @@ test('刷新时回显空间名称，已删除空间保留可移除的原 ID，�
   assert.deepEqual(fileSettingsInput(response, '20', '5', '30', { ...draft, enabled: false }), {
     ...base, chat_images_enabled: false, chat_images_workspaces: ids,
   })
+})
+
+test('对话文件容量独立于知识库上传，单个文件不能超过整轮总量', () => {
+  const input = (single: string, total: string) => fileSettingsInput(global, '20', '5', '30', imageAccess(global), single, total)
+  assert.deepEqual(input('30', '80')?.file_limits, { max_bytes: 30 * 1048576, max_total_bytes: 80 * 1048576, max_files: 4 })
+  assert.equal(input('30', '20'), undefined)
+  assert.equal(input('101', '120'), undefined)
+  assert.equal(input('0', '12'), undefined)
 })

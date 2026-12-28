@@ -42,6 +42,7 @@ export interface FilePolicy {
   revision: number
   max_file_size_mb: number
   chunk_size_mb: number
+  file_limits?: { max_bytes: number; max_total_bytes: number; max_files: number }
   chat_image_retention_days: number
   chat_images_enabled: boolean
   chat_images_workspaces: string[]
@@ -58,7 +59,7 @@ export type FilePolicyInput = Omit<FilePolicy, 'chat_images_source' | 'chat_imag
 
 export interface ManagedFile {
   id: string
-  type?: 'datasets' | 'image' | 'document'
+  type?: 'datasets' | 'image' | 'document' | 'file'
   origin?: 'debug' | 'plaza' | 'api'
   status?: 'pending' | 'bound'
   expires_at?: string

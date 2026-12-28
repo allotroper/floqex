@@ -10,12 +10,12 @@ import { LoadState, Message, useNotice } from './ui'
 
 const pageSize = 20
 const images = ['png', 'jpg', 'jpeg', 'tif', 'tiff', 'bmp', 'webp']
-const extensions = ['pdf', 'doc', 'docx', 'pptx', 'xlsx', 'csv', 'txt', 'md', 'markdown', ...images]
+const extensions = ['pdf', 'doc', 'docx', 'pptx', 'xlsx', 'csv', 'txt', 'md', 'markdown', 'json', 'log', 'zip', ...images]
 const formatOptions = [
   { value: '', label: '全部格式' },
   ...extensions.map(value => ({ value, label: value.toUpperCase() })),
 ]
-const fileTypes = { datasets: '知识库文件', image: '对话图片', document: '对话文档' }
+const fileTypes = { datasets: '知识库文件', image: '对话图片', document: '对话文档', file: '对话文件' }
 const typeOptions = [
   { value: '', label: '全部类型' },
   ...Object.entries(fileTypes).map(([value, label]) => ({ value, label })),

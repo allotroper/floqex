@@ -20,7 +20,7 @@ test('文件类型与格式、工作空间、关键词可同时筛选，默认�
     keyword: '资料 & 设计', type: '', extension: 'pdf', archived: false, page: 2,
   }
   assert.equal(fileListParams(query).has('type'), false)
-  for (const type of ['datasets', 'image', 'document']) {
+  for (const type of ['datasets', 'image', 'document', 'file']) {
     assert.deepEqual(Object.fromEntries(fileListParams({ ...query, type })), {
       page: '2', per_page: '20', archived: 'false', workspace_id: file.workspace_id,
       keyword: query.keyword, extension: 'pdf', type,

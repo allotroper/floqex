@@ -81,14 +81,17 @@ func runWorkflow(ctx context.Context, db *gorm.DB, p apikey.Principal, appID str
 	}
 	run := workflowRun(&req)
 	if len(in.Attachments) > 0 {
-		if !start.AcceptsImages {
+		if in.Attachments.HasImages() && !start.AcceptsImages {
 			return Answer{}, InputError("该工作流没有配置图片输入")
+		}
+		if in.Attachments.HasFiles() && !start.AcceptsFiles {
+			return Answer{}, InputError("该工作流没有配置文件输入")
 		}
 		in.Attachments, err = attachments.Prepare(ctx, db, run.Scope, req.RequestID, req.Digest, in.Attachments)
 		if err != nil {
 			return Answer{}, err
 		}
-		if err = workflowruntime.BindImages(db, graph, p.WorkspaceID, workflowruntime.ImageLoader(db, run, "")); err != nil {
+		if err = workflowruntime.BindTurnAttachments(db, graph, run, in.Attachments); err != nil {
 			return Answer{}, err
 		}
 	}

@@ -16,6 +16,7 @@ import (
 	deepmemory "github.com/allotroper/floqex/api/library/deepcore/memory"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/code"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/file_read"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/intent_recognition"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/knowledge_base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
@@ -48,7 +49,7 @@ func LoadGraph(release core_app_release.CoreAppRelease) (*workflow.Graph, error)
 
 func decode(release core_app_release.CoreAppRelease) (snapshot, error) {
 	g, err := LoadGraph(release)
-	if err != nil || g.ValidateReturnFields() != nil {
+	if err != nil || g.ValidateReturnFields() != nil || g.ValidateAttachmentSources() != nil {
 		return snapshot{}, ErrConfiguration
 	}
 	entry, err := PublishedStart(*release.OverrideConfigs)
@@ -57,6 +58,7 @@ func decode(release core_app_release.CoreAppRelease) (snapshot, error) {
 	}
 	s := snapshot{graph: g, start: entry}
 	s.spec.AcceptsImages = AcceptsImages(g)
+	s.spec.AcceptsFiles = AcceptsFiles(g)
 	s.spec.AcceptsDocuments = AcceptsDocuments(g)
 	s.spec.Inputs = []Field{}
 	s.spec.Outputs = []Field{}
@@ -66,7 +68,7 @@ func decode(release core_app_release.CoreAppRelease) (snapshot, error) {
 	output := false
 	for _, node := range g.Nodes {
 		switch n := node.(type) {
-		case *start.Node, *llm.Node, *memory_read.Node, *intent_recognition.Node:
+		case *start.Node, *llm.Node, *memory_read.Node, *intent_recognition.Node, *file_read.Node:
 		case *code.Node:
 			// The sandbox has no network or writable host volumes. Legacy
 			// executable source controlled through inputs is never accepted.
@@ -237,10 +239,10 @@ func Prepare(db *gorm.DB, release core_app_release.CoreAppRelease, in Request) (
 }
 
 func (s snapshot) bind(db *gorm.DB, in Request, scope string) error {
-	if err := BindImages(db, s.graph, in.WorkspaceID, in.LoadImages); err != nil {
+	if err := bindImages(db, s.graph, in.WorkspaceID, in.ImageAccess, in.LoadImages); err != nil {
 		return err
 	}
-	if err := BindDocuments(s.graph, in.LoadDocuments); err != nil {
+	if err := BindFiles(s.graph, in.LoadFiles); err != nil {
 		return err
 	}
 	inputs, err := s.start.customInputs(in.Inputs)

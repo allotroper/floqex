@@ -14,6 +14,7 @@ import (
 )
 
 type input struct {
+	FileLimits             json.RawMessage `json:"file_limits"`
 	ChatImagesEnabled      json.RawMessage `json:"chat_images_enabled"`
 	ChatImagesWorkspaces   json.RawMessage `json:"chat_images_workspaces"`
 	ChatImageRetentionDays json.RawMessage `json:"chat_image_retention_days"`
@@ -41,6 +42,10 @@ func SaveSystem(c *gin.Context) {
 		return
 	}
 	settings := policy.Settings{Revision: *req.Revision, Limits: req.Limits, ChatImageRetentionDays: days}
+	if req.FileLimits != nil && (json.Unmarshal(req.FileLimits, &settings.FileLimits) != nil || settings.FileLimits == nil || !settings.FileLimits.ValidChat()) {
+		response.Error(c, policy.ErrChatLimits)
+		return
+	}
 	if req.ChatImagesEnabled != nil || req.ChatImagesWorkspaces != nil {
 		if json.Unmarshal(req.ChatImagesEnabled, &settings.ChatImagesEnabled) != nil || settings.ChatImagesEnabled == nil ||
 			json.Unmarshal(req.ChatImagesWorkspaces, &settings.ChatImagesWorkspaces) != nil || settings.ChatImagesWorkspaces == nil {
@@ -64,7 +69,7 @@ func SaveWorkspace(c *gin.Context) {
 		response.Error(c, errors.New("请确认文件设置和版本信息"))
 		return
 	}
-	if req.ChatImagesEnabled != nil || req.ChatImagesWorkspaces != nil {
+	if req.FileLimits != nil || req.ChatImagesEnabled != nil || req.ChatImagesWorkspaces != nil {
 		response.Abort403(c, "仅平台管理员可修改对话附件设置")
 		return
 	}
@@ -83,7 +88,7 @@ func reply(c *gin.Context, data any, err error) {
 		c.AbortWithStatusJSON(http.StatusConflict, gin.H{"status": 1, "code": "SETTINGS_CONFLICT", "message": err.Error()})
 	case errors.Is(err, policy.ErrForbidden):
 		response.Abort403(c)
-	case errors.Is(err, policy.ErrImageAccess), errors.Is(err, policy.ErrImageScope), errors.Is(err, policy.ErrRetention), errors.Is(err, policy.ErrInvalid), errors.Is(err, policy.ErrAboveSystem):
+	case errors.Is(err, policy.ErrChatLimits), errors.Is(err, policy.ErrImageAccess), errors.Is(err, policy.ErrImageScope), errors.Is(err, policy.ErrRetention), errors.Is(err, policy.ErrInvalid), errors.Is(err, policy.ErrAboveSystem):
 		response.Error(c, err)
 	default:
 		response.Abort500(c, "暂时无法读取或保存文件设置，请稍后重试")

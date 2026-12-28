@@ -59,14 +59,16 @@ func WorkflowCatalog(db *gorm.DB, s harness.Scope) ([]WorkflowItem, error) {
 }
 
 type ManualWorkflow struct {
-	AcceptsDocuments bool       `json:"accepts_documents,omitempty"`
-	AcceptsImages    bool       `json:"accepts_images,omitempty"`
-	BindingID        string     `json:"binding_id"`
-	Name             string     `json:"name"`
-	Description      string     `json:"description"`
-	Mode             string     `json:"mode"`
-	AllowSwitch      bool       `json:"allow_switch"`
-	Inputs           []wf.Field `json:"inputs"`
+	FileLimits       *attachments.FileLimits `json:"file_limits,omitempty"`
+	AcceptsFiles     bool                    `json:"accepts_files,omitempty"`
+	AcceptsDocuments bool                    `json:"accepts_documents,omitempty"`
+	AcceptsImages    bool                    `json:"accepts_images,omitempty"`
+	BindingID        string                  `json:"binding_id"`
+	Name             string                  `json:"name"`
+	Description      string                  `json:"description"`
+	Mode             string                  `json:"mode"`
+	AllowSwitch      bool                    `json:"allow_switch"`
+	Inputs           []wf.Field              `json:"inputs"`
 }
 
 // ManualWorkflows projects only the public fields of explicitly opened
@@ -84,11 +86,15 @@ func ManualWorkflows(db *gorm.DB, s harness.Scope) ([]ManualWorkflow, error) {
 	v := workflowValidator{db: db, workspace: s.WorkspaceID, phase: workflowRun, specs: make(map[[2]string]wf.Spec), ids: make(map[string]bool)}
 	prior := make(map[string]wf.Spec)
 	imagesEnabled := attachments.Enabled(db, s.WorkspaceID)
-	preImages, preDocs := false, false
+	var limits *attachments.FileLimits
+	if imagesEnabled {
+		limits = attachments.LimitsForFiles(db)
+	}
+	preImages, preFiles := false, false
 	for _, list := range [][]WorkflowBinding{c.Workflows.Pre, c.RootRole.Workflows.Pre} {
 		for _, b := range list {
 			preImages = preImages || b.ForwardImages
-			preDocs = preDocs || b.ForwardDocuments
+			preFiles = preFiles || b.ForwardsFiles()
 		}
 		if err := v.list(list, "pre", prior); err != nil {
 			return nil, err
@@ -108,8 +114,14 @@ func ManualWorkflows(db *gorm.DB, s harness.Scope) ([]ManualWorkflow, error) {
 		if b.Description == "" {
 			b.Description = spec.Description
 		}
+		var fileLimits *attachments.FileLimits
+		if b.ForwardsFiles() || preFiles || !b.AllowSwitch && b.Mode != "direct" && c.AcceptsFiles() {
+			fileLimits = limits
+		}
 		items = append(items, ManualWorkflow{
-			AcceptsDocuments: imagesEnabled && (b.ForwardDocuments || preDocs || !b.AllowSwitch && b.Mode != "direct" && c.AcceptsDocuments()),
+			FileLimits:       fileLimits,
+			AcceptsFiles:     fileLimits != nil,
+			AcceptsDocuments: fileLimits != nil,
 			AcceptsImages:    imagesEnabled && (b.ForwardImages || preImages || !b.AllowSwitch && b.Mode != "direct" && c.AcceptsImages()),
 			BindingID:        b.ID, Name: b.Name, Description: b.Description, Mode: b.Mode,
 			AllowSwitch: b.AllowSwitch, Inputs: WorkflowArguments(b, spec),

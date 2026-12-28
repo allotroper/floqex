@@ -1,10 +1,10 @@
 package nodes
 
 import (
-	"sync"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/code"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/conversation"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/file_read"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/intent_recognition"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/knowledge_base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
@@ -13,6 +13,7 @@ import (
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/message"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/output_message"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/start"
+	"sync"
 )
 
 var (
@@ -22,6 +23,11 @@ var (
 
 func GetNodeObjectBuiltInList() []base.WorkflowNode {
 	initOnce.Do(func() {
+		// An omitted operation in a saved graph retains the old listing behavior.
+		reader := file_read.Create()
+		reader.Operation = file_read.OperationExtract
+		reader.Inputs = nil
+		reader.Outputs = reader.DeclaredOutputs()
 		nodeObjectBuiltInList = []base.WorkflowNode{
 			start.Create().Convert(),
 			llm.Create().Convert(),
@@ -32,6 +38,7 @@ func GetNodeObjectBuiltInList() []base.WorkflowNode {
 			intent_recognition.Create().Convert(),
 			memory_write.Create().Convert(),
 			memory_read.Create().Convert(),
+			reader.Convert(),
 			output_message.Create().Convert(),
 		}
 	})

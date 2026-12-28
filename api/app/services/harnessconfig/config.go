@@ -53,6 +53,8 @@ type Config struct {
 }
 
 type Role struct {
+	ReceiveFiles      *bool            `json:"receive_files,omitempty"`
+	AllowFileHistory  bool             `json:"allow_file_history,omitempty"`
 	ReceiveDocuments  bool             `json:"receive_documents,omitempty"`
 	ReceiveImages     bool             `json:"receive_images,omitempty"`
 	AllowImageHistory bool             `json:"allow_image_history,omitempty"`
@@ -439,22 +441,33 @@ func (c Config) AcceptsImages() bool {
 	return false
 }
 
-func (c Config) AcceptsDocuments() bool {
-	if c.RootRole.ReceiveDocuments {
+func (r Role) ReceivesFiles() bool {
+	if r.ReceiveFiles != nil {
+		return *r.ReceiveFiles
+	}
+	return r.ReceiveDocuments
+}
+
+// AcceptsFiles excludes manual workflows, which have their own intake.
+func (c Config) AcceptsFiles() bool {
+	if c.RootRole.ReceivesFiles() {
 		return true
 	}
 	for _, r := range c.Roles {
-		if r.ReceiveDocuments {
+		if r.ReceivesFiles() {
 			return true
 		}
 	}
 	for _, b := range c.workflowBindings(false) {
-		if b.ForwardDocuments {
+		if b.ForwardsFiles() {
 			return true
 		}
 	}
 	return false
 }
+
+// AcceptsDocuments preserves the old capability projection for existing clients.
+func (c Config) AcceptsDocuments() bool { return c.AcceptsFiles() }
 
 func (c Config) roleIndex() map[string]Role {
 	ids := map[string]Role{c.RootRole.ID: c.RootRole}

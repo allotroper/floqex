@@ -40,18 +40,18 @@ func taskSchema(description string, fields []wf.Field, bindings []cfg.WorkflowBi
 }
 
 func (a *agentState) branchTool(edge cfg.Delegation, target cfg.Role) llm.Tool {
-	images, docs := target.ReceiveImages, target.ReceiveDocuments
+	images, docs := target.ReceiveImages, target.ReceivesFiles()
 	names := make([]string, 0, len(edge.Workflows))
 	for _, b := range edge.Workflows {
 		names = append(names, b.Name)
 		images = images || b.ForwardImages
-		docs = docs || b.ForwardDocuments
+		docs = docs || b.ForwardsFiles()
 	}
 	if images && len(a.CurrentImages) > 0 {
 		edge.Description += " 分支可查看本轮图片。"
 	}
-	if docs && len(a.CurrentDocuments) > 0 {
-		edge.Description += " 分支可阅读本轮文档。"
+	if docs && len(a.currentFileIDs()) > 0 {
+		edge.Description += " 分支可访问本轮文件。"
 	}
 	fields := cfg.HandoffArguments(edge.Workflows, a.Flows.Specs)
 	return llm.Tool{

@@ -41,7 +41,7 @@ type Search struct {
 type Filter struct {
 	Search
 	WorkspaceID string `form:"workspace_id"`
-	Type        string `form:"type" binding:"omitempty,oneof=datasets image document"`
+	Type        string `form:"type" binding:"omitempty,oneof=datasets image document file"`
 	Extension   string `form:"extension" binding:"max=32"`
 	Archived    bool   `form:"archived"`
 }
@@ -107,7 +107,7 @@ func (m Manager) listRows(q Filter) *gorm.DB {
 		Where("status IN ? AND expires_at > ? AND deleted_at IS NULL AND size_bytes > 0",
 			[]string{attachment.Pending, attachment.Bound}, db.NowFunc().UTC()).
 		Where("(origin IN ('plaza', 'debug') AND actor_kind = 'user') OR (origin = 'api' AND actor_kind = 'key')").
-		Where("(kind = 'image' AND mime_type IN ('image/png', 'image/jpeg', 'image/webp')) OR (kind = 'document' AND origin = 'plaza' AND name <> '')")
+		Where("(kind = 'image' AND mime_type IN ('image/png', 'image/jpeg', 'image/webp')) OR (kind = 'file' AND name <> '') OR (kind = 'document' AND origin = 'plaza' AND name <> '')")
 	if q.Type != "" {
 		ranked = ranked.Where("kind = ?", q.Type)
 	}
@@ -139,7 +139,7 @@ func (m Manager) List(q Filter) (Page, error) {
 		query = query.Where("f.workspace_id = ?", q.WorkspaceID)
 	}
 	if extension := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(q.Extension)), "."); extension != "" {
-		query = query.Where("LOWER(f.extension) = ? OR (f.type = 'document' AND LOWER(f.name) LIKE ? ESCAPE '!')",
+		query = query.Where("LOWER(f.extension) = ? OR (f.type IN ('document','file') AND LOWER(f.name) LIKE ? ESCAPE '!')",
 			extension, "%."+escapeLike.Replace(extension))
 	}
 	if keyword := strings.TrimSpace(q.Keyword); keyword != "" {
@@ -168,7 +168,7 @@ func (m Manager) List(q Filter) (Page, error) {
 			continue
 		}
 		item.ID = "chat_" + item.ID
-		if item.Type == "document" {
+		if item.Type == "document" || item.Type == "file" {
 			item.Extension = strings.ToLower(strings.TrimPrefix(path.Ext(item.Name), "."))
 		}
 	}

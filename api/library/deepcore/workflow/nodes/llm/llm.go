@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	inferencePb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/app/services/skills"
 	modelbase "github.com/allotroper/floqex/api/library/deepcore/model_provider/base"
@@ -19,14 +20,16 @@ import (
 // ImageLoader is installed only on a disposable, authorized run graph.
 type ImageLoader func(context.Context) ([]*inferencePb.ImageInput, error)
 
-// DocumentLoader returns bounded, delimited user content for this invocation.
-type DocumentLoader func(context.Context) (string, error)
-
 type Node struct {
-	LoadImages    ImageLoader    `json:"-"`
-	LoadDocuments DocumentLoader `json:"-"`
+	ImageSource  *base.AttachmentSource         `json:"image_source,omitempty"`
+	FileSource   *base.AttachmentSource         `json:"file_source,omitempty"`
+	LoadFiles    func() *attachments.FileAccess `json:"-"`
+	Files        *attachments.FileAccess        `json:"-"`
+	LoadImages   ImageLoader                    `json:"-"`
+	PromptImages bool                           `json:"-"`
 	base.Node
 
+	ReceiveFiles     *bool            `json:"receive_files,omitempty"`
 	ReceiveDocuments bool             `json:"receive_documents,omitempty"`
 	ProviderConfig   ProviderConfig   `json:"provider_config"`
 	ModelParams      ModelParams      `json:"model_params"`
@@ -116,10 +119,30 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 }
 
 func (node *Node) AcceptsImages() bool {
-	return node.Vision.Enable && node.Vision.Source == "turn.attachments"
+	return node.PromptImages || node.ImageSource != nil || node.Vision.Enable && node.Vision.Source == "turn.attachments"
+}
+
+func (node *Node) AcceptsFiles() bool {
+	if node.FileSource != nil || node.LoadFiles != nil {
+		return true
+	}
+	if node.ReceiveFiles != nil {
+		return *node.ReceiveFiles
+	}
+	return node.ReceiveDocuments
 }
 
 func (node *Node) generate(ctx context.Context, events chan<- base.Event) (string, error) {
+	// Read the selected subset only after the upstream reader has finished.
+	// A skipped or empty reader must never grant access to the whole turn.
+	if node.FileSource != nil || node.LoadFiles != nil {
+		local := *node
+		local.Files = nil
+		if node.LoadFiles != nil {
+			local.Files = node.LoadFiles()
+		}
+		node = &local
+	}
 	userPrompt := strings.TrimSpace(node.UserPrompt)
 	input := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "input"))
 	legacyPrompt := strings.TrimSpace(nodeutils.GetInputString(node.Inputs, "prompt"))
@@ -132,10 +155,6 @@ func (node *Node) generate(ctx context.Context, events chan<- base.Event) (strin
 		userPrompt = input
 	}
 	imagesRequested := node.LoadImages != nil && node.AcceptsImages()
-	documentsRequested := node.LoadDocuments != nil && node.ReceiveDocuments
-	if userPrompt == "" && !imagesRequested && !documentsRequested {
-		return "", nodeutils.FieldError("user_prompt", "missing user prompt")
-	}
 
 	params := node.ModelParams
 	if params.Temperature == nil {
@@ -148,26 +167,17 @@ func (node *Node) generate(ctx context.Context, events chan<- base.Event) (strin
 	if err != nil {
 		return "", err
 	}
-	// Template expansion is already complete. Never write the user's file
-	// contents back to the node, graph inputs, system prompt or event stream.
-	if documentsRequested {
-		content, err := node.LoadDocuments(ctx)
-		if err != nil || strings.TrimSpace(content) == "" {
-			if ctx.Err() != nil {
-				return "", ctx.Err()
-			}
-			return "", errors.New("读取本轮文档失败，请检查文件权限和有效期")
-		}
-		if userPrompt != "" {
-			userPrompt += "\n\n"
-		}
-		userPrompt += content
-	}
 	if imagesRequested {
 		images, err = node.LoadImages(ctx)
-		if err != nil || len(images) == 0 {
+		if err != nil || len(images) == 0 && node.ImageSource == nil && !node.PromptImages {
 			return "", errors.New("读取本轮图片失败，请检查文件权限和有效期")
 		}
+	}
+	if userPrompt == "" && len(images) == 0 && node.Files == nil {
+		return "", nodeutils.FieldError("user_prompt", "missing user prompt")
+	}
+	if node.Files != nil {
+		return node.generateWithFiles(ctx, events, systemPrompt, userPrompt, images, params)
 	}
 	req, err := providerSvc.NewChatRequest(ctx, node.WorkspaceID, node.ProviderConfig.ProviderID, node.ProviderConfig.ModelID, params)
 	if err != nil {

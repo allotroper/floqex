@@ -65,11 +65,8 @@ func HarnessStream(stream Stream) harness.APIStream {
 var ErrRun = errors.New("external: agent failed or returned no answer")
 
 func Run(ctx context.Context, db *gorm.DB, p apikey.Principal, appID string, in Request, stream Stream) (Answer, error) {
-	if in.Attachments.HasDocuments() {
-		return Answer{}, InputError("外部 API 暂只接受图片附件")
-	}
 	if strings.TrimSpace(in.Query) == "" && len(in.Attachments) == 0 || len(in.Query) > 32<<10 || strings.ContainsRune(in.Query, 0) {
-		return Answer{}, InputError("请提交问题或图片，query 不能含空字符或超过 32 KiB")
+		return Answer{}, InputError("请提交问题或附件，query 不能含空字符或超过 32 KiB")
 	}
 	if !ValidConversation(in.ConversationID) {
 		return Answer{}, InputError("conversation_id 应为正整数字符串")

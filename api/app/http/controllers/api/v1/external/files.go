@@ -9,5 +9,13 @@ import (
 )
 
 func uploadFile(c *gin.Context, p apikey.Principal) {
-	controller.Receive(c, attachments.Scope{WorkspaceID: p.WorkspaceID, AppID: c.Param("app_id"), Origin: harness.OriginAPI, ActorID: p.KeyID})
+	controller.Receive(c, fileScope(c, p))
+}
+
+func checkFile(c *gin.Context, p apikey.Principal) {
+	controller.Check(c, fileScope(c, p))
+}
+
+func fileScope(c *gin.Context, p apikey.Principal) attachments.Scope {
+	return attachments.Scope{WorkspaceID: p.WorkspaceID, AppID: c.Param("app_id"), Origin: harness.OriginAPI, ActorID: p.KeyID}
 }

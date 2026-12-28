@@ -23,9 +23,9 @@ const (
 )
 
 var (
-	errDocumentRead = errors.New("harness: document unavailable")
-	errImageRead    = errors.New("harness: image unavailable")
-	errImageModel   = errors.New("harness: model did not process images")
+	errFileRead   = errors.New("harness: file unavailable")
+	errImageRead  = errors.New("harness: image unavailable")
+	errImageModel = errors.New("harness: model did not process images")
 )
 
 func agentImages(r model.Run, session *model.AgentSession) attachments.Run {
@@ -62,7 +62,11 @@ func (a *agentState) attachmentSchema(schema int) int {
 	switch {
 	case schema == 0:
 		return 0
+	case len(a.CurrentFiles) > 0 || a.FileCalls > 0 || a.fileHistoryConfigured():
+		return 6
 	case len(a.CurrentDocuments) > 0:
+		// Version 5 references predate the file tools. They remain readable,
+		// and their content now requires the same explicit tool call.
 		return 5
 	case len(a.CurrentImages) > 0 || len(a.RecentImages) > 0:
 		return 4
@@ -77,17 +81,17 @@ func (a *agentState) bindAttachments(tx *gorm.DB, r model.Run, session model.Age
 		if inputs.HasImages() && !a.acceptsAttachment(a.Config.AcceptsImages(), func(b cfg.WorkflowBinding) bool { return b.ForwardImages }) {
 			return fmt.Errorf("%w，当前任务没有配置接收本轮图片的角色或工作流", cfg.ErrImageConfig)
 		}
-		if inputs.HasDocuments() && !a.acceptsAttachment(a.Config.AcceptsDocuments(), func(b cfg.WorkflowBinding) bool { return b.ForwardDocuments }) {
-			return fmt.Errorf("%w，当前任务没有配置接收本轮文档的角色或工作流", cfg.ErrInvalid)
+		if inputs.HasFiles() && !a.acceptsAttachment(a.Config.AcceptsFiles(), func(b cfg.WorkflowBinding) bool { return b.ForwardsFiles() }) {
+			return fmt.Errorf("%w，当前任务没有配置接收本轮文件的角色或工作流", cfg.ErrInvalid)
 		}
 		if err := attachments.Bind(tx, run, inputs); err != nil {
 			return err
 		}
 		for _, input := range inputs {
-			if input.Type == "document" {
-				a.CurrentDocuments = append(a.CurrentDocuments, input.FileID)
-			} else {
+			if input.Type == "image" {
 				a.CurrentImages = append(a.CurrentImages, input.FileID)
+			} else {
+				a.CurrentFiles = append(a.CurrentFiles, input.FileID)
 			}
 		}
 	}
@@ -104,36 +108,6 @@ func (a *agentState) bindAttachments(tx *gorm.DB, r model.Run, session model.Age
 		a.RecentImages = rows
 	}
 	a.Schema = a.attachmentSchema(a.Schema)
-	return nil
-}
-
-func (a *agentState) loadDocuments(ctx context.Context, db *gorm.DB, r model.Run, session model.AgentSession, id string, role cfg.Role, req *llm.Request) error {
-	if len(a.CurrentDocuments) == 0 {
-		return nil
-	}
-	if !role.ReceiveDocuments {
-		if id == "root" {
-			note := fmt.Sprintf("本轮用户提交了 %d 份文档。当前角色没有收到正文，可使用已配置的角色或工作流处理文档。", len(a.CurrentDocuments))
-			routeNote(req, note)
-		}
-		return nil
-	}
-	run := agentImages(r, &session)
-	run.RoleID = role.ID
-	if err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return attachments.GrantDocuments(tx, run, id)
-	}); err != nil {
-		return errDocumentRead
-	}
-	docs, err := attachments.Documents(ctx, db, run, id)
-	if err != nil {
-		return errDocumentRead
-	}
-	// Only modify the transient user message, never the checkpoint or system prompt.
-	if req.Query != "" {
-		req.Query += "\n\n"
-	}
-	req.Query += docs
 	return nil
 }
 

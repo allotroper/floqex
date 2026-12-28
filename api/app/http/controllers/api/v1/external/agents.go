@@ -22,6 +22,7 @@ func RegisterAgents(v1 *gin.RouterGroup) {
 	agents.GET("", authorized(apikey.ScopeRead, listAgents))
 	agents.POST("/:app_id/runs", authorized(apikey.ScopeRun, submit))
 	agents.POST("/:app_id/files", authorized(apikey.ScopeRun, uploadFile))
+	agents.POST("/:app_id/files/check-upload", authorized(apikey.ScopeRun, checkFile))
 	agents.GET("/:app_id/runs/:run_id", authorized(apikey.ScopeRunsRead, result))
 	agents.POST("/:app_id/runs/:run_id/approvals/:approval_id", authorized(apikey.ScopeRunsApprove, decide))
 }

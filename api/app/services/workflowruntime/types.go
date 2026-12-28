@@ -5,6 +5,8 @@ package workflowruntime
 import (
 	"errors"
 
+	"github.com/allotroper/floqex/api/app/services/attachments"
+
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
 )
 
@@ -23,6 +25,7 @@ type Field struct {
 
 type Spec struct {
 	AcceptsImages    bool    `json:"accepts_images,omitempty"`
+	AcceptsFiles     bool    `json:"accepts_files,omitempty"`
 	AcceptsDocuments bool    `json:"accepts_documents,omitempty"`
 	AppID            string  `json:"app_id"`
 	VersionID        string  `json:"version_id"`
@@ -36,10 +39,12 @@ type Spec struct {
 // Request contains the server-authenticated principal. For API calls UserID
 // is the key and MemberID identifies the member used for skill access.
 type Request struct {
-	LoadImages                                                                   llm.ImageLoader    `json:"-"`
-	ImageIDs                                                                     []string           `json:"image_ids,omitempty"`
-	LoadDocuments                                                                llm.DocumentLoader `json:"-"`
-	DocumentIDs                                                                  []string           `json:"document_ids,omitempty"`
+	LoadImages                                                                   llm.ImageLoader          `json:"-"`
+	ImageAccess                                                                  *attachments.ImageAccess `json:"-"`
+	ImageIDs                                                                     []string                 `json:"image_ids,omitempty"`
+	LoadFiles                                                                    *attachments.FileAccess  `json:"-"`
+	FileIDs                                                                      []string                 `json:"file_ids,omitempty"`
+	DocumentIDs                                                                  []string                 `json:"document_ids,omitempty"`
 	WorkspaceID, AppID, VersionID, UserID, MemberID, ConversationID, RunID, Text string
 	Inputs                                                                       map[string]any
 	MemoryScope                                                                  string

@@ -14,8 +14,9 @@ import (
 
 // Legacy workers cannot safely interpret a request with attachments. Nest
 // the full request so they reject it on the missing top-level conversation.
-type imageJob struct {
-	Request *Request `json:"image_request_v1"`
+type attachmentJob struct {
+	Images *Request `json:"image_request_v1,omitempty"`
+	Files  *Request `json:"file_request_v2,omitempty"`
 }
 
 func enqueueWorkflow(db *gorm.DB, req *model.WorkflowRequest, in Request) error {
@@ -24,8 +25,10 @@ func enqueueWorkflow(db *gorm.DB, req *model.WorkflowRequest, in Request) error 
 	}
 	in.RequestID = ""
 	var body any = in
-	if len(in.Attachments) > 0 {
-		body = imageJob{Request: &in}
+	if in.Attachments.HasFiles() {
+		body = attachmentJob{Files: &in}
+	} else if len(in.Attachments) > 0 {
+		body = attachmentJob{Images: &in}
 	}
 	payload, err := json.Marshal(body)
 	if err != nil {

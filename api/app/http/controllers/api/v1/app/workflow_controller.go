@@ -20,7 +20,6 @@ import (
 	"github.com/allotroper/floqex/api/library/auth"
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
 	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -129,10 +128,6 @@ func (con *WorkflowController) Run(c *gin.Context) {
 		response.Error(c, fmt.Errorf("workflow graph is nil"))
 		return
 	}
-	if request.Attachments.HasDocuments() {
-		c.AbortWithStatusJSON(422, gin.H{"status": 1, "message": "文档附件仅支持广场对话"})
-		return
-	}
 	if err := workflowruntime.CheckTurnInputs(graphToRun, startInputs, len(request.Attachments) > 0); err != nil {
 		response.Error(c, err)
 		return
@@ -149,17 +144,15 @@ func (con *WorkflowController) Run(c *gin.Context) {
 
 	runID := uuid.NewString()
 	db := database.DB.WithContext(c.Request.Context())
-	var imageRun attachments.Run
-	var loader llm.ImageLoader
+	imageRun := attachments.Run{Scope: attachments.Scope{WorkspaceID: runCtx.WorkspaceID, AppID: runCtx.AppID, ActorID: runCtx.UserID, Origin: "debug"}, Kind: "workflow"}
 	if len(request.Attachments) > 0 {
-		imageRun = attachments.Run{Scope: attachments.Scope{WorkspaceID: runCtx.WorkspaceID, AppID: runCtx.AppID, ActorID: runCtx.UserID, Origin: "debug"}, Kind: "workflow", ID: runID}
-		loader = workflowruntime.ImageLoader(db, imageRun, "")
+		imageRun.ID = runID
 	}
-	if err = workflowruntime.BindImages(db, graphToRun, runCtx.WorkspaceID, loader); err != nil {
+	if err = workflowruntime.BindTurnAttachments(db, graphToRun, imageRun, request.Attachments); err != nil {
 		response.Error(c, err)
 		return
 	}
-	if loader != nil {
+	if imageRun.ID != "" {
 		files, e := attachments.Prepare(c.Request.Context(), db, imageRun.Scope, "", "", request.Attachments)
 		if e == nil {
 			e = db.Transaction(func(tx *gorm.DB) error { return attachments.Bind(tx, imageRun, files) })
@@ -167,7 +160,7 @@ func (con *WorkflowController) Run(c *gin.Context) {
 		if e != nil {
 			code := attachments.Status(e)
 			if code == 500 {
-				response.Abort500(c, "图片受理失败")
+				response.Abort500(c, "附件受理失败")
 				return
 			}
 			c.AbortWithStatusJSON(code, gin.H{"status": 1, "message": e.Error()})

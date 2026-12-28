@@ -3,6 +3,7 @@ package attachments_test
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"testing"
@@ -107,7 +108,13 @@ func TestAttachmentContentLookup(t *testing.T) {
 	doc, err := a.UploadNamed(f.ctx, f.db, f.web, "before.txt", []byte(text), "text/plain")
 	must(t, err)
 	// Recreate the previous schema's lack of a digest for document originals.
-	must(t, f.db.Model(&model.File{}).Where("file_id=?", doc.FileID).UpdateColumn("content_sha256", "").Error)
+	var old model.File
+	must(t, f.db.Where("file_id=?", doc.FileID).Take(&old).Error)
+	envelope := binary.BigEndian.AppendUint32([]byte("FLQDOC\x01"), uint32(len(text)))
+	envelope = binary.BigEndian.AppendUint32(envelope, uint32(len(text)))
+	envelope = append(envelope, []byte(text+text)...)
+	f.mem.data[old.ObjectKey] = envelope
+	must(t, f.db.Model(&old).Updates(map[string]any{"kind": "document", "text_bytes": len(text), "sha256": fmt.Sprintf("%x", sha256.Sum256(envelope)), "content_sha256": ""}).Error)
 	input := a.UploadCheck{Name: "after.TXT", MimeType: "text/plain", SizeBytes: int64(len(text)), SHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(text)))}
 	check := func() *a.View {
 		t.Helper()
@@ -125,8 +132,8 @@ func TestAttachmentContentLookup(t *testing.T) {
 		t.Fatal("backfill changed envelope checksum, name or raw digest")
 	}
 	input.Name = "after.csv"
-	if check() != nil {
-		t.Fatal("different parser reused")
+	if check() == nil {
+		t.Fatal("identical raw bytes not reused across renamed files")
 	}
 	input.Name = "after.TXT"
 	f.mem.openErr = errors.New("transient read failure")

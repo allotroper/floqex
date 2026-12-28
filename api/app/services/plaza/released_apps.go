@@ -13,6 +13,8 @@ import (
 
 // ReleasedAppRow 广场应用列表单行（发布记录 + 应用与创建者展示字段）。
 type ReleasedAppRow struct {
+	FileLimits        *attachments.FileLimits  `json:"file_limits,omitempty" gorm:"-"`
+	AcceptsFiles      bool                     `json:"accepts_files,omitempty" gorm:"-"`
 	ChatImagesEnabled bool                     `json:"chat_images_enabled" gorm:"-"`
 	ImageLimits       *attachments.ImageLimits `json:"image_limits,omitempty" gorm:"-"`
 	AcceptsDocuments  bool                     `json:"accepts_documents,omitempty" gorm:"-"`
@@ -52,6 +54,10 @@ func ListReleasedApps(workspaceID string) ([]ReleasedAppRow, error) {
 		return nil, err
 	}
 	enabled := attachments.Enabled(database.DB, workspaceID)
+	var fileLimits *attachments.FileLimits
+	if enabled && len(rows) > 0 {
+		fileLimits = attachments.LimitsForFiles(database.DB)
+	}
 	var versions []string
 	for i := range rows {
 		rows[i].ChatImagesEnabled = enabled
@@ -67,7 +73,8 @@ func ListReleasedApps(workspaceID string) ([]ReleasedAppRow, error) {
 		} else if enabled && rows[i].OverrideConfigs != nil {
 			if start, e := workflowruntime.PublishedStart(*rows[i].OverrideConfigs); e == nil {
 				rows[i].AcceptsImages = start.AcceptsImages
-				rows[i].AcceptsDocuments = start.AcceptsDocuments
+				rows[i].AcceptsDocuments = fileLimits != nil && start.AcceptsDocuments
+				rows[i].AcceptsFiles = fileLimits != nil && start.AcceptsFiles
 			}
 		}
 	}
@@ -76,22 +83,26 @@ func ListReleasedApps(workspaceID string) ([]ReleasedAppRow, error) {
 		if err := database.DB.Select("id,app_id,snapshot").Where("workspace_id=? AND mode=? AND id IN ?", workspaceID, core_app.AppModeHarness, versions).Find(&records).Error; err != nil {
 			return nil, err
 		}
-		type capabilities struct{ images, documents bool }
+		type capabilities struct{ images, files bool }
 		available := map[[2]string]capabilities{}
 		for _, v := range records {
 			var c harnessconfig.Config
 			if json.Unmarshal([]byte(v.Snapshot), &c) == nil {
-				available[[2]string{v.AppID, v.ID}] = capabilities{c.AcceptsImages(), c.AcceptsDocuments()}
+				available[[2]string{v.AppID, v.ID}] = capabilities{c.AcceptsImages(), c.AcceptsFiles()}
 			}
 		}
 		for i, r := range rows {
 			if r.Mode == core_app.AppModeHarness && r.VersionID != nil {
 				allowed := available[[2]string{r.AppId, *r.VersionID}]
-				rows[i].AcceptsImages, rows[i].AcceptsDocuments = allowed.images, allowed.documents
+				rows[i].AcceptsImages, rows[i].AcceptsFiles = allowed.images, fileLimits != nil && allowed.files
+				rows[i].AcceptsDocuments = rows[i].AcceptsFiles
 			}
 		}
 	}
 	for i := range rows {
+		if rows[i].AcceptsFiles {
+			rows[i].FileLimits = fileLimits
+		}
 		if rows[i].AcceptsImages {
 			rows[i].ImageLimits = attachments.Limits()
 		}

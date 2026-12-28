@@ -113,19 +113,23 @@ func TestChatAttachmentUploadReuse(t *testing.T) {
 		run := func(img, doc attachments.View) {
 			t.Helper()
 			res := httptest.NewRecorder()
-			body := gin.H{"attachments": attachments.Inputs{{Type: "image", FileID: img.FileID}, {Type: "document", FileID: doc.FileID}}}
+			body := gin.H{"attachments": attachments.Inputs{{Type: "image", FileID: img.FileID}, {Type: "file", FileID: doc.FileID}}}
 			router.ServeHTTP(&imageStreamRecorder{res}, request("POST", ask, owner, body))
 			if res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "compared") {
 				t.Fatalf("workflow did not complete, HTTP %d: %s", res.Code, res.Body.String())
 			}
-			select {
-			case call := <-stub.calls:
-				if len(call.Images) != 1 || !bytes.Equal(call.Images[0].Data, imageBytes) ||
-					!strings.Contains(call.UserPrompt, string(documentBytes)) || !strings.Contains(call.UserPrompt, doc.Name) {
-					t.Fatal("workflow attachment content or filename differs")
+			for i := 0; i < 3; i++ {
+				select {
+				case call := <-stub.rounds:
+					if len(call.Model.Images) != 1 || !bytes.Equal(call.Model.Images[0].Data, imageBytes) || strings.Contains(call.Model.UserPrompt, string(documentBytes)) || !strings.Contains(call.Model.UserPrompt, doc.Name) || len(call.History) != i {
+						t.Fatal("file contents present before tool call or missing references")
+					}
+					if i == 2 && !strings.Contains(call.History[1].Results[0], string(documentBytes)) {
+						t.Fatal("missing read_file result")
+					}
+				default:
+					t.Fatal("missing tool round")
 				}
-			default:
-				t.Fatal("workflow did not reach inference")
 			}
 		}
 		originalImage, originalDocument := upload("original.png", imageBytes), upload("report.txt", documentBytes)
@@ -155,7 +159,7 @@ func TestChatAttachmentUploadReuse(t *testing.T) {
 		if reusedImage == nil || reusedDocument == nil ||
 			reusedImage.FileID == "" || reusedImage.FileID == originalImage.FileID || reusedImage.Type != "image" || reusedImage.Expired ||
 			reusedDocument.FileID == "" || reusedDocument.FileID == originalDocument.FileID ||
-			reusedDocument.Type != "document" || reusedDocument.Expired || reusedDocument.Name != document.Name {
+			reusedDocument.Type != "file" || reusedDocument.Expired || reusedDocument.Name != document.Name {
 			t.Fatal("lookup did not issue fresh attachment references with reusable metadata")
 		}
 		run(*reusedImage, *reusedDocument)

@@ -117,17 +117,27 @@ func processSubmitted(ctx context.Context, db *gorm.DB, job model.WorkflowRun) (
 		return "", err
 	}
 	var in Request
-	var wrapped imageJob
+	var wrapped attachmentJob
 	if json.Unmarshal([]byte(job.Payload), &wrapped) != nil {
 		return "", ErrConfiguration
 	}
-	if wrapped.Request != nil {
-		in = *wrapped.Request
-		if len(in.Attachments) == 0 {
+	switch {
+	case wrapped.Files != nil && wrapped.Images != nil:
+		return "", ErrConfiguration
+	case wrapped.Files != nil:
+		in = *wrapped.Files
+		if !in.Attachments.HasFiles() {
 			return "", ErrConfiguration
 		}
-	} else if json.Unmarshal([]byte(job.Payload), &in) != nil || len(in.Attachments) > 0 {
-		return "", ErrConfiguration
+	case wrapped.Images != nil:
+		in = *wrapped.Images
+		if !in.Attachments.HasImages() || in.Attachments.HasFiles() {
+			return "", ErrConfiguration
+		}
+	default:
+		if json.Unmarshal([]byte(job.Payload), &in) != nil || len(in.Attachments) > 0 {
+			return "", ErrConfiguration
+		}
 	}
 	if in.ConversationID != job.ConversationID {
 		return "", ErrConfiguration
@@ -144,7 +154,7 @@ func processSubmitted(ctx context.Context, db *gorm.DB, job model.WorkflowRun) (
 	}
 	if len(in.Attachments) > 0 {
 		run := workflowRun(&model.WorkflowRequest{WorkspaceID: job.WorkspaceID, AppID: job.AppID, KeyID: job.KeyID, RunID: job.ID, ConversationID: job.ConversationID, VersionID: &job.VersionID, Async: true})
-		if err = workflowruntime.BindImages(db, graph, p.WorkspaceID, workflowruntime.ImageLoader(db, run, "")); err != nil {
+		if err = workflowruntime.BindTurnAttachments(db, graph, run, in.Attachments); err != nil {
 			return "", err
 		}
 	}

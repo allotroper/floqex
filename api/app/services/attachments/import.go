@@ -67,14 +67,21 @@ func Prepare(ctx context.Context, db *gorm.DB, s Scope, requestID, digest string
 		}
 		return nil, invalidAt(i, err)
 	}
-	var total int64
+	var total, imageBytes int64
+	var limits *FileLimits
+	if in.HasFiles() {
+		limits = LimitsForFiles(db)
+		if limits == nil {
+			return fail(0, ErrUnavailable)
+		}
+	}
 	for i, v := range out {
 		var f model.File
 		if v.URL != "" && ids[i] == "" {
 			if claim.ID != "" && claim.Status != "working" {
 				return nil, ErrConflict
 			}
-			body, typ, err := download(ctx, v.URL, MaxTotalBytes-total)
+			body, typ, err := download(ctx, v.URL, MaxTotalBytes-imageBytes)
 			if err != nil {
 				return fail(i, err)
 			}
@@ -107,7 +114,10 @@ func Prepare(ctx context.Context, db *gorm.DB, s Scope, requestID, digest string
 			}
 		}
 		total += f.SizeBytes
-		if total > MaxTotalBytes {
+		if v.Type == "image" {
+			imageBytes += f.SizeBytes
+		}
+		if imageBytes > MaxTotalBytes || limits != nil && (total > limits.MaxTotalBytes || v.Type != "image" && f.SizeBytes > limits.MaxBytes) {
 			return fail(i, ErrTooLarge)
 		}
 		out[i] = Input{Type: v.Type, FileID: f.FileID, importID: claim.ID}

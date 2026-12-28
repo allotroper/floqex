@@ -25,7 +25,7 @@ const workflowDispatched = `{"workflow_dispatch":true}`
 
 type workflowAttachments struct {
 	run               attachments.Run
-	images, documents bool
+	images, nonImages bool
 }
 
 func (s *Service) authorizeWorkflow(ctx context.Context, l *lease, b cfg.WorkflowBinding, dispatch bool, pinned map[string]string, files workflowAttachments) (model.Scope, error) {
@@ -54,7 +54,7 @@ func (s *Service) authorizeWorkflow(ctx context.Context, l *lease, b cfg.Workflo
 		if b.ForwardImages && (!spec.AcceptsImages || wf.CheckVision(tx, r.WorkspaceID, b.AppID, b.VersionID) != nil) {
 			return ErrDenied
 		}
-		if b.ForwardDocuments && !spec.AcceptsDocuments {
+		if b.ForwardsFiles() && !spec.AcceptsFiles {
 			return ErrDenied
 		}
 		if spec.Writes != (l.step.Effect == ExternalWrite) || spec.VersionID != b.VersionID {
@@ -73,9 +73,9 @@ func (s *Service) authorizeWorkflow(ctx context.Context, l *lease, b cfg.Workflo
 				return errImageRead
 			}
 		}
-		if dispatch && files.documents {
-			if err := attachments.GrantDocuments(tx, files.run, "workflow:"+l.step.ID); err != nil {
-				return errDocumentRead
+		if dispatch && files.nonImages {
+			if err := attachments.GrantFiles(tx, files.run, "workflow:"+l.step.ID); err != nil {
+				return errFileRead
 			}
 		}
 		if dispatch && spec.Writes {
@@ -124,12 +124,12 @@ func (s *Service) executeWorkflow(ctx context.Context, l *lease) (string, json.R
 	// effective input, user, source, conversation and pinned dependencies.
 	files := workflowAttachments{
 		images:    b.ForwardImages && len(a.CurrentImages) > 0,
-		documents: b.ForwardDocuments && len(a.CurrentDocuments) > 0,
+		nonImages: b.ForwardsFiles() && len(a.currentFileIDs()) > 0,
 	}
-	if files.images && !spec.AcceptsImages || files.documents && !spec.AcceptsDocuments {
+	if files.images && !spec.AcceptsImages || files.nonImages && !(spec.AcceptsFiles || spec.AcceptsDocuments) {
 		return Failed, nil, ErrDenied
 	}
-	if files.images || files.documents {
+	if files.images || files.nonImages {
 		// A bound workflow receives current files only. Its operation ID
 		// must not replace the original entry run in the access check.
 		files.run = agentImages(r, &session)
@@ -138,11 +138,17 @@ func (s *Service) executeWorkflow(ctx context.Context, l *lease) (string, json.R
 		task := "workflow:" + l.step.ID
 		if files.images {
 			req.ImageIDs = a.CurrentImages
-			req.LoadImages = wf.ImageLoader(db, files.run, task)
+			req.ImageAccess = attachments.NewImageAccess(db, files.run, task)
 		}
-		if files.documents {
-			req.DocumentIDs = a.CurrentDocuments
-			req.LoadDocuments = wf.DocumentLoader(db, files.run, task)
+		if files.nonImages {
+			// Preserve the request digest of a resumable v5 workflow. Its
+			// legacy reference IDs now feed the same explicit file tools.
+			if len(a.CurrentFiles) > 0 {
+				req.FileIDs = a.CurrentFiles
+			} else {
+				req.DocumentIDs = a.CurrentDocuments
+			}
+			req.LoadFiles = wf.FileLoader(db, files.run, task)
 		}
 	}
 	key, err := json.Marshal(req)
@@ -157,7 +163,7 @@ func (s *Service) executeWorkflow(ctx context.Context, l *lease) (string, json.R
 		if errors.Is(err, ErrLeaseLost) {
 			return "", nil, err
 		}
-		if errors.Is(err, ErrDenied) || errors.Is(err, ErrCheckpoint) || errors.Is(err, errImageRead) || errors.Is(err, errDocumentRead) {
+		if errors.Is(err, ErrDenied) || errors.Is(err, ErrCheckpoint) || errors.Is(err, errImageRead) || errors.Is(err, errFileRead) {
 			return Failed, nil, err
 		}
 		return "", nil, err

@@ -189,7 +189,7 @@ func TestImageInputs(t *testing.T) {
 	if len(items) != 2 {
 		t.Fatal("missing images")
 	}
-	for _, bad := range []string{`null`, `{}`, `[null]`, `[{}]`, `[{"type":"image","url":"data:fake"}]`, `[{"type":"image","url":"http://example.com"}]`, `[{"type":"image","url":"https://user:pw@example.com"}]`, `[{"type":"image","url":"https://example.com:8080"}]`, `[{"type":"image","url":"https://127.0.0.1"}]`, `[{"type":"image","file_id":"a","url":""}]`, `[{"type":"image","file_id":"a","extra":null}]`, `[{"type":"image","file_id":"a","file_id":"b"}]`, `[{"type":"file","file_id":"a"}]`, `[{"type":"image","file_id":"../path"}]`} {
+	for _, bad := range []string{`null`, `{}`, `[null]`, `[{}]`, `[{"type":"image","url":"data:fake"}]`, `[{"type":"image","url":"http://example.com"}]`, `[{"type":"image","url":"https://user:pw@example.com"}]`, `[{"type":"image","url":"https://example.com:8080"}]`, `[{"type":"image","url":"https://127.0.0.1"}]`, `[{"type":"image","file_id":"a","url":""}]`, `[{"type":"image","file_id":"a","extra":null}]`, `[{"type":"image","file_id":"a","file_id":"b"}]`, `[{"type":"file","url":"https://example.com/a"}]`, `[{"type":"image","file_id":"../path"}]`} {
 		if err := json.Unmarshal([]byte(bad), &items); !errors.Is(err, a.ErrInvalid) {
 			t.Errorf("invalid input accepted %s: %v", bad, err)
 		}

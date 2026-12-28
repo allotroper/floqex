@@ -6,6 +6,7 @@ import (
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/code"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/conversation"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/file_read"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/intent_recognition"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/knowledge_base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
@@ -21,6 +22,7 @@ type NodeFactory func() base.WorkflowNode
 var nodeRegistry = map[string]NodeFactory{}
 
 func init() {
+	RegisterNode("file_read", func() base.WorkflowNode { return file_read.Create().Convert() })
 	RegisterNode("start", func() base.WorkflowNode { return &start.Node{} })
 	RegisterNode("llm", func() base.WorkflowNode {
 		return &llm.Node{

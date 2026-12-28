@@ -17,6 +17,8 @@ type InputField = workflowruntime.Field
 type InputError = workflowruntime.InputError
 
 type Agent struct {
+	FileLimits    *attachments.FileLimits  `json:"file_limits,omitempty"`
+	AcceptsFiles  bool                     `json:"accepts_files,omitempty"`
 	ImageLimits   *attachments.ImageLimits `json:"image_limits,omitempty"`
 	AcceptsImages bool                     `json:"accepts_images,omitempty"`
 	apikey.App
@@ -33,6 +35,10 @@ func PublishedAgents(db *gorm.DB, workspaceID string, ids []string) ([]Agent, er
 	}
 	agents := make([]Agent, len(rows))
 	imagesEnabled := attachments.Enabled(db, workspaceID)
+	var fileLimits *attachments.FileLimits
+	if imagesEnabled && len(rows) > 0 {
+		fileLimits = attachments.LimitsForFiles(db)
+	}
 	for i, row := range rows {
 		agents[i].App = row.App
 		// A malformed release must not block managing or revoking keys.
@@ -40,17 +46,22 @@ func PublishedAgents(db *gorm.DB, workspaceID string, ids []string) ([]Agent, er
 			var config harnessconfig.Config
 			if json.Unmarshal([]byte(row.HarnessSnapshot), &config) == nil && !(config.Stream && config.Async) {
 				agents[i].AcceptsImages = imagesEnabled && config.AcceptsImages()
+				agents[i].AcceptsFiles = fileLimits != nil && config.AcceptsFiles()
 				agents[i].Stream = config.Stream
 				agents[i].Async = config.Async
 				agents[i].IncludeSteps = config.IncludeSteps
 			}
 		} else if start, err := workflowruntime.PublishedStart(row.OverrideConfigs); err == nil {
 			agents[i].AcceptsImages = imagesEnabled && start.AcceptsImages
+			agents[i].AcceptsFiles = fileLimits != nil && start.AcceptsFiles
 			agents[i].Stream = start.Stream
 			agents[i].Async = start.Async
 			for _, f := range start.Fields {
 				agents[i].InputFields = append(agents[i].InputFields, f.Field)
 			}
+		}
+		if agents[i].AcceptsFiles {
+			agents[i].FileLimits = fileLimits
 		}
 		if agents[i].AcceptsImages {
 			agents[i].ImageLimits = attachments.Limits()

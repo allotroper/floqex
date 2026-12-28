@@ -18,6 +18,7 @@ import (
 )
 
 type UploadCheck struct {
+	Type      string `json:"type,omitempty"`
 	Name      string `json:"name"`
 	SHA256    string `json:"sha256"`
 	SizeBytes int64  `json:"size_bytes"`
@@ -30,7 +31,7 @@ var validDigest = regexp.MustCompile("^[a-f0-9]{64}$")
 // The digest is a lookup hint, never an object key or a grant of access.
 func CheckUpload(ctx context.Context, db *gorm.DB, s Scope, input UploadCheck) (*View, error) {
 	db = private(db.WithContext(ctx))
-	if s.Origin != harness.OriginPlaza && s.Origin != harness.OriginDebug {
+	if s.Origin != harness.OriginPlaza && s.Origin != harness.OriginDebug && s.Origin != harness.OriginAPI {
 		return nil, ErrInvalid
 	}
 	if !Enabled(db, s.WorkspaceID) {
@@ -42,18 +43,24 @@ func CheckUpload(ctx context.Context, db *gorm.DB, s Scope, input UploadCheck) (
 	if !validDigest.MatchString(input.SHA256) || input.SizeBytes < 1 {
 		return nil, ErrInvalid
 	}
-	if input.SizeBytes > MaxBytes {
-		return nil, ErrTooLarge
+	if input.Type != "" && input.Type != "image" && input.Type != "file" {
+		return nil, ErrInvalid
 	}
 	f := model.File{Kind: "image", ContentSHA256: input.SHA256, SizeBytes: input.SizeBytes}
-	if documentExtension(input.Name) != "" {
-		if s.Origin != harness.OriginPlaza {
-			return nil, errDocumentOrigin
+	if input.Type == "file" || input.Type == "" && !imageName(input.Name, input.MimeType) {
+		if !validFileName(input.Name) || imageName(input.Name, input.MimeType) {
+			return nil, ErrInvalid
 		}
-		if _, err := documentFormat(input.Name, input.MimeType); err != nil {
-			return nil, err
+		limits := LimitsForFiles(db)
+		if limits == nil {
+			return nil, ErrUnavailable
 		}
-		f.Kind, f.Name, f.MimeType = "document", input.Name, documentMIME
+		if input.SizeBytes > limits.MaxBytes {
+			return nil, ErrTooLarge
+		}
+		f.Kind, f.Name, f.MimeType = "file", input.Name, documentMIME
+	} else if input.SizeBytes > MaxBytes {
+		return nil, ErrTooLarge
 	} else if input.MimeType != "" {
 		typ, _, err := mime.ParseMediaType(input.MimeType)
 		if err != nil || (typ != "image/png" && typ != "image/jpeg" && typ != "image/webp") {
@@ -86,30 +93,31 @@ func lockUpload(tx *gorm.DB, s Scope, digest string) error {
 }
 
 func matchingFiles(tx *gorm.DB, s Scope, f model.File) *gorm.DB {
-	q := s.owned(tx.Model(&model.File{})).
-		Where("size_bytes=? AND kind=? AND deleted_at IS NULL AND expires_at>?",
-			f.SizeBytes, f.Kind, tx.NowFunc().UTC())
+	q := s.owned(tx.Model(&model.File{})).Where("size_bytes=? AND deleted_at IS NULL AND expires_at>?", f.SizeBytes, tx.NowFunc().UTC())
 	if f.MimeType != "" {
 		q = q.Where("mime_type=?", f.MimeType)
 	}
-	if f.Kind == "document" {
-		// Older documents have only the envelope checksum. Prefer exact
-		// matches, then verify originals of the same size and format.
-		return q.Where("LOWER(name) LIKE ?", "%."+documentExtension(f.Name)).
-			Where("content_sha256 IN ?", []string{f.ContentSHA256, ""}).Order("content_sha256 DESC")
+	if f.Kind == "file" && s.Origin == harness.OriginPlaza && documentExtension(f.Name) != "" {
+		// Old immutable envelopes can back a new file handle. Only the original
+		// bytes will be read; no parsed text is inherited by the model.
+		return q.Where("(kind='file' AND content_sha256=?) OR (kind='document' AND LOWER(name) LIKE ? AND content_sha256 IN ?)", f.ContentSHA256, "%."+documentExtension(f.Name), []string{f.ContentSHA256, ""}).Order("content_sha256 DESC")
 	}
+	q = q.Where("kind=?", f.Kind)
 	return q.Where("content_sha256=?", f.ContentSHA256)
 }
 
 const writeTimeout = 30 * time.Second
 
 func originalDigest(ctx context.Context, db *gorm.DB, source model.File) (string, error) {
+	if source.Kind == "image" || source.Kind == "file" && source.TextBytes == 0 {
+		if err := verifyObject(ctx, source, nil); err != nil {
+			return "", err
+		}
+		return source.SHA256, nil
+	}
 	body, err := read(ctx, source)
 	if err != nil {
 		return "", err
-	}
-	if source.Kind == "image" {
-		return source.SHA256, nil // loadObject already verified the bytes.
 	}
 	digest := checksum(body)
 	if source.ContentSHA256 == "" {
@@ -160,7 +168,7 @@ func acquire(ctx context.Context, db *gorm.DB, s Scope, f model.File, upload boo
 				}
 				// Only immutable object metadata is shared. Conversation, references,
 				// retention, document name and cleanup state belong to this handle.
-				result = model.File{Kind: source.Kind, MimeType: source.MimeType, Name: f.Name,
+				result = model.File{Kind: f.Kind, MimeType: source.MimeType, Name: f.Name,
 					Width: source.Width, Height: source.Height, SizeBytes: source.SizeBytes, TextBytes: source.TextBytes,
 					SHA256: source.SHA256, ContentSHA256: source.ContentSHA256, ObjectKey: source.ObjectKey, Status: model.Pending}
 			}

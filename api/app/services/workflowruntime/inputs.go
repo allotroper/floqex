@@ -10,6 +10,7 @@ import (
 
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/file_read"
 )
 
 type declaration struct {
@@ -19,6 +20,7 @@ type declaration struct {
 
 type Start struct {
 	AcceptsImages    bool
+	AcceptsFiles     bool
 	AcceptsDocuments bool
 	Stream           bool
 	Async            bool
@@ -32,7 +34,11 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 		Workflow struct {
 			Graph struct {
 				Nodes []struct {
-					ReceiveDocuments bool `json:"receive_documents"`
+					Operation        string `json:"operation"`
+					IncludeImages    *bool  `json:"include_images"`
+					IncludeFiles     *bool  `json:"include_files"`
+					ReceiveFiles     *bool  `json:"receive_files"`
+					ReceiveDocuments bool   `json:"receive_documents"`
 					Vision           struct {
 						Enable bool
 						Source string
@@ -50,11 +56,27 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 		return nil, ErrConfiguration
 	}
 	var result *Start
-	acceptsImages, acceptsDocuments := false, false
+	acceptsImages, acceptsFiles, acceptsDocuments := false, false, false
 	for _, node := range release.Workflow.Graph.Nodes {
 		if node.Slug == "llm" {
 			acceptsImages = acceptsImages || node.Vision.Enable && node.Vision.Source == "turn.attachments"
-			acceptsDocuments = acceptsDocuments || node.ReceiveDocuments
+			receivesFiles := node.ReceiveDocuments
+			if node.ReceiveFiles != nil {
+				receivesFiles = *node.ReceiveFiles
+			}
+			acceptsDocuments = acceptsDocuments || node.ReceiveDocuments && receivesFiles
+			acceptsFiles = acceptsFiles || receivesFiles
+		}
+		if node.Slug == "file_read" {
+			reader := file_read.Create()
+			reader.Operation = node.Operation
+			reader.IncludeImages, reader.IncludeFiles = node.IncludeImages, node.IncludeFiles
+			images, files := reader.ReadsImages(), reader.ReadsFiles()
+			if !images && !files {
+				return nil, ErrConfiguration
+			}
+			acceptsImages = acceptsImages || images
+			acceptsFiles = acceptsFiles || files
 		}
 		if node.Slug != "start" {
 			continue
@@ -101,6 +123,7 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 		return nil, ErrConfiguration
 	}
 	result.AcceptsImages = acceptsImages
+	result.AcceptsFiles = acceptsFiles
 	result.AcceptsDocuments = acceptsDocuments
 	return result, nil
 }

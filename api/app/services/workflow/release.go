@@ -59,7 +59,7 @@ func PublishAppWorkflow(app core_app.CoreApp, userID string) (core_app_release.C
 		if err := workflowruntime.BindImages(tx, appWorkflow.GraphData, app.WorkspaceId, nil); err != nil {
 			return err
 		}
-		if err := workflowruntime.BindDocuments(appWorkflow.GraphData, nil); err != nil {
+		if err := workflowruntime.BindFiles(appWorkflow.GraphData, nil); err != nil {
 			return err
 		}
 		if err := appWorkflow.GraphData.PrepareSkills(tx, app.WorkspaceId, userID); err != nil {

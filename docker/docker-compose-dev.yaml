@@ -141,6 +141,7 @@ services:
     env_file:
       - *mcp_env
     networks:
+      - document-parser
       - floqex-dev-net
 
   nginx:

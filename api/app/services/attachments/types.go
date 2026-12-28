@@ -59,6 +59,10 @@ func (in Inputs) HasImages() bool {
 	return slices.ContainsFunc(in, func(v Input) bool { return v.Type == "image" })
 }
 
+func (in Inputs) HasFiles() bool {
+	return slices.ContainsFunc(in, func(v Input) bool { return v.Type == "file" || v.Type == "document" })
+}
+
 func (in Inputs) HasDocuments() bool {
 	return slices.ContainsFunc(in, func(v Input) bool { return v.Type == "document" })
 }
@@ -87,8 +91,8 @@ type HistoryImage struct {
 var (
 	errDocumentService = errors.New("文档解析服务暂时不可用，请稍后重试或改发 TXT 文件")
 	ErrDocument        = errors.New("无法解析文档，请检查文件格式、内容是否完整，或改用包含正文的 UTF-8 文本文件")
-	ErrInvalid         = errors.New("附件格式或来源无效，图片仅支持静态 JPEG、PNG 或 WebP")
-	ErrTooLarge        = errors.New("每次最多 4 个附件，单个不超过 5 MiB，合计不超过 12 MiB，单张图片不超过 2000 万像素")
+	ErrInvalid         = errors.New("文件名、附件格式或来源无效，视觉输入仅支持静态 JPEG、PNG 或 WebP")
+	ErrTooLarge        = errors.New("附件超过当前容量限制。每轮最多 4 个附件，图片单张上限 5 MiB、2000 万像素，图片合计上限 12 MiB")
 	ErrDenied          = errors.New("附件不存在或无权访问")
 	ErrConflict        = errors.New("请求正在处理或已用于不同内容")
 	ErrStorageFull     = errors.New("服务器附件存储空间不足，请联系管理员清理空间或扩容后重试")
@@ -128,7 +132,7 @@ func (in Input) valid() bool {
 	if in.URL != "" {
 		return in.Type == "image" && in.FileID == "" && validURL(in.URL)
 	}
-	return (in.Type == "image" || in.Type == "document") && validFileID.MatchString(in.FileID)
+	return (in.Type == "image" || in.Type == "document" || in.Type == "file") && validFileID.MatchString(in.FileID)
 }
 
 // Parse the small array directly. A map would silently accept duplicate

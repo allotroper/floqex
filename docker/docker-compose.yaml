@@ -124,6 +124,7 @@ services:
       service: harness-worker
     image: floqex-harness-worker:local
     networks:
+      - document-parser
       - floqex-net
 
   nginx:

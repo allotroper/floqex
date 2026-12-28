@@ -11,6 +11,7 @@ import (
 	"time"
 
 	pb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	svc "github.com/allotroper/floqex/api/app/services/workflow"
 	wf "github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
@@ -213,10 +214,7 @@ func TestVisionWorkflow(t *testing.T) {
 		if err := wf.BindImages(f.db, g, "42", load); err != nil {
 			t.Fatal(err)
 		}
-		if err := wf.BindDocuments(g, func(context.Context) (string, error) {
-			reads.Add(1)
-			return "unexpected", nil
-		}); err != nil {
+		if err := wf.BindFiles(g, &attachments.FileAccess{}); err != nil {
 			t.Fatal(err)
 		}
 		reads.Store(0)

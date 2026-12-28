@@ -29,6 +29,8 @@ type Policy struct {
 	// explicitly saves the switch or its workspace scope.
 	ChatImagesEnabled      *bool     `json:"-"`
 	ChatImagesWorkspaces   string    `gorm:"type:text;not null;default:''" json:"-"`
+	ChatFileMaxMB          int       `gorm:"column:chat_file_max_mb;not null;default:20" json:"-"`
+	ChatFileTotalMB        int       `gorm:"column:chat_file_total_mb;not null;default:50" json:"-"`
 	ChatImageRetentionDays int       `gorm:"not null;default:30" json:"chat_image_retention_days"`
 	UpdatedAt              time.Time `json:"-"`
 }
@@ -36,5 +38,5 @@ type Policy struct {
 func (Policy) TableName() string { return "file_upload_policies" }
 
 func Default() Policy {
-	return Policy{Scope: System, Revision: 1, ChatImageRetentionDays: 30, Limits: Limits{MaxFileSizeMB: 20, ChunkSizeMB: 5}}
+	return Policy{Scope: System, Revision: 1, ChatImageRetentionDays: 30, ChatFileMaxMB: 20, ChatFileTotalMB: 50, Limits: Limits{MaxFileSizeMB: 20, ChunkSizeMB: 5}}
 }

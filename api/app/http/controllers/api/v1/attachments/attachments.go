@@ -20,7 +20,8 @@ func scope(c *gin.Context) service.Scope {
 
 func Upload(c *gin.Context) { Receive(c, scope(c)) }
 
-func CheckUpload(c *gin.Context) {
+func CheckUpload(c *gin.Context) { Check(c, scope(c)) }
+func Check(c *gin.Context, s service.Scope) {
 	c.Header("Cache-Control", "private, no-store")
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
 	var input struct {
@@ -31,8 +32,18 @@ func CheckUpload(c *gin.Context) {
 		reject(c, service.ErrInvalid)
 		return
 	}
-	s := scope(c)
-	s.Origin = input.Origin
+	if s.Origin == harness.OriginAPI {
+		if input.Origin != "" {
+			reject(c, service.ErrInvalid)
+			return
+		}
+	} else {
+		if input.Origin != harness.OriginDebug && input.Origin != harness.OriginPlaza {
+			reject(c, service.ErrInvalid)
+			return
+		}
+		s.Origin = input.Origin
+	}
 	found, err := service.CheckUpload(c.Request.Context(), database.DB, s, input.UploadCheck)
 	if err != nil {
 		reject(c, err)
@@ -43,13 +54,25 @@ func CheckUpload(c *gin.Context) {
 
 func Receive(c *gin.Context, s service.Scope) {
 	c.Header("Cache-Control", "private, no-store")
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, service.MaxBytes+(64<<10))
-	file, err := parts(c, &s)
+	limits := service.LimitsForFiles(database.DB.WithContext(c.Request.Context()))
+	if limits == nil {
+		reject(c, service.ErrUnavailable)
+		return
+	}
+	limit := max(limits.MaxBytes, service.MaxBytes)
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit+(64<<10))
+	var file upload
+	defer func() {
+		if file.body != nil {
+			file.body.Close()
+		}
+	}()
+	err := parts(c, &s, &file, limit)
 	if err != nil {
 		reject(c, err)
 		return
 	}
-	view, err := service.UploadNamed(c.Request.Context(), database.DB, s, file.name, file.body, file.declared)
+	view, err := file.body.Upload(c.Request.Context(), database.DB, s, file.name, file.declared)
 	if err != nil {
 		reject(c, err)
 		return
@@ -59,61 +82,61 @@ func Receive(c *gin.Context, s service.Scope) {
 
 type upload struct {
 	name, declared string
-	body           []byte
+	body           *service.Staged
 }
 
-func parts(c *gin.Context, s *service.Scope) (upload, error) {
+func parts(c *gin.Context, s *service.Scope, file *upload, limit int64) error {
 	reader, err := c.Request.MultipartReader()
 	if err != nil {
-		return upload{}, service.ErrInvalid
+		return service.ErrInvalid
 	}
-	var file upload
 	for {
 		part, err := reader.NextRawPart()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return upload{}, malformed(err)
+			return malformed(err)
 		}
 		switch part.FormName() {
 		case "origin":
 			if s.Origin != "" || part.FileName() != "" {
-				return upload{}, service.ErrInvalid
+				return service.ErrInvalid
 			}
 			origin, err := io.ReadAll(io.LimitReader(part, 16))
 			if err != nil {
-				return upload{}, malformed(err)
+				return malformed(err)
 			}
 			if string(origin) != harness.OriginDebug && string(origin) != harness.OriginPlaza {
-				return upload{}, service.ErrInvalid
+				return service.ErrInvalid
 			}
 			s.Origin = string(origin)
 		case "file":
 			if file.body != nil || part.FileName() == "" {
-				return upload{}, service.ErrInvalid
+				return service.ErrInvalid
 			}
 			file.name, file.declared = part.FileName(), part.Header.Get("Content-Type")
-			file.body, err = io.ReadAll(io.LimitReader(part, service.MaxBytes+1))
+			file.body, err = service.Stage(part, limit)
 			if err != nil {
-				return upload{}, malformed(err)
+				return malformed(err)
 			}
-			if len(file.body) > service.MaxBytes {
-				return upload{}, service.ErrTooLarge
-			}
+
 		default:
-			return upload{}, service.ErrInvalid
+			return service.ErrInvalid
 		}
 	}
-	if len(file.body) == 0 || s.Origin == "" {
-		return upload{}, service.ErrInvalid
+	if file.body == nil || s.Origin == "" {
+		return service.ErrInvalid
 	}
-	return file, nil
+	return nil
 }
 
 func malformed(err error) error {
 	var tooLarge *http.MaxBytesError
-	if errors.As(err, &tooLarge) {
+	if errors.Is(err, service.ErrUnavailable) {
+		return service.ErrUnavailable
+	}
+	if errors.Is(err, service.ErrTooLarge) || errors.As(err, &tooLarge) {
 		return service.ErrTooLarge
 	}
 	return service.ErrInvalid
@@ -127,7 +150,7 @@ func Preview(c *gin.Context) {
 		reject(c, err)
 		return
 	}
-	if view.Type == "document" {
+	if view.Type == "document" || view.Type == "file" {
 		c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": view.Name}))
 		c.Data(http.StatusOK, "application/octet-stream", body)
 		return

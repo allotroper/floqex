@@ -21,6 +21,7 @@ services:
       APP_ENV: local
       CHAT_IMAGES_ENABLED: ${CHAT_IMAGES_ENABLED:-false}
       CHAT_IMAGES_WORKSPACES: ${CHAT_IMAGES_WORKSPACES:-}
+      DOCLING_URL: ${DOCLING_URL:-http://docling:5001}
       LOG_LEVEL: error
       LOG_NAME: /dev/null
       DB_CONNECTION: ${DB_CONNECTION:-pgsql}

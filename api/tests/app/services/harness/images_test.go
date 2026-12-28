@@ -347,22 +347,35 @@ func testAgentPlazaDocuments(t *testing.T, db *gorm.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := attachments.Input{Type: "document", FileID: file.FileID}
-	turn, child := 1, 0
+	doc := attachments.Input{Type: file.Type, FileID: file.FileID}
+	turn, child, reads := 1, 0, 0
 	service := agentService(t, db, func(req llm.Request) (llm.Turn, error) {
 		history, _ := json.Marshal(req.History)
-		if strings.Contains(req.System, marker) || bytes.Contains(history, []byte(marker)) || strings.Contains(req.Query, file.FileID) {
-			t.Error("document data crossed its message boundary")
+		if strings.Contains(req.System, marker) || strings.Contains(req.Query, marker) || strings.Contains(req.Query, file.FileID) {
+			t.Error("document contents appeared before an explicit file tool call")
 		}
 		if req.System == "sub" {
-			child++
-			if len(req.Images) != 0 || strings.Contains(req.Query, marker) != (turn != 2) {
-				t.Error("child received the wrong attachments")
+			if len(req.History) == 0 {
+				child++
+				if bytes.Contains(history, []byte(marker)) || len(req.Images) != 0 ||
+					slices.ContainsFunc(req.Tools, func(tool llm.Tool) bool { return tool.Name == "read_file" }) != (turn != 2) {
+					t.Error("child received the wrong attachment permissions")
+				}
+				if turn != 2 {
+					id := offeredFile(t, req.Query, "example.txt")
+					return llm.Turn{Calls: []llm.Call{fileCall("read", "read_file", map[string]any{"file_id": id})}}, nil
+				}
+			} else {
+				reads++
+				if turn == 2 || len(req.History[0].Results) != 1 || !strings.Contains(req.History[0].Results[0], marker) {
+					t.Error("explicit file call did not return the original content")
+				}
 			}
 			return llm.Turn{Text: "result"}, nil
 		}
-		if strings.Contains(req.Query, marker) || strings.Contains(req.Query, "example.txt") || req.Query == "" || len(req.Images) > 0 != (turn == 3) {
-			t.Error("supervisor received the wrong attachments or routing metadata")
+		if strings.Contains(req.Query, "example.txt") || req.Query == "" || bytes.Contains(history, []byte(marker)) ||
+			len(req.Images) > 0 != (turn == 3) || slices.ContainsFunc(req.Tools, func(tool llm.Tool) bool { return tool.Name == "read_file" }) {
+			t.Error("ungranted supervisor received attachment data or tools")
 		}
 		if len(req.History) == 0 {
 			return llm.Turn{Calls: []llm.Call{delegate("ask", "reviewer", "review")}}, nil
@@ -385,10 +398,33 @@ func testAgentPlazaDocuments(t *testing.T, db *gorm.DB) {
 	if err != nil || again.RunID != first.RunID {
 		t.Fatal("replay", err)
 	}
+	// A queued v5 checkpoint used CurrentDocuments. Resume it without
+	// copying those documents into the model request before a tool call.
+	var queued model.AgentSession
+	var checkpoint map[string]json.RawMessage
+	if err := db.Where("run_id=?", first.RunID).Take(&queued).Error; err != nil || json.Unmarshal([]byte(queued.State), &checkpoint) != nil {
+		t.Fatal("missing queued checkpoint", err)
+	}
+	checkpoint["Schema"], checkpoint["CurrentDocuments"] = json.RawMessage("5"), checkpoint["CurrentFiles"]
+	delete(checkpoint, "CurrentFiles")
+	legacy, err := json.Marshal(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.AgentSession{}).Where("run_id=?", first.RunID).Update("state", string(legacy)).Error; err != nil {
+		t.Fatal(err)
+	}
 	finish := func(id string) {
 		t.Helper()
-		imageSteps(t, ctx, service, 3)
-		if end := snapshot(t, service, member, id); end.Status != harness.Succeeded || child != turn {
+		rounds, wantRead := 4, turn
+		if turn == 2 {
+			rounds = 3
+		}
+		if turn >= 2 {
+			wantRead--
+		}
+		imageSteps(t, ctx, service, rounds)
+		if end := snapshot(t, service, member, id); end.Status != harness.Succeeded || child != turn || reads != wantRead {
 			t.Fatal("unexpected terminal state", end.Status, end.ErrorCode, child, turn)
 		}
 		var session model.AgentSession

@@ -2,6 +2,9 @@ package start
 
 import (
 	"context"
+
+	pb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/icons"
@@ -11,12 +14,23 @@ import (
 type Node struct {
 	base.Node
 
-	Stream bool `json:"stream"`
-	Async  bool `json:"async,omitempty"`
+	// The optional attachments variable has a separate namespace and never
+	// enters Inputs/Outputs. Existing business fields keep their own values.
+	AttachmentInput bool            `json:"attachment_input,omitempty"`
+	Attachments     TurnAttachments `json:"-"`
+	Stream          bool            `json:"stream"`
+	Async           bool            `json:"async,omitempty"`
+}
+
+type TurnAttachments struct {
+	Images      func(context.Context) ([]*pb.ImageInput, error)
+	ImageAccess *attachments.ImageAccess
+	Files       *attachments.FileAccess
 }
 
 func Create() (node *Node) {
 	node = new(Node)
+	node.AttachmentInput = true
 	node.ID = "1"
 	node.Name = "开始"
 	node.Description = "工作流开始节点"

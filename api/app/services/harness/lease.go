@@ -21,6 +21,7 @@ type lease struct {
 	run           model.Run
 	operation     model.Operation
 	offeredMCP    []mcp.Binding
+	offeredFiles  map[string]bool
 	finalText     string
 	finalThinking string
 }

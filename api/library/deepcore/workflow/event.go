@@ -67,14 +67,15 @@ var rePlaceholder = regexp.MustCompile(`\{\{([0-9a-fA-F\-]{8,})\.([a-zA-Z0-9_]+)
 var reStartPlaceholder = regexp.MustCompile(`\{\{([^{}.]+)\.([^{}]+)\}\}`)
 
 type templateResolver struct {
-	pattern *regexp.Regexp
-	starts  map[string]map[string]constant.ParameterType
+	pattern      *regexp.Regexp
+	starts       map[string]map[string]constant.ParameterType
+	promptValues map[string]string
 }
 
 var standardTemplates = templateResolver{pattern: rePlaceholder}
 
 func (r templateResolver) accepts(match []string) bool {
-	return r.starts == nil || r.starts[match[1]] != nil || rePlaceholder.MatchString(match[0])
+	return r.pattern == rePlaceholder || r.starts[match[1]] != nil || rePlaceholder.MatchString(match[0])
 }
 
 func (r templateResolver) matches(s string) [][]string {
@@ -95,6 +96,9 @@ func (r templateResolver) render(s string, bus map[string]any, skipAnswer string
 	}
 	return r.pattern.ReplaceAllStringFunc(s, func(ph string) string {
 		m := r.pattern.FindStringSubmatch(ph)
+		if v, ok := r.promptValues[m[1]+"."+m[2]]; ok {
+			return v
+		}
 		if !r.accepts(m) {
 			return ph
 		}
@@ -129,15 +133,20 @@ func (r templateResolver) render(s string, bus map[string]any, skipAnswer string
 			}
 			return formatted
 		}
+		if m[2] == "text" {
+			if texts, ok := v.([]string); ok {
+				return strings.Join(texts, "\n\n")
+			}
+		}
 		return fmt.Sprint(v)
 	})
 }
 
 func ResolveNodePlaceholders(n base.WorkflowNode, bus map[string]any) {
-	standardTemplates.resolveNode(n, bus)
+	standardTemplates.resolveNode(n, bus, nil)
 }
 
-func (r templateResolver) resolveNode(n base.WorkflowNode, bus map[string]any) {
+func (r templateResolver) resolveNode(n base.WorkflowNode, bus map[string]any, promptValues map[string]string) {
 	inp := getNodeInputs(n)
 	if inp != nil {
 		for i := range inp.Data {
@@ -173,7 +182,11 @@ func (r templateResolver) resolveNode(n base.WorkflowNode, bus map[string]any) {
 		}
 		s := f.String()
 		if s != "" && strings.Contains(s, "{{") {
-			f.SetString(r.render(s, bus, ""))
+			resolver := r
+			if name == "UserPrompt" && len(promptValues) > 0 {
+				resolver.pattern, resolver.promptValues = reStartPlaceholder, promptValues
+			}
+			f.SetString(resolver.render(s, bus, ""))
 		}
 	}
 
@@ -291,6 +304,52 @@ func hasCycle(degree map[string]int, edges map[string][]string) bool {
 	return len(ready) != len(pending)
 }
 
+func collectPlaceholderRefs(n base.WorkflowNode, templates templateResolver, prompt PromptAttachments) []string {
+	var refs []string
+	seen := make(map[string]bool)
+	add := func(s string, user bool) {
+		for _, m := range templates.matches(s) {
+			if user && prompt.references(m[1], m[2]) {
+				continue
+			}
+			if len(m) >= 2 && m[1] != "" && !seen[m[1]] {
+				seen[m[1]] = true
+				refs = append(refs, m[1])
+			}
+		}
+	}
+	rv := reflect.ValueOf(n)
+	for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			break
+		}
+		rv = rv.Elem()
+	}
+	if rv.IsValid() && rv.Kind() == reflect.Struct {
+		for _, name := range []string{"SystemPrompt", "UserPrompt"} {
+			if f := rv.FieldByName(name); f.IsValid() && f.Kind() == reflect.String {
+				add(f.String(), name == "UserPrompt")
+			}
+		}
+	}
+	if inp := getNodeInputs(n); inp != nil {
+		for _, in := range inp.Data {
+			if s, ok := in.Value.(string); ok {
+				add(s, false)
+			}
+		}
+	}
+	if out, ok := n.(*output_message.Node); ok {
+		for _, f := range out.ReturnFields {
+			if f.Source == "node" && !seen[f.NodeID] {
+				seen[f.NodeID] = true
+				refs = append(refs, f.NodeID)
+			}
+		}
+	}
+	return refs
+}
+
 // RunGraph closes the supplied event channel. Pass nil for a final result only.
 func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any) RunResult {
 	if streamChan != nil {
@@ -403,6 +462,10 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 	if err := g.validateReturnFields(true); err != nil {
 		return invalidGraph(err)
 	}
+	prompts, err := g.AttachmentPrompts()
+	if err != nil {
+		return invalidGraph(err)
+	}
 
 	resetReturnSources(id2node)
 	outEdges := make(map[string][]string, len(id2node))
@@ -468,48 +531,6 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		}
 	}
 
-	collectPlaceholderRefs := func(n base.WorkflowNode) []string {
-		var refs []string
-		seen := make(map[string]bool)
-		add := func(s string) {
-			for _, m := range templates.matches(s) {
-				if len(m) >= 2 && m[1] != "" && !seen[m[1]] {
-					seen[m[1]] = true
-					refs = append(refs, m[1])
-				}
-			}
-		}
-		rv := reflect.ValueOf(n)
-		for rv.Kind() == reflect.Interface || rv.Kind() == reflect.Pointer {
-			if rv.IsNil() {
-				break
-			}
-			rv = rv.Elem()
-		}
-		if rv.IsValid() && rv.Kind() == reflect.Struct {
-			for _, name := range []string{"SystemPrompt", "UserPrompt"} {
-				if f := rv.FieldByName(name); f.IsValid() && f.Kind() == reflect.String {
-					add(f.String())
-				}
-			}
-		}
-		if inp := getNodeInputs(n); inp != nil {
-			for _, in := range inp.Data {
-				if s, ok := in.Value.(string); ok {
-					add(s)
-				}
-			}
-		}
-		if out, ok := n.(*output_message.Node); ok {
-			for _, f := range out.ReturnFields {
-				if f.Source == "node" && !seen[f.NodeID] {
-					seen[f.NodeID] = true
-					refs = append(refs, f.NodeID)
-				}
-			}
-		}
-		return refs
-	}
 	sliceContains := func(slice []string, s string) bool {
 		for _, x := range slice {
 			if x == s {
@@ -522,7 +543,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		if opt.LiteralStartInputs && nodeSlug(n) == "start" {
 			continue
 		}
-		for _, aID := range collectPlaceholderRefs(n) {
+		for _, aID := range collectPlaceholderRefs(n, templates, prompts[bID]) {
 			if aID != bID && id2node[aID] != nil && !sliceContains(outEdges[aID], bID) {
 				outEdges[aID] = append(outEdges[aID], bID)
 				inDegree[bID]++
@@ -530,7 +551,20 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		}
 	}
 
-	if hasCycle(inDegree, outEdges) {
+	// Attachment dependencies wait for their source to complete. They cannot
+	// match an intent branch or activate a node controlled by another edge.
+	attachmentEdges := make(map[string][]string)
+	activationDegree := maps.Clone(inDegree)
+	allEdges := maps.Clone(outEdges)
+	for _, edge := range g.attachmentDependencies(prompts) {
+		if sliceContains(allEdges[edge.from], edge.to) {
+			continue
+		}
+		inDegree[edge.to]++
+		attachmentEdges[edge.from] = append(attachmentEdges[edge.from], edge.to)
+		allEdges[edge.from] = append(slices.Clone(allEdges[edge.from]), edge.to)
+	}
+	if hasCycle(inDegree, allEdges) {
 		return invalidGraph(errors.New("graph has cycle"))
 	}
 	if logger.Logger != nil {
@@ -617,7 +651,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		return reachable
 	}
 
-	var resolveEdge func(to string, arrived bool, readyList *[]string)
+	var resolveEdge func(to string, arrived, dataOnly bool, readyList *[]string)
 	var skipNode func(id string, readyList *[]string)
 
 	skipNode = func(id string, readyList *[]string) {
@@ -641,12 +675,15 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		}
 
 		for _, to := range outEdges[id] {
-			resolveEdge(to, false, readyList)
+			resolveEdge(to, false, false, readyList)
+		}
+		for _, to := range attachmentEdges[id] {
+			resolveEdge(to, false, true, readyList)
 		}
 	}
 
-	resolveEdge = func(to string, arrived bool, readyList *[]string) {
-		if arrived {
+	resolveEdge = func(to string, arrived, dataOnly bool, readyList *[]string) {
+		if arrived && (!dataOnly || activationDegree[to] == 0) {
 			arrivedCount[to]++
 		}
 		inDegree[to]--
@@ -692,15 +729,22 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				mu.Unlock()
 				continue
 			}
-			if !opt.LiteralStartInputs || slug != "start" {
-				templates.resolveNode(n, bus)
-			}
 			mu.Unlock()
 
 			if slug != "output_message" || opt.EmitOutputNodeEvents {
 				stream.sendNodeStartedEvent(id, slug, title, nil)
 			}
 			startAt := time.Now()
+			var promptValues map[string]string
+			var promptErr error
+			if prompt, ok := prompts[id]; ok {
+				promptValues, promptErr = prompt.values(ctx)
+			}
+			if promptErr == nil && (!opt.LiteralStartInputs || slug != "start") {
+				mu.Lock()
+				templates.resolveNode(n, bus, promptValues)
+				mu.Unlock()
+			}
 
 			if slug == "output_message" {
 				if ctx.Err() != nil {
@@ -737,7 +781,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				writeBus(bus, id, res.Outputs)
 				var readyList []string
 				for _, to := range outEdges[id] {
-					resolveEdge(to, true, &readyList)
+					resolveEdge(to, true, false, &readyList)
 				}
 				left--
 				all := left == 0
@@ -761,7 +805,17 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				continue
 			}
 
-			nr := n.Run(ctx)
+			var nr base.NodeRunResult
+			if promptErr != nil {
+				// Follow the same event and cancellation path as other node failures.
+				events := make(chan base.Event)
+				close(events)
+				nr = base.NodeRunResult{Events: events, Final: func() base.FinalResult {
+					return base.FinalResult{Status: base.RunStatusFailed, Error: promptErr.Error(), ErrorField: "user_prompt"}
+				}}
+			} else {
+				nr = n.Run(ctx)
+			}
 
 			bridgeDone := make(chan struct{})
 			go func(fromID string, evCh <-chan base.Event) {
@@ -846,7 +900,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				for _, to := range outEdges[id] {
 					if to == matchedNodeID {
 						matchedDirectSuccessor = true
-						resolveEdge(to, true, &readyList)
+						resolveEdge(to, true, false, &readyList)
 						continue
 					}
 
@@ -856,7 +910,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 						}
 						forcedSkip[nodeID] = true
 					}
-					resolveEdge(to, false, &readyList)
+					resolveEdge(to, false, false, &readyList)
 				}
 				if !matchedDirectSuccessor && res.Status == base.RunStatusSuccess {
 					res.Status = base.RunStatusFailed
@@ -865,8 +919,12 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 				}
 			} else {
 				for _, to := range outEdges[id] {
-					resolveEdge(to, true, &readyList)
+					resolveEdge(to, true, false, &readyList)
 				}
+			}
+
+			for _, to := range attachmentEdges[id] {
+				resolveEdge(to, res.Status == base.RunStatusSuccess, true, &readyList)
 			}
 
 			if logger.Logger != nil && len(readyList) > 0 {

@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -39,12 +40,95 @@ import (
 
 type imageRPC struct {
 	pb.UnimplementedInferenceServiceServer
-	calls chan *pb.ChatGenerateWorkerRequest
+	calls              chan *pb.ChatGenerateWorkerRequest
+	rounds             chan *pb.HarnessRoundRequest
+	answerWithoutTools atomic.Bool
+}
+
+func (s *imageRPC) ChatGenerateWorker(_ context.Context, r *pb.ChatGenerateWorkerRequest) (*pb.ChatGenerateWorkerResponse, error) {
+	if len(r.Images) != 0 {
+		return nil, fmt.Errorf("image reached text-only inference")
+	}
+	s.calls <- r
+	return &pb.ChatGenerateWorkerResponse{Answer: "compared", Done: true}, nil
 }
 
 func (s *imageRPC) ChatGenerateStreamWorkerV2(r *pb.ChatGenerateWorkerRequest, stream pb.InferenceService_ChatGenerateStreamWorkerV2Server) error {
 	s.calls <- r
 	return stream.Send(&pb.ChatGenerateWorkerResponse{Answer: "compared", Done: true})
+}
+
+func (s *imageRPC) HarnessRound(_ context.Context, r *pb.HarnessRoundRequest) (*pb.HarnessRoundResponse, error) {
+	s.rounds <- r
+	if s.answerWithoutTools.Load() {
+		return &pb.HarnessRoundResponse{Done: true, Turn: &pb.HarnessTurn{Text: "answered without reading"}}, nil
+	}
+	switch len(r.History) {
+	case 0:
+		if !slices.ContainsFunc(r.Tools, func(tool *pb.HarnessTool) bool { return tool.Name == "list_files" }) {
+			return nil, fmt.Errorf("file tools missing")
+		}
+		return &pb.HarnessRoundResponse{Done: true, Turn: &pb.HarnessTurn{Calls: []*pb.HarnessCall{{Id: "list-files", Name: "list_files", Arguments: []byte(`{}`)}}}}, nil
+	case 1:
+		var files []attachments.FileInfo
+		if len(r.History[0].Results) != 1 || json.Unmarshal([]byte(r.History[0].Results[0]), &files) != nil || len(files) != 1 || files[0].ID == "" {
+			return nil, fmt.Errorf("file list invalid")
+		}
+		arg, _ := json.Marshal(map[string]string{"file_id": files[0].ID})
+		return &pb.HarnessRoundResponse{Done: true, Turn: &pb.HarnessTurn{Calls: []*pb.HarnessCall{{Id: "read-file", Name: "read_file", Arguments: arg}}}}, nil
+	default:
+		return &pb.HarnessRoundResponse{Done: true, Turn: &pb.HarnessTurn{Text: "compared"}}, nil
+	}
+}
+
+func (s *imageRPC) HarnessRoundV2(ctx context.Context, r *pb.HarnessRoundRequest) (*pb.HarnessRoundResponse, error) {
+	return s.HarnessRound(ctx, r)
+}
+
+type unreadPDFStore struct {
+	expected []byte
+	writes   atomic.Int32
+	reads    atomic.Int32
+}
+
+func (s *unreadPDFStore) Put(_ context.Context, _ string, body []byte) error {
+	s.writes.Add(1)
+	if !bytes.Equal(body, s.expected) {
+		return fmt.Errorf("stored PDF differs from upload")
+	}
+	return nil
+}
+
+func (s *unreadPDFStore) Open(context.Context, string) (io.ReadCloser, error) {
+	s.reads.Add(1)
+	return nil, fmt.Errorf("unexpected PDF read")
+}
+
+func (*unreadPDFStore) Delete(context.Context, string) error { return nil }
+
+func routePDF(text string) []byte {
+	stream := "BT /F1 12 Tf 20 20 Td (" + text + ") Tj ET\n"
+	objects := []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+		"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+		fmt.Sprintf("<< /Length %d >>\nstream\n%sendstream", len(stream), stream),
+	}
+	var pdf bytes.Buffer
+	pdf.WriteString("%PDF-1.7\n")
+	offsets := make([]int, len(objects))
+	for i, object := range objects {
+		offsets[i] = pdf.Len()
+		fmt.Fprintf(&pdf, "%d 0 obj\n%s\nendobj\n", i+1, object)
+	}
+	xref := pdf.Len()
+	fmt.Fprintf(&pdf, "xref\n0 %d\n0000000000 65535 f \n", len(objects)+1)
+	for _, offset := range offsets {
+		fmt.Fprintf(&pdf, "%010d 00000 n \n", offset)
+	}
+	fmt.Fprintf(&pdf, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objects)+1, xref)
+	return pdf.Bytes()
 }
 
 func mockImageRPC(t *testing.T, db *gorm.DB) *imageRPC {
@@ -57,7 +141,7 @@ func mockImageRPC(t *testing.T, db *gorm.DB) *imageRPC {
 	if err := db.Create(&m).Error; err != nil {
 		t.Fatal(err)
 	}
-	stub := &imageRPC{calls: make(chan *pb.ChatGenerateWorkerRequest, 16)}
+	stub := &imageRPC{calls: make(chan *pb.ChatGenerateWorkerRequest, 16), rounds: make(chan *pb.HarnessRoundRequest, 16)}
 	server := grpc.NewServer(grpc.WaitForHandlers(true))
 	pb.RegisterInferenceServiceServer(server, stub)
 	listener := bufconn.Listen(1 << 20)
@@ -166,7 +250,7 @@ func TestChatImageAdminSwitch(t *testing.T) {
 				t.Fatal("image switch changed application access")
 			}
 			agent := agents[0].(map[string]any)
-			if agent["accepts_documents"] != nil || (agent["accepts_images"] == true) != want || (agent["image_limits"] != nil) != want {
+			if agent["accepts_documents"] != nil || (agent["accepts_images"] == true) != want || (agent["image_limits"] != nil) != want || (agent["accepts_files"] == true) != want || (agent["file_limits"] != nil) != want {
 				t.Fatalf("external catalog did not reflect image access=%t", want)
 			}
 			req := httptest.NewRequestWithContext(ctx, "GET", "/v1/plaza/workspace/"+apiWorkspace+"/apps/released", nil)
@@ -181,7 +265,7 @@ func TestChatImageAdminSwitch(t *testing.T) {
 			}
 			apps := envelope.Data.Apps
 			i := slices.IndexFunc(apps, func(a plaza.ReleasedAppRow) bool { return a.AppId == "30" })
-			if i < 0 || apps[i].ChatImagesEnabled != want || apps[i].AcceptsDocuments != want || apps[i].AcceptsImages != want || (apps[i].ImageLimits != nil) != want {
+			if i < 0 || apps[i].ChatImagesEnabled != want || apps[i].AcceptsDocuments != want || apps[i].AcceptsFiles != want || (apps[i].FileLimits != nil) != want || apps[i].AcceptsImages != want || (apps[i].ImageLimits != nil) != want {
 				t.Fatalf("workspace catalog did not reflect image access=%t", want)
 			}
 			if !want {
@@ -479,13 +563,13 @@ func TestPlazaDocumentRuns(t *testing.T) {
 		publish(imageRelease)
 		upload := postChatFile(t, ctx, router, files, owner, "plaza", "report.txt", []byte(marker))
 		var result struct{ Data attachments.View }
-		if upload.Code != 200 || json.Unmarshal(upload.Body.Bytes(), &result) != nil || result.Data.Type != "document" || result.Data.TextBytes != len(marker) || strings.Contains(upload.Body.String(), marker) {
+		if upload.Code != 200 || json.Unmarshal(upload.Body.Bytes(), &result) != nil || result.Data.Type != "file" || result.Data.TextBytes != 0 || strings.Contains(upload.Body.String(), marker) {
 			t.Fatal("upload", upload.Code)
 		}
 		doc := result.Data.FileID
 		image := uploadChatImage(t, ctx, router, files, owner, "plaza")
-		mixed := fmt.Sprintf(`{"attachments":[{"type":"document","file_id":%q},{"type":"image","file_id":%q}]}`, doc, image)
-		run := func(path, data string) *httptest.ResponseRecorder {
+		mixed := fmt.Sprintf(`{"attachments":[{"type":"file","file_id":%q},{"type":"image","file_id":%q}]}`, doc, image)
+		run := func(ctx context.Context, path, data string) *httptest.ResponseRecorder {
 			req := httptest.NewRequestWithContext(ctx, "POST", path, strings.NewReader(data))
 			req.Header.Set("Authorization", "Bearer "+owner)
 			req.Header.Set("Content-Type", "application/json")
@@ -494,7 +578,7 @@ func TestPlazaDocumentRuns(t *testing.T) {
 			return rec
 		}
 		for _, path := range []string{ask, "/v1" + base + "/workflows/draws/run"} {
-			if rec := run(path, mixed); rec.Code != 422 || !strings.Contains(rec.Body.String(), "文档") {
+			if rec := run(ctx, path, mixed); rec.Code != 422 || !strings.Contains(rec.Body.String(), "文件") {
 				t.Fatalf("unconfigured or debug accepted: %s %d", path, rec.Code)
 			}
 		}
@@ -504,21 +588,25 @@ func TestPlazaDocumentRuns(t *testing.T) {
 		publish(strings.Replace(imageRelease, `"slug":"llm"`, `"slug":"llm","receive_documents":true`, 1))
 		list, err := plaza.ListReleasedApps(apiWorkspace)
 		if err != nil || !slices.ContainsFunc(list, func(row plaza.ReleasedAppRow) bool {
-			return row.AppId == app && row.AcceptsImages && row.AcceptsDocuments && row.ChatImagesEnabled
+			return row.AppId == app && row.AcceptsImages && row.AcceptsFiles && row.AcceptsDocuments && row.ChatImagesEnabled
 		}) {
 			t.Fatal("missing publication capability", err)
 		}
-		rec := run(ask, mixed)
+		rec := run(ctx, ask, mixed)
 		if body := rec.Body.String(); rec.Code != 200 || !strings.Contains(body, "compared") || strings.Contains(body, marker) || strings.Contains(body, doc) {
 			t.Fatalf("unexpected stream, HTTP %d", rec.Code)
 		}
-		select {
-		case r := <-stub.calls:
-			if len(r.Images) != 1 || r.Images[0].Ordinal != 2 || !bytes.Equal(r.Images[0].Data, chatimages.PNG(t, 1)) || !strings.Contains(r.UserPrompt, marker) || strings.Contains(r.SystemPrompt, marker) || strings.Contains(r.UserPrompt, doc) {
-				t.Fatal("invalid document text, scope, or image ordinal")
-			}
-		default:
-			t.Fatal("missing mixed inference")
+		if len(stub.calls) != 0 || len(stub.rounds) != 3 {
+			t.Fatalf("expected three file tool rounds, got %d", len(stub.rounds))
+		}
+		first, second, third := <-stub.rounds, <-stub.rounds, <-stub.rounds
+		if images := first.Model.GetImages(); len(images) != 1 || images[0].Ordinal != 2 || !bytes.Equal(images[0].Data, chatimages.PNG(t, 1)) {
+			t.Fatal("wrong image or mixed-attachment order")
+		}
+		if len(first.History) != 0 || strings.Contains(first.Model.UserPrompt, marker) || strings.Contains(first.Model.SystemPrompt, marker) ||
+			strings.Contains(first.Model.UserPrompt, doc) || strings.Contains(second.History[0].Results[0], marker) ||
+			!strings.Contains(strings.Join(third.History[1].Results, ""), marker) {
+			t.Fatal("file contents should only be available after an explicit read")
 		}
 		var conversation string
 		if err := db.Table("plaza_chat_conversations").Where("app_id = ?", app).Select("id").Take(&conversation).Error; err != nil {
@@ -541,6 +629,440 @@ func TestPlazaDocumentRuns(t *testing.T) {
 		}
 		if res := download(owner); res.Code != 200 || res.Body.String() != marker || !strings.Contains(res.Header().Get("Content-Disposition"), "report.txt") {
 			t.Fatal("download failed", res.Code)
+		}
+		const throughReaders = `{"workflow":{"graph":{"nodes":[
+			{"id":"aabbccdd","slug":"start","attachment_input":true},
+			{"id":"11112222","slug":"llm","image_source":{"node_id":"cccccccc","field":"images"},"file_source":{"node_id":"dddddddd","field":"files"},
+			 "user_prompt":"{{aabbccdd.text}}","provider_config":{"provider_id":"40","model_id":"41"}},
+			{"id":"cccccccc","slug":"file_read","attachment_source":{"node_id":"aabbccdd","field":"attachments"},
+			 "operation":"images","inputs":{"data":[{"name":"ordinal","value":3}]}},
+			{"id":"dddddddd","slug":"file_read","attachment_source":{"node_id":"aabbccdd","field":"attachments"},"operation":"list"},
+			{"id":"bbbbbbbb","slug":"output_message","inputs":{"data":[{"name":"output","value":"{{11112222.answer}}"}]}}
+		],"edges":[]}}}`
+		t.Run("typed attachment sources", func(t *testing.T) {
+			publish(strings.Replace(throughReaders, `"operation":"list"`, `"operation":"read","inputs":{"data":[{"name":"ordinal","value":2}]}`, 1))
+			list, err := plaza.ListReleasedApps(apiWorkspace)
+			if err != nil || !slices.ContainsFunc(list, func(item plaza.ReleasedAppRow) bool {
+				return item.AppId == app && item.AcceptsFiles && item.AcceptsImages
+			}) {
+				t.Fatal("published reader capabilities missing", err)
+			}
+			file := func(name string, data []byte) string {
+				t.Helper()
+				rec := postChatFile(t, ctx, router, files, owner, "plaza", name, data)
+				var v struct{ Data attachments.View }
+				if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &v) != nil || v.Data.FileID == "" {
+					t.Fatalf("upload failed: %d", rec.Code)
+				}
+				return v.Data.FileID
+			}
+			const selected = "selected-file-marker"
+			const omitted = "omitted-file-marker"
+			request := fmt.Sprintf(`{"query":"review","attachments":[{"type":"image","file_id":%q},{"type":"file","file_id":%q},{"type":"image","file_id":%q},{"type":"file","file_id":%q}]}`,
+				file("first.png", chatimages.PNG(t, 1)), file("selected.txt", []byte(selected)),
+				file("second.png", chatimages.PNG(t, 2)), file("omitted.txt", []byte(omitted)))
+			response := run(ctx, ask, request)
+			if response.Code != 200 || !strings.Contains(response.Body.String(), "compared") || len(stub.rounds) != 3 || len(stub.calls) != 0 {
+				t.Fatalf("source-bound workflow did not complete, HTTP %d, rounds %d", response.Code, len(stub.rounds))
+			}
+			for step := 0; step < 3; step++ {
+				round := <-stub.rounds
+				pics := round.Model.GetImages()
+				if len(pics) != 1 || pics[0].Ordinal != 3 || !bytes.Equal(pics[0].Data, chatimages.PNG(t, 2)) {
+					t.Fatal("LLM received images outside the selection")
+				}
+				raw, _ := json.Marshal(round)
+				if !strings.Contains(round.Model.UserPrompt, "selected.txt") || bytes.Contains(raw, []byte("omitted.txt")) ||
+					bytes.Contains(raw, []byte(omitted)) || bytes.Contains(raw, []byte(selected)) != (step == 2) {
+					t.Fatal("file selection or tool visibility mismatch")
+				}
+			}
+		})
+		const oneReader = `{"workflow":{"graph":{"nodes":[
+			{"id":"aabbccdd","slug":"start","attachment_input":true},
+			{"id":"cccccccc","slug":"file_read","operation":"attachments","attachment_source":{"node_id":"aabbccdd","field":"attachments"}},
+			{"id":"11112222","slug":"llm","image_source":{"node_id":"cccccccc","field":"images"},"file_source":{"node_id":"cccccccc","field":"files"},
+			 "user_prompt":"{{aabbccdd.text}}","provider_config":{"provider_id":"40","model_id":"41"}},
+			{"id":"bbbbbbbb","slug":"output_message","inputs":{"data":[{"name":"output","value":"{{11112222.answer}}"}]}}
+		],"edges":[]}}}`
+		t.Run("single reader", func(t *testing.T) {
+			const fileSource = `"file_source":{"node_id":"cccccccc","field":"files"},`
+			const imageSource = `"image_source":{"node_id":"cccccccc","field":"images"},`
+			for _, tc := range []struct {
+				name, omit  string
+				image, file bool
+			}{
+				{"mixed", "", true, true},
+				{"images only", "", true, false},
+				{"text only", "", false, false},
+				{"file output unbound", fileSource, true, true},
+				{"image output unbound", imageSource, true, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					publish(strings.Replace(oneReader, tc.omit, "", 1))
+					refs := []attachments.Input{}
+					if tc.image {
+						refs = append(refs, attachments.Input{Type: "image", FileID: uploadChatImage(t, ctx, router, files, owner, "plaza")})
+					}
+					if tc.file {
+						rec := postChatFile(t, ctx, router, files, owner, "plaza", "summary.txt", []byte(marker))
+						var v struct{ Data attachments.View }
+						if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &v) != nil || v.Data.FileID == "" {
+							t.Fatal("upload failed", rec.Code)
+						}
+						refs = append(refs, attachments.Input{Type: "file", FileID: v.Data.FileID})
+					}
+					body, _ := json.Marshal(gin.H{"query": "review", "attachments": refs})
+					response := run(ctx, ask, string(body))
+					if response.Code != 200 || !strings.Contains(response.Body.String(), "compared") {
+						t.Fatalf("single reader failed, HTTP %d", response.Code)
+					}
+					var request *pb.ChatGenerateWorkerRequest
+					if tc.file && tc.omit != fileSource {
+						if len(stub.rounds) != 3 || len(stub.calls) != 0 {
+							t.Fatal("expected one file tool loop")
+						}
+						initial, listing, read := <-stub.rounds, <-stub.rounds, <-stub.rounds
+						request = initial.Model
+						if !strings.Contains(request.UserPrompt, "summary.txt") || strings.Contains(request.UserPrompt, marker) ||
+							strings.Contains(listing.History[0].Results[0], marker) || !strings.Contains(read.History[1].Results[0], marker) {
+							t.Fatal("file body must only appear after the read tool is called")
+						}
+					} else {
+						if len(stub.rounds) != 0 || len(stub.calls) != 1 {
+							t.Fatal("empty or unbound file output exposed file tools")
+						}
+						request = <-stub.calls
+						if request.UserPrompt != "review" {
+							t.Fatal("empty or unbound file output changed the prompt")
+						}
+					}
+					if tc.image && tc.omit != imageSource {
+						if len(request.Images) != 1 || request.Images[0].Ordinal != 1 || !bytes.Equal(request.Images[0].Data, chatimages.PNG(t, 1)) {
+							t.Fatal("selected image was missing or changed")
+						}
+					} else if len(request.Images) != 0 {
+						t.Fatal("empty or unbound image output sent images")
+					}
+				})
+			}
+		})
+		const promptReader = `{"workflow":{"graph":{"nodes":[
+			{"id":"aabbccdd","slug":"start","attachment_input":true},
+			{"id":"reader","slug":"file_read","operation":"attachments","attachment_source":{"node_id":"aabbccdd","field":"attachments"}},
+			{"id":"11112222","slug":"llm","user_prompt":"{{aabbccdd.text}}","provider_config":{"provider_id":"40","model_id":"41"}},
+			{"id":"bbbbbbbb","slug":"output_message","inputs":{"data":[{"name":"output","value":"{{11112222.answer}}"}]}}
+		],"edges":[]}}}`
+		prompt := func(s string) string {
+			return strings.Replace(promptReader, "{{aabbccdd.text}}", s, 1)
+		}
+		t.Run("prompt variables", func(t *testing.T) {
+			const literal = "literal {{reader.files}} {{reader.images}} {{aabbccdd.text}}"
+			post := func(name, body string) string {
+				t.Helper()
+				rec := postChatFile(t, ctx, router, files, owner, "plaza", name, []byte(body))
+				var v struct{ Data attachments.View }
+				if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &v) != nil || v.Data.FileID == "" {
+					t.Fatal("upload failed", rec.Code)
+				}
+				return v.Data.FileID
+			}
+			publish(prompt("before {{reader.text}} after {{aabbccdd.text}}"))
+			body := fmt.Sprintf(`{"query":"{{reader.files}}","attachments":[{"type":"file","file_id":%q},{"type":"file","file_id":%q},{"type":"image","file_id":%q}]}`,
+				post("a.txt", literal), post("b.md", "second"), uploadChatImage(t, ctx, router, files, owner, "plaza"))
+			response := run(ctx, ask, body)
+			if response.Code != 200 || !strings.Contains(response.Body.String(), "compared") ||
+				strings.Contains(response.Body.String(), literal) || len(stub.calls) != 1 || len(stub.rounds) != 0 {
+				t.Fatalf("expected one plain completion, got HTTP %d, %d calls and %d tool rounds", response.Code, len(stub.calls), len(stub.rounds))
+			}
+			request := <-stub.calls
+			if request.UserPrompt != "before "+literal+"\n\nsecond after {{reader.files}}" || len(request.Images) != 0 ||
+				strings.Contains(request.SystemPrompt, literal) {
+				t.Fatal("text was missing, re-evaluated as template syntax, or granted attachment access")
+			}
+			publish(strings.Replace(prompt("review {{reader.text}}"), `"operation":"attachments"`,
+				`"operation":"read","inputs":{"data":[{"name":"ordinal","value":2}]}`, 1))
+			response = run(ctx, ask, fmt.Sprintf(`{"attachments":[{"type":"file","file_id":%q},{"type":"file","file_id":%q}]}`,
+				post("first.txt", "unselected"), post("second.txt", "selected")))
+			if response.Code != 200 || len(stub.calls) != 1 || (<-stub.calls).UserPrompt != "review selected" || len(stub.rounds) != 0 {
+				t.Fatal("explicit read did not interpolate only the selected text")
+			}
+			publish(prompt("{{aabbccdd.text}}{{reader.text}}"))
+			response = run(ctx, ask, `{"query":"no files"}`)
+			if response.Code != 200 || len(stub.calls) != 1 || (<-stub.calls).UserPrompt != "no files" {
+				t.Fatal("optional missing attachment should insert an empty string")
+			}
+			response = run(ctx, ask, fmt.Sprintf(`{"attachments":[{"type":"file","file_id":%q}]}`, post("raw.bin", "private\x00data")))
+			if len(stub.calls) != 0 || len(stub.rounds) != 0 || strings.Contains(response.Body.String(), "private") ||
+				strings.Contains(response.Body.String(), "compared") || !strings.Contains(response.Body.String(), "failed") {
+				t.Fatalf("unsupported file was sent to inference or failed silently, HTTP %d", response.Code)
+			}
+			publish(prompt("review {{reader.images}}{{reader.files}}{{reader.images}}"))
+			body = fmt.Sprintf(`{"attachments":[{"type":"file","file_id":%q},{"type":"image","file_id":%q}]}`,
+				post("report.txt", literal), uploadChatImage(t, ctx, router, files, owner, "plaza"))
+			response = run(ctx, ask, body)
+			if response.Code != 200 || !strings.Contains(response.Body.String(), "compared") ||
+				len(stub.calls) != 0 || len(stub.rounds) != 3 {
+				t.Fatalf("prompt did not bind tool and vision inputs, HTTP %d", response.Code)
+			}
+			initial, listing, read := <-stub.rounds, <-stub.rounds, <-stub.rounds
+			if len(initial.Model.Images) != 1 || initial.Model.Images[0].Ordinal != 2 ||
+				!strings.Contains(initial.Model.UserPrompt, "report.txt") || strings.Contains(initial.Model.UserPrompt, "reader.") ||
+				strings.Contains(initial.Model.UserPrompt, "map[") || strings.Contains(initial.Model.UserPrompt, literal) ||
+				strings.Contains(listing.History[0].Results[0], literal) || !strings.Contains(read.History[1].Results[0], literal) {
+				t.Fatal("wrong prompt or attachments after variable binding")
+			}
+		})
+		t.Run("extract attachment text", func(t *testing.T) {
+			graph := strings.Replace(prompt("review {{reader.text}}{{reader.images}}"), `"operation":"attachments"`, `"operation":"extract","include_files":true,"include_images":true,"required":true`, 1)
+			graph = strings.Replace(graph, `"slug":"output_message"`, `"slug":"output_message","return_fields":[{"name":"documents","type":"array","source":"node","node_id":"reader","field":"text"}]`, 1)
+			publish(graph)
+			upload := func(origin, name string, body []byte) string {
+				t.Helper()
+				rec := postChatFile(t, ctx, router, files, owner, origin, name, body)
+				var v struct{ Data attachments.View }
+				if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &v) != nil || v.Data.FileID == "" {
+					t.Fatalf("upload failed: HTTP %d", rec.Code)
+				}
+				return v.Data.FileID
+			}
+			const first, second = "first parsed document", "second parsed document"
+			pdf := routePDF("synthetic PDF source text")
+			var conversions atomic.Int32
+			converter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/convert/file" {
+					http.Error(w, "unexpected conversion endpoint", http.StatusNotFound)
+					return
+				}
+				original, _, err := r.FormFile("files")
+				if err != nil {
+					http.Error(w, "missing PDF part", http.StatusBadRequest)
+					return
+				}
+				defer original.Close()
+				body, err := io.ReadAll(original)
+				if err != nil || !bytes.Equal(body, pdf) || r.FormValue("from_formats") != "pdf" {
+					http.Error(w, "unexpected PDF data or metadata", http.StatusBadRequest)
+					return
+				}
+				conversions.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(gin.H{"status": "success", "document": gin.H{"md_content": second}})
+			}))
+			t.Cleanup(converter.Close)
+			t.Setenv("APPENV_DEEPCORE.DOCLING_URL", converter.URL)
+			imageID := uploadChatImage(t, ctx, router, files, owner, "plaza")
+			request := fmt.Sprintf(`{"attachments":[{"type":"file","file_id":%q},{"type":"image","file_id":%q},{"type":"file","file_id":%q}]}`,
+				upload("plaza", "first.txt", []byte(first)), imageID, upload("plaza", "second.pdf", pdf))
+			if conversions.Load() != 0 {
+				t.Fatal("PDF upload converted before workflow execution")
+			}
+			response := run(ctx, ask, request)
+			if response.Code != 200 || !strings.Contains(response.Body.String(), "compared") || len(stub.calls) != 1 || len(stub.rounds) != 0 {
+				t.Fatalf("expected one completion without file tools, HTTP %d: %s", response.Code, response.Body.String())
+			}
+			if conversions.Load() != 1 {
+				t.Fatalf("expected one automatic PDF conversion, got %d", conversions.Load())
+			}
+			call := <-stub.calls
+			if call.UserPrompt != "review "+first+"\n\n"+second || len(call.Images) != 1 || call.Images[0].Ordinal != 2 ||
+				!bytes.Equal(call.Images[0].Data, chatimages.PNG(t, 1)) {
+				t.Fatalf("expected ordered text and separate vision input, prompt=%q", call.UserPrompt)
+			}
+			// The Plaza stream only projects the assistant reply. Debugging
+			// also exposes typed return fields from the same graph.
+			debug := fmt.Sprintf(`{"attachments":[{"type":"file","file_id":%q},{"type":"file","file_id":%q}]}`,
+				upload("debug", "first.txt", []byte(first)), upload("debug", "second.pdf", pdf))
+			response = run(ctx, "/v1"+base+"/workflows/draws/run", debug)
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"documents":["first parsed document","second parsed document"]`) {
+				t.Fatal("workflow did not return extracted texts as an array")
+			}
+			if len(stub.calls) != 1 || len(stub.rounds) != 0 {
+				t.Fatal("debug extract enabled file tools")
+			}
+			<-stub.calls
+			response = run(ctx, "/v1"+base+"/workflows/draws/run", `{"inputs":{"text":"no attachments"}}`)
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"documents":[]`) ||
+				len(stub.calls) != 1 || len(stub.rounds) != 0 {
+				t.Fatal("a saved required flag prevented running without attachments or changed the text array type")
+			}
+			empty := <-stub.calls
+			if empty.UserPrompt != "review" || len(empty.Images) != 0 {
+				t.Fatal("missing attachments must expand to an empty string and supply no images")
+			}
+			bad := fmt.Sprintf(`{"attachments":[{"type":"file","file_id":%q}]}`, upload("plaza", "invalid.bin", []byte("private\x00payload")))
+			response = run(ctx, ask, bad)
+			if len(stub.calls) != 0 || len(stub.rounds) != 0 || !strings.Contains(response.Body.String(), "failed") ||
+				strings.Contains(response.Body.String(), "private") {
+				t.Fatal("extraction failure reached inference, leaked content or failed silently")
+			}
+		})
+		t.Run("PDF without tool calls", func(t *testing.T) {
+			publish(prompt("{{aabbccdd.text}} {{reader.files}}"))
+			const filename = "unread.pdf"
+			const pdfText = "synthetic private PDF text"
+			pdf := routePDF(pdfText)
+			store := &unreadPDFStore{expected: pdf}
+			pdfContext := attachments.WithResources(ctx, attachments.Resources{Objects: store})
+
+			var parses atomic.Int32
+			converter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				parses.Add(1)
+				http.Error(w, "unexpected PDF conversion", http.StatusInternalServerError)
+			}))
+			defer converter.Close()
+			t.Setenv("APPENV_DEEPCORE.DOCLING_URL", converter.URL)
+
+			stub.answerWithoutTools.Store(true)
+			t.Cleanup(func() { stub.answerWithoutTools.Store(false) })
+			uploaded := postChatFile(t, pdfContext, router, files, owner, "plaza", filename, pdf)
+			var result struct{ Data attachments.View }
+			if uploaded.Code != 200 || json.Unmarshal(uploaded.Body.Bytes(), &result) != nil ||
+				result.Data.FileID == "" || result.Data.Type != "file" || result.Data.Name != filename ||
+				result.Data.SizeBytes != int64(len(pdf)) || result.Data.TextBytes != 0 {
+				t.Fatalf("PDF upload failed or included parsed metadata, HTTP %d", uploaded.Code)
+			}
+			const question = "Please acknowledge the PDF."
+			body := fmt.Sprintf(`{"query":%q,"attachments":[{"type":"file","file_id":%q}]}`, question, result.Data.FileID)
+			response := run(pdfContext, ask, body)
+			reply := response.Body.String()
+			if response.Code != 200 || !strings.Contains(reply, "answered without reading") ||
+				strings.Contains(reply, pdfText) || strings.Contains(reply, result.Data.FileID) {
+				t.Fatalf("workflow did not answer directly without exposing file data, HTTP %d", response.Code)
+			}
+			if len(stub.calls) != 0 || len(stub.rounds) != 1 {
+				t.Fatalf("expected one model round with no file calls, got %d rounds", len(stub.rounds))
+			}
+			first := <-stub.rounds
+			prompt := first.GetModel().GetUserPrompt()
+			var manifest []attachments.FileInfo
+			line := prompt[strings.LastIndex(prompt, "\n")+1:]
+			if len(first.History) != 0 || !strings.Contains(prompt, question) ||
+				!slices.ContainsFunc(first.Tools, func(tool *pb.HarnessTool) bool { return tool.Name == "parse_document" }) ||
+				json.Unmarshal([]byte(line), &manifest) != nil || len(manifest) != 1 ||
+				manifest[0].Name != filename || manifest[0].SizeBytes != int64(len(pdf)) || !strings.HasPrefix(manifest[0].ID, "f_") ||
+				strings.Contains(prompt, pdfText) || strings.Contains(prompt, result.Data.FileID) ||
+				strings.Contains(first.GetModel().GetSystemPrompt(), pdfText) {
+				t.Fatal("initial model request should contain PDF metadata and an opaque reference only")
+			}
+			if store.writes.Load() != 1 || store.reads.Load() != 0 || parses.Load() != 0 {
+				t.Fatalf("unexpected PDF I/O, writes=%d reads=%d parses=%d", store.writes.Load(), store.reads.Load(), parses.Load())
+			}
+		})
+	})
+}
+
+func TestWorkflowFileReadRuns(t *testing.T) {
+	previous := logger.Logger
+	logger.Logger = zap.NewNop()
+	t.Cleanup(func() { logger.Logger = previous })
+	testWorkflowDatabases(t, func(t *testing.T, dialect gorm.Dialector) {
+		t.Setenv("APPENV_CHAT_IMAGES_ENABLED", "true")
+		t.Setenv("APPENV_CHAT_IMAGES_WORKSPACES", "")
+		ctx := chatimages.Context(t)
+		router, db, owner, _ := externalRouterDB(t, dialect)
+		const app = "1900000000000000030"
+		const base = "/v1/workspace/" + apiWorkspace + "/apps/" + app
+		if err := db.Exec("INSERT INTO core_apps(id, workspace_id, name, mode) VALUES(?,?,?,?)", app, apiWorkspace, "文件阅读", "workflow").Error; err != nil {
+			t.Fatal(err)
+		}
+		_, publish := workflowRelease(t, app)
+		const reader = `{"workflow":{"graph":{"nodes":[
+			{"id":"aabbccdd","slug":"start","attachment_input":true},
+			{"id":"11112222","slug":"file_read","attachment_source":{"node_id":"aabbccdd","field":"attachments"},"operation":"search","inputs":{"data":[{"name":"ordinal","value":1},{"name":"query","value":"marker"}]}},
+			{"id":"bbbbbbbb","slug":"output_message","inputs":{"data":[{"name":"output","value":"{{11112222.text}}"}]}}
+			],"edges":[{"from_node_id":"aabbccdd","to_node_id":"11112222"},{"from_node_id":"11112222","to_node_id":"bbbbbbbb"}]}}}`
+		publish(reader)
+		const marker = "synthetic marker from the explicit search"
+		upload := func(path, actor, origin, name, contents string) string {
+			t.Helper()
+			rec := postChatFile(t, ctx, router, path, actor, origin, name, []byte(contents))
+			var response struct{ Data attachments.View }
+			if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &response) != nil || response.Data.Type != "file" || response.Data.FileID == "" || strings.Contains(rec.Body.String(), contents) {
+				t.Fatalf("file upload failed, HTTP %d", rec.Code)
+			}
+			return response.Data.FileID
+		}
+		input := func(ids ...string) string {
+			refs := make([]attachments.Input, 0, len(ids))
+			for _, id := range ids {
+				refs = append(refs, attachments.Input{Type: "file", FileID: id})
+			}
+			data, _ := json.Marshal(map[string]any{"attachments": refs})
+			return string(data)
+		}
+		debug := func(ids ...string) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(ctx, "POST", base+"/workflows/draws/run", strings.NewReader(input(ids...)))
+			req.Header.Set("Authorization", "Bearer "+owner)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(&imageStreamRecorder{rec}, req)
+			return rec
+		}
+		const secondMarker = "second marker in the same turn"
+		for _, tt := range []struct {
+			selector string
+			second   bool
+		}{
+			{`{"name":"ordinal","value":1}`, false},
+			{`{"name":"filename","value":"other.log"}`, true},
+			{`{"name":"all","value":true}`, true},
+		} {
+			publish(strings.Replace(reader, `{"name":"ordinal","value":1}`, tt.selector, 1))
+			first := upload(base+"/attachments", owner, "debug", "arbitrary.log", marker)
+			second := upload(base+"/attachments", owner, "debug", "other.log", secondMarker)
+			rec := debug(first, second)
+			body := rec.Body.String()
+			wantFirst := !strings.Contains(tt.selector, "filename")
+			if rec.Code != 200 || strings.Contains(body, marker) != wantFirst || strings.Contains(body, secondMarker) != tt.second {
+				t.Fatalf("file_read did not return the selected text windows, HTTP %d", rec.Code)
+			}
+			var redacted bool
+			for _, line := range strings.Split(rec.Body.String(), "\n") {
+				if strings.Contains(line, `"node_type":"file_read"`) && strings.Contains(line, `"event":"node_finished"`) {
+					redacted = strings.Contains(line, `"outputs_redacted":true`) && !strings.Contains(line, marker) && !strings.Contains(line, secondMarker)
+				}
+			}
+			if !redacted {
+				t.Fatal("file reader debugging event was not redacted")
+			}
+		}
+		publish(strings.Replace(reader, `"slug":"start"`, `"slug":"start","async":true`, 1))
+		call := externalCalls(t, router)
+		issue := func(name string) string {
+			return call("POST", keyPath, owner, gin.H{"name": name, "scopes": []string{"agents:read", "agents:run", "runs:read"}, "app_ids": []string{app}}, 201)["secret"].(string)
+		}
+		key, other := issue("file reader"), issue("unauthorized for file")
+		catalog := call("GET", agentsPath, key, nil, 200)["agents"].([]any)
+		if len(catalog) != 1 || catalog[0].(map[string]any)["accepts_files"] != true || catalog[0].(map[string]any)["file_limits"] == nil {
+			t.Fatal("published file_read capability missing")
+		}
+		endpoint := agentsPath + "/" + app
+		id := upload(endpoint+"/files", key, "", "arbitrary.log", marker)
+		submit := func(actor string) *httptest.ResponseRecorder {
+			req := httptest.NewRequestWithContext(ctx, "POST", endpoint+"/runs", strings.NewReader(input(id)))
+			req.Header.Set("Authorization", "Bearer "+actor)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			return rec
+		}
+		if rec := submit(other); rec.Code != 404 {
+			t.Fatalf("cross-key file accepted, HTTP %d", rec.Code)
+		}
+		queued := workflowResponse(t, submit(key), 202)
+		var payload string
+		if err := db.Table("api_workflow_runs").Where("id=?", queued["run_id"]).Select("payload").Take(&payload).Error; err != nil ||
+			!strings.Contains(payload, "file_request_v2") || strings.Contains(payload, marker) {
+			t.Fatal("invalid queued file projection", err)
+		}
+		publish(echoRelease)
+		if ok, err := external.ProcessWorkflow(ctx, db); !ok || err != nil {
+			t.Fatal("file workflow did not execute", err)
+		}
+		out := call("GET", endpoint+"/runs/"+queued["run_id"].(string), key, nil, 200)
+		if out["status"] != "succeeded" || out["answer"] != marker {
+			t.Fatal("worker did not read from pinned workflow version")
 		}
 	})
 }

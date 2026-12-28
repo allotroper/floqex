@@ -21,7 +21,23 @@ var (
 	errUnavailable = errors.New("文件设置不可用")
 )
 
+// Chat limits are independent of dataset uploads. The image sublimit is unchanged.
+type FileLimits struct {
+	MaxBytes      int64 `json:"max_bytes"`
+	MaxTotalBytes int64 `json:"max_total_bytes"`
+	MaxFiles      int   `json:"max_files"`
+}
+
+var ErrChatLimits = errors.New("对话文件大小须为 1 至 100 MiB，每轮总量须为 12 至 400 MiB 且不小于单个文件上限，每轮最多 4 个附件")
+
+func (l FileLimits) ValidChat() bool {
+	return l.MaxFiles == 4 && l.MaxBytes >= 1<<20 && l.MaxBytes <= file_policy.MaxFileMB<<20 &&
+		l.MaxTotalBytes >= 12<<20 && l.MaxTotalBytes <= 4*file_policy.MaxFileMB<<20 && l.MaxBytes <= l.MaxTotalBytes &&
+		l.MaxBytes%(1<<20) == 0 && l.MaxTotalBytes%(1<<20) == 0
+}
+
 type Settings struct {
+	FileLimits              *FileLimits       `json:"file_limits,omitempty"`
 	ChatImageWorkspaceNames map[string]string `json:"chat_image_workspace_names,omitempty"`
 	ChatImagesEnabled       *bool             `json:"chat_images_enabled,omitempty"`
 	ChatImagesWorkspaces    []string          `json:"chat_images_workspaces,omitzero"`
@@ -78,6 +94,12 @@ func SaveSystem(db *gorm.DB, input Settings) (Settings, error) {
 		}
 		if p.Revision != input.Revision {
 			return ErrConflict
+		}
+		if l := input.FileLimits; l != nil {
+			if !l.ValidChat() {
+				return ErrChatLimits
+			}
+			p.ChatFileMaxMB, p.ChatFileTotalMB = int(l.MaxBytes>>20), int(l.MaxTotalBytes>>20)
 		}
 		if input.ChatImageRetentionDays != 0 {
 			p.ChatImageRetentionDays = input.ChatImageRetentionDays
@@ -137,7 +159,7 @@ func Resolve(db *gorm.DB, workspaceID string) (WorkspaceSettings, error) {
 func effective(system, override file_policy.Policy, workspaceID string) WorkspaceSettings {
 	enabled := systemSettings(system).AllowsImages(workspaceID)
 	settings := WorkspaceSettings{
-		Settings:       Settings{Revision: override.Revision, Limits: system.Limits, ChatImagesEnabled: &enabled},
+		Settings:       Settings{FileLimits: systemSettings(system).FileLimits, Revision: override.Revision, Limits: system.Limits, ChatImagesEnabled: &enabled},
 		SystemRevision: system.Revision, SystemMaxFileSizeMB: system.MaxFileSizeMB, SystemChunkSizeMB: system.ChunkSizeMB,
 		Inherit: override.Revision == 0 || override.Inherit,
 	}
@@ -210,7 +232,7 @@ func save(db *gorm.DB, p file_policy.Policy) error {
 	} else {
 		columns := []string{"revision", "inherit", "max_file_size_mb", "chunk_size_mb", "updated_at"}
 		if p.Scope == file_policy.System {
-			columns = append(columns, "chat_image_retention_days", "chat_images_enabled", "chat_images_workspaces")
+			columns = append(columns, "chat_file_max_mb", "chat_file_total_mb", "chat_image_retention_days", "chat_images_enabled", "chat_images_workspaces")
 		}
 		res = db.Model(&p).Where("revision = ?", p.Revision-1).Select(columns).Updates(&p)
 	}

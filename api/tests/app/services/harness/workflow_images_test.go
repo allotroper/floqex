@@ -3,6 +3,7 @@ package harness_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"strings"
@@ -26,6 +27,7 @@ import (
 type boundWorkflowProbe struct {
 	pb.UnimplementedInferenceServiceServer
 	calls chan *pb.ChatGenerateWorkerRequest
+	files chan *pb.HarnessRoundRequest
 }
 
 func (s *boundWorkflowProbe) ChatGenerateStreamWorker(r *pb.ChatGenerateWorkerRequest, stream pb.InferenceService_ChatGenerateStreamWorkerServer) error {
@@ -38,9 +40,50 @@ func (s *boundWorkflowProbe) ChatGenerateStreamWorkerV2(r *pb.ChatGenerateWorker
 	return stream.Send(&pb.ChatGenerateWorkerResponse{Answer: "compared", Done: true})
 }
 
-func boundWorkflowRPC(t *testing.T) <-chan *pb.ChatGenerateWorkerRequest {
+func (s *boundWorkflowProbe) fileRound(r *pb.HarnessRoundRequest) *pb.HarnessRoundResponse {
+	s.files <- r
+	if len(r.History) != 0 {
+		return &pb.HarnessRoundResponse{Done: true, Turn: &pb.HarnessTurn{Text: "file summary"}}
+	}
+	var rows []offeredFileRef
+	for _, line := range strings.Split(r.GetModel().GetUserPrompt(), "\n") {
+		if json.Unmarshal([]byte(line), &rows) == nil && len(rows) > 0 {
+			break
+		}
+	}
+	turn := &pb.HarnessTurn{}
+	for i, row := range rows {
+		if !strings.HasPrefix(row.ID, "f_") {
+			continue
+		}
+		call := fileCall("read-"+string(rune('a'+i)), "read_file", map[string]any{"file_id": row.ID})
+		turn.Calls = append(turn.Calls, &pb.HarnessCall{Id: call.ID, Name: call.Name, Arguments: call.Arguments})
+	}
+	if len(turn.Calls) == 0 {
+		turn.Text = "missing file metadata"
+	}
+	return &pb.HarnessRoundResponse{Done: true, Turn: turn}
+}
+
+func (s *boundWorkflowProbe) HarnessRoundStream(r *pb.HarnessRoundRequest, stream pb.InferenceService_HarnessRoundStreamServer) error {
+	return stream.Send(s.fileRound(r))
+}
+
+func (s *boundWorkflowProbe) HarnessRoundStreamV2(r *pb.HarnessRoundRequest, stream pb.InferenceService_HarnessRoundStreamV2Server) error {
+	return stream.Send(s.fileRound(r))
+}
+
+func (s *boundWorkflowProbe) HarnessRound(_ context.Context, r *pb.HarnessRoundRequest) (*pb.HarnessRoundResponse, error) {
+	return s.fileRound(r), nil
+}
+
+func (s *boundWorkflowProbe) HarnessRoundV2(_ context.Context, r *pb.HarnessRoundRequest) (*pb.HarnessRoundResponse, error) {
+	return s.fileRound(r), nil
+}
+
+func boundWorkflowRPC(t *testing.T) *boundWorkflowProbe {
 	t.Helper()
-	stub := &boundWorkflowProbe{calls: make(chan *pb.ChatGenerateWorkerRequest, 8)}
+	stub := &boundWorkflowProbe{calls: make(chan *pb.ChatGenerateWorkerRequest, 8), files: make(chan *pb.HarnessRoundRequest, 8)}
 	server := grpc.NewServer(grpc.WaitForHandlers(true))
 	pb.RegisterInferenceServiceServer(server, stub)
 	listener := bufconn.Listen(1 << 20)
@@ -54,7 +97,7 @@ func boundWorkflowRPC(t *testing.T) <-chan *pb.ChatGenerateWorkerRequest {
 	prev := rpc.Connection
 	rpc.Connection = conn
 	t.Cleanup(func() { conn.Close(); rpc.Connection = prev })
-	return stub.calls
+	return stub
 }
 
 func TestAgentBoundWorkflowImages(t *testing.T) {
@@ -63,7 +106,7 @@ func TestAgentBoundWorkflowImages(t *testing.T) {
 	prev := dbglobal.DB
 	dbglobal.DB = db
 	t.Cleanup(func() { dbglobal.DB = prev })
-	calls := boundWorkflowRPC(t)
+	calls := boundWorkflowRPC(t).calls
 	c := workflowFixture(t, db)
 	enableImages(t, db)
 	workflowSQL(t, db, "UPDATE core_providers SET secret_config=? WHERE id=40", []byte(`{"host":"https://gateway.invalid/v1","secret_key":"test-only"}`))
@@ -162,7 +205,8 @@ func TestAgentBoundWorkflowDocuments(t *testing.T) {
 			prev := dbglobal.DB
 			dbglobal.DB = db
 			t.Cleanup(func() { dbglobal.DB = prev })
-			calls := boundWorkflowRPC(t)
+			probe := boundWorkflowRPC(t)
+			calls := probe.calls
 			c := workflowFixture(t, db)
 			workflowSQL(t, db, "UPDATE core_providers SET provider_name='openai',secret_config=? WHERE id=40", []byte(`{"host":"https://gateway.invalid/v1","secret_key":"test-only"}`))
 			version := graph
@@ -202,7 +246,7 @@ func TestAgentBoundWorkflowDocuments(t *testing.T) {
 			doc := func(body string) attachments.Input {
 				t.Helper()
 				v, err := attachments.UploadNamed(ctx, db, scope, "note.txt", []byte(body), "text/plain")
-				if err != nil || v.Type != "document" {
+				if err != nil || v.Type != "file" {
 					t.Fatal("uploading test document", err)
 				}
 				return attachments.Input{Type: v.Type, FileID: v.FileID}
@@ -238,18 +282,22 @@ func TestAgentBoundWorkflowDocuments(t *testing.T) {
 			}
 			imageSteps(t, ctx, s, 1)
 			out := snapshot(t, s, member, v.RunID)
-			if out.Status != harness.Succeeded || len(calls) != 1 || out.Steps[len(out.Steps)-1].Workflow.Reused {
-				t.Fatalf("document binding failed or used a stale receipt: %s %s", out.Status, out.ErrorCode)
+			if out.Status != harness.Succeeded || len(calls) != 0 || len(probe.files) != 2 || out.Steps[len(out.Steps)-1].Workflow.Reused {
+				t.Fatalf("file binding failed or used a stale receipt: %s %s, file rounds=%d", out.Status, out.ErrorCode, len(probe.files))
 			}
-			r := <-calls
-			first, second := strings.Index(r.UserPrompt, one), strings.Index(r.UserPrompt, two)
-			if first < 0 || first >= second || !strings.HasPrefix(r.UserPrompt, in.Query) || r.SystemPrompt != "" ||
-				strings.Contains(r.UserPrompt, parts[0].FileID) || (len(r.Images) > 0) != manual.ForwardImages {
-				t.Fatal("wrong user content, role, order, or image permission")
+			first, second := <-probe.files, <-probe.files
+			r := first.GetModel()
+			if strings.Contains(r.UserPrompt, one) || strings.Contains(r.UserPrompt, two) ||
+				!strings.HasPrefix(r.UserPrompt, in.Query) || strings.Contains(r.SystemPrompt, one) || strings.Contains(r.UserPrompt, parts[0].FileID) ||
+				len(second.History) != 1 || len(second.History[0].Results) != 2 ||
+				!strings.Contains(second.History[0].Results[0], one) || !strings.Contains(second.History[0].Results[1], two) ||
+				(len(r.Images) > 0) != manual.ForwardImages {
+				t.Fatal("unexpected initial file contents, explicit results, order, or image permission")
 			}
 			if manual.ForwardImages && (len(r.Images) != 1 || r.Images[0].Ordinal != 2 || !bytes.Equal(r.Images[0].Data, chatimages.PNG(t, 1))) {
 				t.Fatal("mixed attachments lost the image's original position")
 			}
+
 			var session model.AgentSession
 			if err := db.Where("run_id=?", v.RunID).Take(&session).Error; err != nil || strings.Contains(session.State+session.Query+session.Answer, "local-note-") {
 				t.Fatal("document contents persisted in the Agent session", err)

@@ -17,6 +17,13 @@ type WorkflowNode interface {
 
 type NodeFactory func() WorkflowNode
 
+// AttachmentSource is a typed graph reference. It is never populated from
+// user parameters or evaluated as a string template.
+type AttachmentSource struct {
+	NodeID string `json:"node_id"`
+	Field  string `json:"field"`
+}
+
 var NodeRegistry = map[string]NodeFactory{}
 
 func RegisterNode(slug string, fn NodeFactory) {

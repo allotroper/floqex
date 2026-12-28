@@ -80,7 +80,7 @@ func Bind(tx *gorm.DB, r Run, in Inputs) error {
 		byID[f.FileID] = f
 	}
 	now := tx.NowFunc().UTC()
-	var total int64
+	var total, imageBytes, largest int64
 	var textBytes int
 	refs := make([]model.Ref, 0, len(ids))
 	for i, id := range ids {
@@ -104,7 +104,12 @@ func Bind(tx *gorm.DB, r Run, in Inputs) error {
 			return invalidAt(i, ErrExpired)
 		}
 		total += f.SizeBytes
-		if total > MaxTotalBytes {
+		if f.Kind == "image" {
+			imageBytes += f.SizeBytes
+		} else {
+			largest = max(largest, f.SizeBytes)
+		}
+		if imageBytes > MaxTotalBytes {
 			return invalidAt(i, ErrTooLarge)
 		}
 		refs = append(refs, r.newRef(f, root, turn, i+1, now))
@@ -116,6 +121,9 @@ func Bind(tx *gorm.DB, r Run, in Inputs) error {
 	}
 	if !settings.AllowsImages(r.WorkspaceID) {
 		return ErrDenied
+	}
+	if largest > 0 && (settings.FileLimits == nil || !settings.FileLimits.ValidChat() || total > settings.FileLimits.MaxTotalBytes || largest > settings.FileLimits.MaxBytes) {
+		return ErrTooLarge
 	}
 	updates := map[string]any{"status": model.Bound, "bound_at": now, "expires_at": now.AddDate(0, 0, settings.ChatImageRetentionDays)}
 	if r.ConversationID != "" {
@@ -321,7 +329,7 @@ func checkExpiry(db *gorm.DB, r Run, row selected) error {
 	return nil
 }
 
-func grantKind(tx *gorm.DB, r Run, taskID, kind string) error {
+func grantKind(tx *gorm.DB, r Run, taskID string, kinds ...string) error {
 	if !r.valid() || r.Kind != "agent" || taskID == "" || taskID == root || r.RoleID == "" || r.VersionID == "" {
 		return ErrDenied
 	}
@@ -330,7 +338,7 @@ func grantKind(tx *gorm.DB, r Run, taskID, kind string) error {
 		return err
 	}
 	var sources []selected
-	if err := r.inputRows(tx).Where("chat_attachments.kind=? AND ref.source=? AND ref.task_id=?", kind, turn, root).Order("ref.ordinal").Scan(&sources).Error; err != nil {
+	if err := r.inputRows(tx).Where("chat_attachments.kind IN ? AND ref.source=? AND ref.task_id=?", kinds, turn, root).Order("ref.ordinal").Scan(&sources).Error; err != nil {
 		return ErrUnavailable
 	}
 	if len(sources) == 0 || len(sources) > MaxImages {
@@ -349,7 +357,7 @@ func grantKind(tx *gorm.DB, r Run, taskID, kind string) error {
 		return ErrUnavailable
 	}
 	var existing []selected
-	if err := r.inputRows(tx).Where("chat_attachments.kind=? AND ref.source=? AND ref.task_id=?", kind, turn, taskID).Order("ref.ordinal").Scan(&existing).Error; err != nil {
+	if err := r.inputRows(tx).Where("chat_attachments.kind IN ? AND ref.source=? AND ref.task_id=?", kinds, turn, taskID).Order("ref.ordinal").Scan(&existing).Error; err != nil {
 		return ErrUnavailable
 	}
 	if len(existing) != len(sources) {

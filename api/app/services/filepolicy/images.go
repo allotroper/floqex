@@ -23,7 +23,7 @@ func validWorkspaceID(s string) bool {
 }
 
 func systemSettings(p file_policy.Policy) Settings {
-	s := Settings{Revision: p.Revision, Limits: p.Limits, ChatImageRetentionDays: p.ChatImageRetentionDays,
+	s := Settings{FileLimits: &FileLimits{MaxBytes: int64(p.ChatFileMaxMB) << 20, MaxTotalBytes: int64(p.ChatFileTotalMB) << 20, MaxFiles: 4}, Revision: p.Revision, Limits: p.Limits, ChatImageRetentionDays: p.ChatImageRetentionDays,
 		ChatImagesSource: "admin", ChatImagesEnabled: p.ChatImagesEnabled, ChatImagesWorkspaces: []string{}}
 	raw := p.ChatImagesWorkspaces
 	if p.ChatImagesEnabled == nil {

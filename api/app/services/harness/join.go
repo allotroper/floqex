@@ -6,6 +6,7 @@ import (
 
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	msg "github.com/allotroper/floqex/api/app/models/plaza_chat_message"
+	"github.com/allotroper/floqex/api/app/services/filetools"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/allotroper/floqex/api/app/services/mcp"
 	llm "github.com/allotroper/floqex/api/library/deepcore/harnessmodel"
@@ -79,7 +80,7 @@ func settleAgent(tx *gorm.DB, l *lease, status string, output json.RawMessage) e
 			return fail("invalid_action")
 		}
 		// Another sibling may have consumed a reservation since generation.
-		if err = a.validateCalls(in.Task, role, turn); err == nil {
+		if err = a.validateCalls(in.Task, role, turn, l.offeredFiles); err == nil {
 			if edges := a.outgoing(role.ID); len(edges) > 0 && (len(turn.Calls) == 0 || turn.Calls[0].Name == handoff) {
 				err = a.startHandoff(r.ID, in.Task, edges, turn)
 			} else if len(turn.Calls) > 0 {
@@ -156,6 +157,14 @@ func (a *agentState) dispatch(tx *gorm.DB, r model.Run, id string, turn llm.Turn
 				return err
 			}
 			if err := a.beginDelegation(runID, id, i, edge, out); err != nil {
+				return err
+			}
+			continue
+		}
+		if filetools.Is(c.Name) {
+			a.FileCalls++
+			a.Schema = a.attachmentSchema(a.Schema)
+			if err := a.deliver(runID, nil, id, i, filetools.Pending, false); err != nil {
 				return err
 			}
 			continue

@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"io"
 	"io/fs"
-	"mime"
 	"path"
 	"strings"
 	"time"
@@ -17,7 +16,6 @@ import (
 	model "github.com/allotroper/floqex/api/app/models/attachment"
 	"github.com/allotroper/floqex/api/app/services/attach"
 	"github.com/allotroper/floqex/api/library/convertor"
-	"gorm.io/gorm"
 )
 
 const (
@@ -37,7 +35,7 @@ func documentExtension(name string) string {
 	return ""
 }
 
-func validDocumentName(name string) bool {
+func validFileName(name string) bool {
 	if len(name) > 255 || !utf8.ValidString(name) || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\:") {
 		return false
 	}
@@ -46,62 +44,7 @@ func validDocumentName(name string) bool {
 			return false
 		}
 	}
-	return strings.TrimSpace(strings.TrimSuffix(name, path.Ext(name))) != ""
-}
-
-func matchesDocumentMIME(ext, expected, declared string) bool {
-	if declared == "" {
-		return true
-	}
-	typ, _, err := mime.ParseMediaType(declared)
-	if err != nil {
-		return false
-	}
-	if typ == expected || typ == documentMIME {
-		return true
-	}
-	switch ext {
-	case "md", "markdown":
-		return typ == "text/plain" || typ == "text/x-markdown"
-	case "csv":
-		return typ == "text/plain" || typ == "application/csv" || typ == "application/vnd.ms-excel"
-	}
-	return false
-}
-
-func documentFormat(name, declared string) (string, error) {
-	ext, expected, err := attach.DatasetFileType(name)
-	if err != nil || !validDocumentName(name) || ext == "doc" || ext == "xls" || !matchesDocumentMIME(ext, expected, declared) {
-		return "", ErrDocument
-	}
-	return ext, nil
-}
-
-func saveDocument(ctx context.Context, db *gorm.DB, s Scope, name string, body []byte, declared string) (model.File, error) {
-	if len(body) > MaxBytes {
-		return model.File{}, ErrTooLarge
-	}
-	ext, err := documentFormat(name, declared)
-	if err != nil {
-		return model.File{}, err
-	}
-	text, err := extractDocument(ctx, ext, body)
-	if err != nil {
-		return model.File{}, err
-	}
-
-	// A single checksummed object keeps original and parsed content under the
-	// same access checks, retention lease and cleanup operation. Only the
-	// original counts towards the upload limit. Neither payload goes to SQL.
-	data := make([]byte, 0, documentHeaderSize+len(body)+len(text))
-	data = append(data, documentMagic...)
-	data = binary.BigEndian.AppendUint32(data, uint32(len(body)))
-	data = binary.BigEndian.AppendUint32(data, uint32(len(text)))
-	data = append(data, body...)
-	data = append(data, text...)
-	return saveObject(ctx, db, s, model.File{
-		Kind: "document", MimeType: documentMIME, Name: name, TextBytes: len(text), SizeBytes: int64(len(body)), ContentSHA256: checksum(body),
-	}, data)
+	return name != "" && name != "." && name != ".."
 }
 
 func extractDocument(ctx context.Context, ext string, body []byte) (string, error) {
@@ -124,11 +67,9 @@ func extractDocument(ctx context.Context, ext string, body []byte) (string, erro
 	var text string
 	var err error
 	switch ext {
-	case "txt", "md", "markdown", "csv":
-		text = string(bytes.TrimPrefix(body, []byte("\xef\xbb\xbf")))
 	case "docx":
 		var partial bool
-		text, partial, err = convertor.PreviewDocx(ctx, bytes.NewReader(body), int64(len(body)), MaxDocumentText)
+		text, partial, err = convertor.PreviewDocx(ctx, bytes.NewReader(body), int64(len(body)), maxParsedText)
 		if partial {
 			return "", errDocumentBudget
 		}
@@ -151,7 +92,7 @@ func extractDocument(ctx context.Context, ext string, body []byte) (string, erro
 	if err != nil || !validDocumentText(text) {
 		return "", ErrDocument
 	}
-	if len(text) > MaxDocumentText {
+	if len(text) > maxParsedText {
 		return "", errDocumentBudget
 	}
 	return text, nil
@@ -208,16 +149,4 @@ func unpackDocument(data []byte, f model.File) ([]byte, string, error) {
 		return nil, "", ErrUnavailable
 	}
 	return payload[:f.SizeBytes:f.SizeBytes], text, nil
-}
-
-func readDocument(ctx context.Context, f model.File) (string, error) {
-	if f.Kind != "document" {
-		return "", ErrDenied
-	}
-	data, err := loadObject(ctx, f)
-	if err != nil {
-		return "", err
-	}
-	_, text, err := unpackDocument(data, f)
-	return text, err
 }

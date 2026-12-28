@@ -179,8 +179,8 @@ func (a *agentState) workflowTools(role cfg.Role) []llm.Tool {
 		if description == "" {
 			description = spec.Description
 		}
-		if b.ForwardDocuments && len(a.CurrentDocuments) > 0 {
-			description += " 可阅读本轮文档。"
+		if b.ForwardsFiles() && len(a.currentFileIDs()) > 0 {
+			description += " 可阅读本轮文件。"
 		}
 		if b.ForwardImages && len(a.CurrentImages) > 0 {
 			description += " 可查看本轮图片。"

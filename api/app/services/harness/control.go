@@ -129,7 +129,7 @@ func (v *RunView) load(tx *gorm.DB, r model.Run) error {
 	if r.Origin != model.OriginDebug {
 		v.IncludeSteps, v.Stream, v.Async = state.Config.IncludeSteps, state.Config.Stream, state.Config.Async
 	}
-	if !api && (len(state.CurrentImages) > 0 || len(state.CurrentDocuments) > 0) {
+	if !api && (len(state.CurrentImages) > 0 || len(state.currentFileIDs()) > 0) {
 		v.Attachments, err = attachments.ForRun(tx, agentImages(r, &session))
 		if err != nil {
 			return err

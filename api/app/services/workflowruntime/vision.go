@@ -1,29 +1,29 @@
 package workflowruntime
 
 import (
-	"context"
 	"fmt"
 	"strings"
 
-	inference "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
 	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/file_read"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/start"
 	"gorm.io/gorm"
 )
 
 func ImageLoader(db *gorm.DB, run attachments.Run, task string) llm.ImageLoader {
-	return func(ctx context.Context) ([]*inference.ImageInput, error) {
-		return attachments.Images(ctx, db, run, task, true)
-	}
+	return attachments.NewImageAccess(db, run, task).LoadAll
 }
 
 func AcceptsImages(g *workflow.Graph) bool {
 	if g != nil {
 		for _, node := range g.Nodes {
+			if n, ok := node.(*file_read.Node); ok && n.ReadsImages() {
+				return true
+			}
 			if n, ok := node.(*llm.Node); ok && n.AcceptsImages() {
 				return true
 			}
@@ -35,13 +35,43 @@ func AcceptsImages(g *workflow.Graph) bool {
 // BindImages never puts attachment data in generic inputs or outputs. An old
 // Vision config without an explicit source does not grant access.
 func BindImages(db *gorm.DB, g *workflow.Graph, workspace string, load llm.ImageLoader) error {
+	return bindImages(db, g, workspace, nil, load)
+}
+
+// BindImageAccess lets typed image readers select metadata without opening any
+// objects. Legacy vision nodes can still request their complete turn.
+func BindImageAccess(db *gorm.DB, g *workflow.Graph, workspace string, images *attachments.ImageAccess) error {
+	return bindImages(db, g, workspace, images, nil)
+}
+
+func bindImages(db *gorm.DB, g *workflow.Graph, workspace string, images *attachments.ImageAccess, load llm.ImageLoader) error {
+	s, err := attachmentSources(g)
+	if err != nil {
+		return err
+	}
+	for _, n := range s.starts {
+		n.Attachments.Images, n.Attachments.ImageAccess = load, images
+	}
 	found := false
 	for _, node := range g.Nodes {
+		if reader, ok := node.(*file_read.Node); ok {
+			reader.Images, reader.LoadImages = nil, nil
+			if reader.ReadsImages() {
+				if reader.AttachmentSource == nil {
+					return InputError("请为文件读取节点选择开始节点的 attachments 变量")
+				}
+				source := s.starts[reader.AttachmentSource.NodeID].Attachments
+				reader.Images, reader.LoadImages = source.ImageAccess, source.Images
+				found = true
+			}
+			continue
+		}
 		n, ok := node.(*llm.Node)
 		if !ok {
 			continue
 		}
 		n.LoadImages = nil
+		n.PromptImages = s.prompts[n.ID].Images != nil
 		if n.Vision.Enable && n.Vision.Source != "" && !n.AcceptsImages() {
 			return InputError(fmt.Sprintf("节点 %s 的图片来源无效", n.ID))
 		}
@@ -53,10 +83,18 @@ func BindImages(db *gorm.DB, g *workflow.Graph, workspace string, load llm.Image
 		if err != nil || !yes {
 			return InputError(fmt.Sprintf("节点 %s（%s）的模型未开启图片输入", n.Name, n.ID))
 		}
-		n.LoadImages = load
+		if reader := s.prompts[n.ID].Images; reader != nil {
+			n.LoadImages = reader.SelectedImages
+		} else if n.ImageSource != nil {
+			n.LoadImages = s.readers[n.ImageSource.NodeID].SelectedImages
+		} else if images != nil {
+			n.LoadImages = images.LoadAll
+		} else {
+			n.LoadImages = load
+		}
 	}
-	if !found && load != nil {
-		return InputError("该工作流没有配置接收本轮图片的模型节点")
+	if !found && (images != nil || load != nil) {
+		return InputError("该工作流没有配置读取图片的文件读取节点")
 	}
 	return nil
 }
@@ -75,7 +113,7 @@ func CheckVision(db *gorm.DB, workspace, app, version string) error {
 // CheckTurnInputs preserves the legacy debug input forms (plain map and typed
 // data). Attachments can replace the chat text but never a required business field.
 func CheckTurnInputs(g *workflow.Graph, inputs *base.Inputs, hasAttachments bool) error {
-	if !hasAttachments && !AcceptsImages(g) && !AcceptsDocuments(g) {
+	if !hasAttachments && !AcceptsImages(g) && !AcceptsFiles(g) {
 		return nil
 	}
 	filled := func(v any) bool {

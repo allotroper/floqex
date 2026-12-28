@@ -3,6 +3,7 @@ package attachments
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"time"
 
@@ -117,7 +118,15 @@ func dispose(ctx context.Context, db *gorm.DB, f model.File) error {
 	o, err := objects(ctx)
 	if err == nil {
 		del, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err = o.Delete(del, f.ObjectKey)
+		if f.Kind == "file" || f.Kind == "document" {
+			err = o.Delete(del, f.ObjectKey+derivedSuffix)
+			if minio.ToErrorResponse(err).Code == "NoSuchKey" || errors.Is(err, fs.ErrNotExist) {
+				err = nil
+			}
+		}
+		if err == nil {
+			err = o.Delete(del, f.ObjectKey)
+		}
 		cancel()
 	}
 	now := db.NowFunc().UTC()

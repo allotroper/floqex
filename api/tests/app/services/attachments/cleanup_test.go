@@ -171,7 +171,7 @@ func TestChatImageMinIO(t *testing.T) {
 	must(t, err)
 	originalBytes, meta, err := a.Content(ctx, f.db, f.web, doc.FileID)
 	must(t, err)
-	if string(originalBytes) != original || meta.Name != "sample.txt" || meta.TextBytes != len(original) {
+	if string(originalBytes) != original || meta.Name != "sample.txt" || meta.TextBytes != 0 || meta.Type != "file" {
 		t.Fatal("document download should only include the original bytes")
 	}
 	var rows []model.File

@@ -55,12 +55,16 @@ func (m privateMinIO) requirePrivate(ctx context.Context) error {
 }
 
 func (m privateMinIO) Put(ctx context.Context, key string, content []byte) error {
+	return m.PutStream(ctx, key, bytes.NewReader(content), int64(len(content)))
+}
+
+func (m privateMinIO) PutStream(ctx context.Context, key string, source io.Reader, size int64) error {
 	if err := m.requirePrivate(ctx); err != nil {
 		return err
 	}
 	opts := minio.PutObjectOptions{ContentType: "application/octet-stream", DisableMultipart: true, SendContentMd5: true}
 	opts.SetMatchETagExcept("*")
-	_, err := m.client.PutObject(ctx, m.bucket, key, bytes.NewReader(content), int64(len(content)), opts)
+	_, err := m.client.PutObject(ctx, m.bucket, key, source, size, opts)
 	return err
 }
 

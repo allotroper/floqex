@@ -39,6 +39,9 @@ func TestChatImagePolicyUpgrade(t *testing.T) {
 	}
 	const replay = "DELETE FROM migrations WHERE migration='2026_12_24_000002_add_chat_image_policy'"
 	for _, q := range []string{
+		"ALTER TABLE file_upload_policies DROP COLUMN chat_file_max_mb",
+		"ALTER TABLE file_upload_policies DROP COLUMN chat_file_total_mb",
+		"DELETE FROM migrations WHERE migration='2026_12_24_000005_chat_file_limits'",
 		"DROP INDEX ix_chat_object",
 		"CREATE UNIQUE INDEX idx_chat_attachments_object_key ON chat_attachments(object_key)",
 		"DROP INDEX ix_chat_content",
@@ -76,7 +79,7 @@ func TestChatImagePolicyUpgrade(t *testing.T) {
 		t.Fatal("upgraded schema still forbids independent handles for one object", err)
 	}
 	current, err := filepolicy.System(db)
-	if err != nil || current.ChatImageRetentionDays != 45 || current.Revision != 8 || current.ChatImagesSource != "environment" || !current.AllowsImages("42") || current.AllowsImages("43") {
+	if err != nil || current.FileLimits == nil || current.FileLimits.MaxBytes != 20<<20 || current.FileLimits.MaxTotalBytes != 50<<20 || current.ChatImageRetentionDays != 45 || current.Revision != 8 || current.ChatImagesSource != "environment" || !current.AllowsImages("42") || current.AllowsImages("43") {
 		t.Fatal("old policy lost", err)
 	}
 	current.ChatImagesEnabled = new(false)

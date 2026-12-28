@@ -448,10 +448,14 @@ func TestAdminChatAttachments(t *testing.T) {
 	otherFormat := rows[1]
 	otherFormat.ID, otherFormat.FileID, otherFormat.ObjectKey = "720", "separate-file-720", "separate-object/720"
 	otherFormat.Name = "合同_2026.txt"
-	separate = append(separate, otherFormat)
+	generic := otherFormat
+	generic.Kind, generic.Name, generic.ID, generic.FileID, generic.ObjectKey, generic.TextBytes = "file", "report.json", "721", "separate-file-721", "separate-object/721", 0
+	separate = append(separate, otherFormat, generic)
 	if err := database.DB.Create(&separate).Error; err != nil {
 		t.Fatal(err)
 	}
+	check(f.admin, back+"?type=file&extension=json", 1, 13, "chat_721")
+	check(f.member, front+"?type=file", 0, 0)
 	check(f.admin, back+"?type=image&extension=jpg", 7, 78, "chat_"+jpgID, "chat_715", "chat_714", "chat_713", "chat_712", "chat_711", "chat_710")
 	check(f.admin, back+"?type=document&keyword="+url.QueryEscape("合同_2026"), 2, 26, "chat_"+docID, "chat_720")
 }

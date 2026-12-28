@@ -198,6 +198,7 @@ func (c *Config) workflowBindings(includeManual bool) []*WorkflowBinding {
 
 type WorkflowBinding struct {
 	ForwardImages    bool                     `json:"forward_images,omitempty"`
+	ForwardFiles     *bool                    `json:"forward_files,omitempty"`
 	ForwardDocuments bool                     `json:"forward_documents,omitempty"`
 	ID               string                   `json:"id"`
 	PublicID         *string                  `json:"node_id,omitempty"`
@@ -215,6 +216,13 @@ type WorkflowBinding struct {
 	Optional         bool                     `json:"optional,omitempty"`
 	AllowSwitch      bool                     `json:"allow_switch,omitempty"`
 	Inputs           map[string]WorkflowInput `json:"inputs,omitempty"`
+}
+
+func (b WorkflowBinding) ForwardsFiles() bool {
+	if b.ForwardFiles != nil {
+		return *b.ForwardFiles
+	}
+	return b.ForwardDocuments
 }
 
 // A binding's node ID can change without touching its layout, input mappings

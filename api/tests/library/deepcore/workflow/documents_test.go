@@ -3,20 +3,90 @@ package workflow_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	pb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 	svc "github.com/allotroper/floqex/api/app/services/workflow"
 	wf "github.com/allotroper/floqex/api/app/services/workflowruntime"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/file_read"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
 )
 
 func TestWorkflowDocuments(t *testing.T) {
+	t.Run("new template and legacy file readers", func(t *testing.T) {
+		var template *file_read.Node
+		for _, node := range svc.GetNodeObjects() {
+			if reader, ok := node.(*file_read.Node); ok {
+				if template != nil {
+					t.Fatal("duplicate file reader in the node palette")
+				}
+				template = reader
+			}
+		}
+		if template == nil || template.Operation != "extract" || !template.ReadsFiles() || !template.ReadsImages() ||
+			template.Inputs != nil || len(template.Outputs.Data) != 2 || template.Outputs.Data[0].Name != "text" ||
+			template.Outputs.Data[0].Type != "array" || template.Outputs.Data[1].Name != "images" {
+			t.Fatal("new readers must expose just text and images without operation parameters")
+		}
+		for _, tc := range []struct {
+			name, config  string
+			images, files bool
+		}{
+			{"legacy default", "", false, true},
+			{"files", `,"operation":"list"`, false, true},
+			{"images", `,"operation":"images"`, true, false},
+			{"both", `,"operation":"attachments"`, true, true},
+			{"extract files", `,"operation":"extract","include_images":false,"include_files":true`, false, true},
+			{"extract both", `,"operation":"extract","include_images":true,"include_files":true`, true, true},
+			{"explicit image override", `,"operation":"list","include_images":true,"include_files":false`, true, false},
+			{"explicit file override", `,"operation":"attachments","include_images":false,"include_files":true`, false, true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := `{"nodes":[{"slug":"start","id":"start","attachment_input":true},
+					{"slug":"file_read","id":"reader","attachment_source":{"node_id":"start","field":"attachments"}` + tc.config + `}],"edges":[]}`
+				g := loadGraph(t, raw, "42")
+				if err := g.ValidateAttachmentSources(); err != nil || wf.AcceptsImages(g) != tc.images || wf.AcceptsFiles(g) != tc.files {
+					t.Fatal("reader capabilities do not match operation", err)
+				}
+				start, err := wf.PublishedStart([]byte(`{"workflow":{"graph":` + raw + `}}`))
+				if err != nil || start.AcceptsImages != tc.images || start.AcceptsFiles != tc.files {
+					t.Fatal("catalog and runtime capabilities differ", err)
+				}
+			})
+		}
+		invalid := `{"workflow":{"graph":{"nodes":[{"slug":"start","id":"start","attachment_input":true},
+			{"slug":"file_read","id":"reader","operation":"attachments","include_images":false,"include_files":false}],"edges":[]}}}`
+		if _, err := wf.PublishedStart([]byte(invalid)); err == nil {
+			t.Fatal("an operation with both attachment types disabled was accepted")
+		}
+	})
+	t.Run("missing-file-policy", func(t *testing.T) {
+		for _, operation := range []string{"list", "read", "search", "parse"} {
+			t.Run(operation, func(t *testing.T) {
+				node := file_read.Create()
+				if err := json.Unmarshal([]byte(`{"operation":"`+operation+`","required":true}`), node); err != nil {
+					t.Fatal(err)
+				}
+				result := node.Run(t.Context()).Final()
+				outputs := make(map[string]any)
+				if result.Outputs != nil {
+					for _, field := range result.Outputs.Data {
+						outputs[field.Name] = *field.Value
+					}
+				}
+				raw, err := json.Marshal(outputs)
+				if result.Status != base.RunStatusSuccess || err != nil ||
+					string(raw) != `{"files":[],"result":{},"results":[],"text":""}` {
+					t.Fatalf("missing file with a legacy required flag: status=%s results=%s", result.Status, raw)
+				}
+			})
+		}
+	})
 	f := setupSkillWorkflow(t)
 	const graph = `{"nodes":[
 		{"slug":"start","id":"11111111","inputs":{"data":[{"name":"text","type":"string","required":true},{"name":"documents","type":"string","required":true}]}},
@@ -26,99 +96,71 @@ func TestWorkflowDocuments(t *testing.T) {
 		 "user_prompt":"{{aabbccdd.answer}} {{11111111.documents}}"},
 		{"slug":"output_message","id":"bbbbbbbb","inputs":{"data":[{"name":"output","value":"{{aabbccff.answer}}"}]}}
 	],"edges":[]}`
-	const content = "private document {{11111111.documents}}\n{{aabbccff.answer}}"
-	var reads atomic.Int32
-	load := func(context.Context) (string, error) {
-		reads.Add(1)
-		return content, nil
-	}
-	// The model fixture does not advertise vision. A document must not
-	// require a different protocol or grant access to images.
 	g := loadGraph(t, graph, "42")
-	if !wf.AcceptsDocuments(g) || wf.AcceptsImages(g) || wf.BindDocuments(g, load) != nil {
-		t.Fatal("document declaration lost during graph cloning")
+	if !wf.AcceptsFiles(g) || !wf.AcceptsDocuments(g) || wf.AcceptsImages(g) {
+		t.Fatal("legacy document declaration failed to enable file tools")
 	}
 	missing, _ := workflow.ParseRunInputs(json.RawMessage(`{}`))
 	if err := wf.CheckTurnInputs(g, missing, true); err == nil {
-		t.Fatal("file bypassed required business input")
+		t.Fatal("files bypassed a required business input")
 	}
-	inputs, _ := workflow.ParseRunInputs(json.RawMessage(`{"documents":"ordinary"}`))
-	if err := wf.CheckTurnInputs(g, inputs, true); err != nil || workflow.AssignStartNodeInputs(g, inputs) != 1 {
-		t.Fatal("document-only input denied", err)
-	}
-	noLeak := func(value any) {
-		t.Helper()
-		raw, err := json.Marshal(value)
-		if err != nil || strings.Contains(string(raw), "private document") {
-			t.Fatal("transient document leaked into serialized graph, events or results", err)
-		}
-	}
-	run := func(g *workflow.Graph, want string, count int32) {
-		t.Helper()
-		ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
-		defer cancel()
-		events := make(chan any, 32)
-		reads.Store(0)
-		res := workflow.RunGraph(ctx, *g, wf.RunOptions("50", "doc"), events)
-		if res.Err != nil || workflow.AssistantOutputText(*g, res) != "hello" || len(f.stub.calls) != 2 || reads.Load() != count {
-			t.Fatalf("bad document workflow: %v, reads=%d", res.Err, reads.Load())
-		}
-		first, second := <-f.stub.calls, <-f.stub.calls
-		if first.UserPrompt != want || first.SystemPrompt != "summarize" || first.Prompt != "" || len(first.Images) != 0 ||
-			second.UserPrompt != "hello ordinary" || len(second.Images) != 0 {
-			t.Fatal("incorrect document recipient, template expansion, or business variable")
-		}
-		for event := range events {
-			noLeak(event)
-		}
-		noLeak(g)
-		noLeak(res.ByNode)
-	}
-	if reads.Load() != 0 {
-		t.Fatal("document loaded before execution")
-	}
-	run(g, content, 1)
 	if _, err := svc.SaveAppWorkflow(f.app, "51", json.RawMessage(graph)); err != nil {
 		t.Fatal(err)
 	}
 	release, err := svc.PublishAppWorkflow(f.app, "51")
 	if err != nil || release.VersionID == nil {
-		t.Fatal("document publication failed", err)
+		t.Fatal("legacy publication failed", err)
 	}
 	spec, err := wf.Inspect(f.db, "42", "50", *release.VersionID)
-	if err != nil || !spec.AcceptsDocuments || spec.AcceptsImages {
-		t.Fatal("invalid document metadata for pinned workflow", err)
+	if err != nil || !spec.AcceptsFiles || !spec.AcceptsDocuments || spec.AcceptsImages {
+		t.Fatal("invalid file metadata for pinned workflow", err)
 	}
-	req := wf.Request{WorkspaceID: "42", AppID: "50", UserID: "51", MemberID: "51", ConversationID: "123", Text: "question", Inputs: map[string]any{"documents": "ordinary"}, LoadDocuments: load}
+	req := wf.Request{WorkspaceID: "42", AppID: "50", UserID: "51", MemberID: "51", ConversationID: "123", Text: "question", Inputs: map[string]any{"documents": "ordinary"}}
 	g, start, err := wf.Prepare(f.db, release, req)
-	if err != nil || !start.AcceptsDocuments || start.AcceptsImages {
-		t.Fatal("release did not retain document capability", err)
+	if err != nil || !start.AcceptsFiles || !start.AcceptsDocuments || start.AcceptsImages {
+		t.Fatal("release did not retain the legacy file capability", err)
 	}
-	run(g, "question\n\n"+content, 1)
-	req.LoadDocuments = nil
+	ctx, cancel := context.WithTimeout(f.ctx, 5*time.Second)
+	defer cancel()
+	res := workflow.RunGraph(ctx, *g, wf.RunOptions("50", "doc"), nil)
+	if res.Err != nil || workflow.AssistantOutputText(*g, res) != "hello" || len(f.stub.calls) != 2 {
+		t.Fatal("ordinary workflow failed", res.Err)
+	}
+	first, second := <-f.stub.calls, <-f.stub.calls
+	if first.UserPrompt != "question" || first.SystemPrompt != "summarize" || first.Prompt != "" || len(first.Images) != 0 ||
+		second.UserPrompt != "hello ordinary" || len(second.Images) != 0 {
+		t.Fatal("unexpected content or attachment permission in an ordinary request")
+	}
+
+	// An invalid scope must fail before model execution. The ordinary start
+	// parameter named documents cannot grant a different node authorization.
+	req.LoadFiles = &attachments.FileAccess{Current: true}
 	g, _, err = wf.Prepare(f.db, release, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	run(g, "question", 0)
-	req.LoadDocuments = func(context.Context) (string, error) { return "", errors.New(content) }
-	g, _, err = wf.Prepare(f.db, release, req)
-	if err != nil {
-		t.Fatal(err)
+	if g.Nodes[1].(*llm.Node).Files != req.LoadFiles || g.Nodes[2].(*llm.Node).Files != nil {
+		t.Fatal("file grant applied to the wrong node")
 	}
-	res := workflow.RunGraph(f.ctx, *g, wf.RunOptions("50", "failed"), nil)
-	if res.Err == nil || strings.Contains(res.Err.Error(), "private document") || len(f.stub.calls) != 0 {
-		t.Fatal("failed document read leaked data or fell back to text")
+	clone, err := g.Clone()
+	if err != nil || clone.Nodes[1].(*llm.Node).Files != nil {
+		t.Fatal("file access was serialized into the graph", err)
 	}
-	noLeak(res.ByNode)
+	if res := workflow.RunGraph(ctx, *g, wf.RunOptions("50", "unauthorized"), nil); res.Err == nil || len(f.stub.calls) != 0 {
+		t.Fatal("invalid file scope reached the model")
+	}
 	plain := loadGraph(t, strings.Replace(graph, `,"receive_documents":true`, "", 1), "42")
-	if wf.AcceptsDocuments(plain) || wf.BindDocuments(plain, load) == nil {
+	if wf.AcceptsFiles(plain) || wf.BindFiles(plain, req.LoadFiles) == nil {
 		t.Fatal("ordinary documents parameter granted access to attachments")
 	}
-	if err := wf.BindImages(f.db, g, "42", func(context.Context) ([]*pb.ImageInput, error) { return nil, nil }); err == nil {
-		t.Fatal("document permission granted image access")
+	disabled := loadGraph(t, strings.Replace(graph, `"receive_documents":true`, `"receive_files":false,"receive_documents":true`, 1), "42")
+	if wf.AcceptsFiles(disabled) || wf.AcceptsDocuments(disabled) {
+		t.Fatal("explicit file denial did not override the legacy field")
 	}
-	if err := wf.BindDocuments(g, nil); err != nil || g.Nodes[1].(*llm.Node).LoadDocuments != nil {
-		t.Fatal("resetting a run retained document access")
+	if err := wf.BindImages(f.db, g, "42", func(context.Context) ([]*pb.ImageInput, error) { return nil, nil }); err == nil {
+		t.Fatal("file permission granted image access")
+	}
+	if err := wf.BindFiles(g, nil); err != nil || g.Nodes[1].(*llm.Node).Files != nil {
+		t.Fatal("resetting a run retained file access")
 	}
 }

@@ -11,6 +11,7 @@ import (
 	model "github.com/allotroper/floqex/api/app/models/harness"
 	ledger "github.com/allotroper/floqex/api/app/models/toolruntime"
 	"github.com/allotroper/floqex/api/app/services/attachments"
+	"github.com/allotroper/floqex/api/app/services/filetools"
 	cfg "github.com/allotroper/floqex/api/app/services/harnessconfig"
 	"github.com/allotroper/floqex/api/app/services/mcp"
 	"github.com/allotroper/floqex/api/app/services/toolruntime"
@@ -75,6 +76,8 @@ type agentTask struct {
 type agentState struct {
 	// History tools settle inline and consume the same budget as scheduled tools.
 	ImageCalls       int                        `json:",omitempty"`
+	FileCalls        int                        `json:",omitempty"`
+	CurrentFiles     []string                   `json:",omitempty"`
 	CurrentDocuments []string                   `json:",omitempty"`
 	CurrentImages    []string                   `json:",omitempty"`
 	RecentImages     []attachments.HistoryImage `json:",omitempty"`
@@ -135,7 +138,7 @@ func loadState(db *gorm.DB, id string) (model.AgentSession, *agentState, error) 
 
 func decodeState(raw string) (*agentState, error) {
 	var a agentState
-	if len(raw) > maxState || json.Unmarshal([]byte(raw), &a) != nil || a.Tasks["root"] == nil || a.Steps < 1 || a.Steps > 64 || a.ImageCalls < 0 || a.ImageCalls > 64-a.Steps {
+	if len(raw) > maxState || json.Unmarshal([]byte(raw), &a) != nil || a.Tasks["root"] == nil || a.Steps < 1 || a.Steps > 64 || a.ImageCalls < 0 || a.ImageCalls > 64-a.Steps || a.FileCalls < 0 || a.FileCalls > 64-a.Steps-a.ImageCalls {
 		return nil, ErrCheckpoint
 	}
 	schema, private := delegationSchema(a.Config.Delegations)
@@ -177,7 +180,7 @@ func (a *agentState) role(id string) (cfg.Role, bool) {
 	return cfg.Role{}, false
 }
 func (a *agentState) scheduleTurn(runID, id, assignment string) error {
-	if a.Steps+a.ImageCalls >= a.Config.Limits.MaxSteps || a.Steps+a.ImageCalls >= 64 {
+	if a.usedSteps() >= a.Config.Limits.MaxSteps || a.usedSteps() >= 64 {
 		return errBudget
 	}
 	input := stepInput{Task: id}
@@ -253,8 +256,8 @@ func (a *agentState) tools(t *agentTask, role cfg.Role, catalog []mcp.Resolved) 
 			if target.ReceiveImages && len(a.CurrentImages) > 0 {
 				note += " 可查看本轮图片。"
 			}
-			if target.ReceiveDocuments && len(a.CurrentDocuments) > 0 {
-				note += " 可阅读本轮文档。"
+			if target.ReceivesFiles() && len(a.currentFileIDs()) > 0 {
+				note += " 可访问本轮文件。"
 			}
 			names = append(names, strings.TrimSpace(target.ID+" ("+target.Name+") "+note))
 		}
@@ -269,18 +272,29 @@ func (a *agentState) tools(t *agentTask, role cfg.Role, catalog []mcp.Resolved) 
 	return append(tools, a.workflowTools(role)...)
 }
 
-func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) error {
+func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn, offeredFiles map[string]bool) error {
 	t := a.Tasks[id]
 	if len(turn.Calls) == 0 && strings.TrimSpace(turn.Text) == "" || len(turn.Calls) > 16 || len(turn.Results) > 0 || strings.ContainsRune(turn.Text, 0) {
 		return errAction
 	}
 	seen := map[string]bool{}
 	children := len(a.Tasks) - 1
+	fileCalls := 0
 	for _, c := range turn.Calls {
 		if !validKey(c.ID) || seen[c.ID] || !json.Valid(c.Arguments) || len(c.Arguments) > 32<<10 {
 			return errAction
 		}
 		seen[c.ID] = true
+		if filetools.Is(c.Name) {
+			if !offeredFiles[c.Name] || (!role.ReceivesFiles() && !role.AllowFileHistory) || !filetools.Valid(c) {
+				return errAction
+			}
+			fileCalls++
+			if fileCalls > filetools.MaxCallsPerTurn {
+				return errBudget
+			}
+			continue
+		}
 		if isDelegation(c.Name) {
 			edge, _, err := a.parseDelegation(role.ID, c)
 			if err != nil {
@@ -343,7 +357,7 @@ func (a *agentState) validateCalls(id string, role cfg.Role, turn llm.Turn) erro
 		}
 	}
 	// Reserve one continuation for the caller when dispatching a batch.
-	if len(turn.Calls) > 0 && a.Steps+a.ImageCalls+len(turn.Calls)+1 > a.Config.Limits.MaxSteps {
+	if len(turn.Calls) > 0 && a.usedSteps()+len(turn.Calls)+1 > a.Config.Limits.MaxSteps {
 		return errBudget
 	}
 	return nil
@@ -421,7 +435,8 @@ func (s *Service) executeAgent(ctx context.Context, l *lease, memberID string) (
 	if generate == nil {
 		generate = llm.GenerateStreamWithThinking
 	}
-	if err = a.loadDocuments(round, db, l.run, session, in.Task, role, &req); err != nil {
+	l.offeredFiles, err = a.prepareFiles(round, db, l.run, session, in.Task, role, &req)
+	if err != nil {
 		return Failed, nil, err
 	}
 	body, err := json.Marshal(req)
@@ -442,6 +457,9 @@ func (s *Service) executeAgent(ctx context.Context, l *lease, memberID string) (
 		if errors.Is(err, ErrDenied) || errors.Is(err, errBudget) {
 			return Failed, nil, err
 		}
+		if errors.Is(err, llm.ErrToolsUnsupported) && len(l.offeredFiles) > 0 {
+			return Failed, nil, errFileToolsUnsupported
+		}
 		if len(req.Images) > 0 {
 			return Failed, nil, errImageModel
 		}
@@ -451,7 +469,7 @@ func (s *Service) executeAgent(ctx context.Context, l *lease, memberID string) (
 	if err != nil || len(output) > 128<<10 {
 		return Failed, nil, errBudget
 	}
-	if err := a.validateCalls(in.Task, role, turn); err != nil {
+	if err := a.validateCalls(in.Task, role, turn, l.offeredFiles); err != nil {
 		return Failed, nil, err
 	}
 	if !a.privateTurns() {

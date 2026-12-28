@@ -41,12 +41,14 @@ func position(id string) (int, int, error) {
 	return t, n, nil
 }
 
-func historyQuery(db *gorm.DB, r Run) *gorm.DB {
+func historyQuery(db *gorm.DB, r Run) *gorm.DB { return priorTurns(db, r, []string{"image"}) }
+
+func priorTurns(db *gorm.DB, r Run, kinds []string) *gorm.DB {
 	// Count successful turns, including text-only messages, before joining images.
 	turns := db.Table("harness_runs AS hr").Joins("JOIN harness_sessions AS hs ON hs.run_id=hr.id").
 		Where("hs.conversation_id=? AND hr.workspace_id=? AND hr.app_id=? AND hr.user_id=? AND hr.origin=? AND hr.status='succeeded' AND hr.id<>?", r.ConversationID, r.WorkspaceID, r.AppID, r.ActorID, r.Origin, r.ID).
 		Select("CAST(hr.id AS TEXT) AS original_run,ROW_NUMBER() OVER (ORDER BY hr.id) AS turn")
-	q := r.inputs(db).Where("chat_attachments.kind=?", "image").Joins("JOIN (?) AS prior ON prior.original_run=ref.run_id", turns).
+	q := r.inputs(db).Where("chat_attachments.kind IN ?", kinds).Joins("JOIN (?) AS prior ON prior.original_run=ref.run_id", turns).
 		Where("chat_attachments.conversation_id=? AND ref.run_kind='agent' AND ref.source=? AND ref.task_id=?", r.ConversationID, turn, root).
 		Select("chat_attachments.*,ref.id AS ref_id,ref.ordinal,prior.turn,prior.original_run")
 	if r.Origin == harness.OriginPlaza {

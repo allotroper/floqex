@@ -13,7 +13,6 @@ import (
 	"github.com/allotroper/floqex/api/library/database"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
-	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
 	"gorm.io/gorm"
 )
 
@@ -96,8 +95,8 @@ func PrepareReleasedWorkflowForStream(
 		if p.Attachments.HasImages() && !workflowruntime.AcceptsImages(graph) {
 			return nil, workflowruntime.InputError("该工作流未配置图片输入")
 		}
-		if p.Attachments.HasDocuments() && !workflowruntime.AcceptsDocuments(graph) {
-			return nil, workflowruntime.InputError("该工作流未配置文档输入")
+		if p.Attachments.HasFiles() && !workflowruntime.AcceptsFiles(graph) {
+			return nil, workflowruntime.InputError("该工作流未配置文件输入")
 		}
 		p.Attachments, err = attachments.Prepare(ctx, db, imageRun.Scope, "", "", p.Attachments)
 		if err != nil {
@@ -111,20 +110,25 @@ func PrepareReleasedWorkflowForStream(
 			return e
 		}
 		if len(p.Attachments) == 0 {
-			return workflowruntime.BindImages(tx, graph, release.WorkspaceId, nil)
-		}
-		imageRun.ConversationID = conv.ID
-		var images llm.ImageLoader
-		if p.Attachments.HasImages() {
-			images = workflowruntime.ImageLoader(db, imageRun, "")
-		}
-		if err := workflowruntime.BindImages(tx, graph, release.WorkspaceId, images); err != nil {
-			return err
-		}
-		if p.Attachments.HasDocuments() {
-			if err := workflowruntime.BindDocuments(graph, workflowruntime.DocumentLoader(db, imageRun, "")); err != nil {
+			if err := workflowruntime.BindImages(tx, graph, release.WorkspaceId, nil); err != nil {
 				return err
 			}
+			return workflowruntime.BindFiles(graph, nil)
+		}
+		imageRun.ConversationID = conv.ID
+		var images *attachments.ImageAccess
+		if p.Attachments.HasImages() {
+			images = attachments.NewImageAccess(db, imageRun, "")
+		}
+		if err := workflowruntime.BindImageAccess(tx, graph, release.WorkspaceId, images); err != nil {
+			return err
+		}
+		var files *attachments.FileAccess
+		if p.Attachments.HasFiles() {
+			files = workflowruntime.FileLoader(db, imageRun, "")
+		}
+		if err := workflowruntime.BindFiles(graph, files); err != nil {
+			return err
 		}
 		return attachments.Bind(tx, imageRun, p.Attachments)
 	})

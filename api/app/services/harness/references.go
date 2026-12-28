@@ -52,18 +52,18 @@ func (a *agentState) pin(tx *gorm.DB, scope model.Scope, origin string) error {
 		a.References[r.ID] = applicationRef{AppID: r.AppID, VersionID: version}
 		// An external team's own grants never expand what the caller shared.
 		c.Workflows.Manual = nil
-		c.RootRole.ReceiveDocuments = r.ReceiveDocuments
+		c.RootRole.ReceiveFiles, c.RootRole.ReceiveDocuments, c.RootRole.AllowFileHistory = r.ReceiveFiles, r.ReceiveDocuments, r.AllowFileHistory
 		c.RootRole.ReceiveImages, c.RootRole.AllowImageHistory = r.ReceiveImages, r.AllowImageHistory
 		if err := r.ValidateVision(tx, scope.WorkspaceID, c.RootRole.ProviderID, c.RootRole.ModelID); err != nil {
 			return err
 		}
 		for _, b := range c.WorkflowBindings() {
 			b.ForwardImages = false
-			b.ForwardDocuments = false
+			b.ForwardFiles, b.ForwardDocuments = nil, false
 		}
 		for i := range c.Roles {
 			c.Roles[i].ReceiveImages = false
-			c.Roles[i].ReceiveDocuments = false
+			c.Roles[i].ReceiveFiles, c.Roles[i].ReceiveDocuments, c.Roles[i].AllowFileHistory = nil, false, false
 			c.Roles[i].AllowImageHistory = false
 		}
 		if err := a.pinTeamWorkflows(tx, scope, &c, workflowVersions); err != nil {

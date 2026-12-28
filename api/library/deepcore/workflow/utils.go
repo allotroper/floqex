@@ -225,6 +225,12 @@ func (s eventStream) sendNodeFinishedEvent(nodeID, nodeType, title string, res b
 		"elapsed_time": elapsed,
 		"error":        res.Error,
 	}
+	// The node outputs remain in the in-memory data bus. Only a configured
+	// workflow output can publish file content to the caller.
+	if nodeType == "file_read" {
+		data["outputs"] = map[string]any{}
+		data["outputs_redacted"] = true
+	}
 	if res.Status == base.RunStatusFailed && res.ErrorField != "" {
 		data["error_field"] = res.ErrorField
 	}

@@ -2,6 +2,8 @@ package attachments
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -86,6 +88,9 @@ func objects(ctx context.Context) (files.ObjectStore, error) {
 }
 
 func view(row model.File, now time.Time) View {
+	if row.Kind == "file" {
+		row.TextBytes = 0
+	}
 	return View{
 		Type: row.Kind, FileID: row.FileID, MimeType: row.MimeType, SizeBytes: row.SizeBytes,
 		Name: row.Name, TextBytes: row.TextBytes, Width: row.Width, Height: row.Height,
@@ -94,35 +99,12 @@ func view(row model.File, now time.Time) View {
 }
 
 func available(row model.File) bool {
-	validKind := row.Kind == "image" || (row.Kind == "document" && row.Origin == harness.OriginPlaza && row.ActorKind == "user")
+	validKind := row.Kind == "image" || row.Kind == "file" || (row.Kind == "document" && row.Origin == harness.OriginPlaza && row.ActorKind == "user")
 	return validKind && row.DeletedAt == nil && (row.Status == model.Pending || row.Status == model.Bound)
 }
 
 func Upload(ctx context.Context, db *gorm.DB, s Scope, body []byte, declared string) (View, error) {
 	return UploadNamed(ctx, db, s, "", body, declared)
-}
-
-// Only a named upload from Plaza can opt into a document parser. Image
-// handling still detects actual content and discards the client filename.
-func UploadNamed(ctx context.Context, db *gorm.DB, s Scope, name string, body []byte, declared string) (View, error) {
-	db = private(db.WithContext(ctx))
-	if !Enabled(db, s.WorkspaceID) {
-		return View{}, ErrDenied
-	}
-	if err := s.check(db); err != nil {
-		return View{}, err
-	}
-	var f model.File
-	var err error
-	if s.Origin == harness.OriginPlaza && documentExtension(name) != "" {
-		f, err = saveDocument(ctx, db, s, name, body, declared)
-	} else {
-		f, err = saveImage(ctx, db, s, body, declared)
-	}
-	if err != nil {
-		return View{}, err
-	}
-	return view(f, db.NowFunc()), nil
 }
 
 func saveImage(ctx context.Context, db *gorm.DB, s Scope, body []byte, declared string) (model.File, error) {
@@ -134,13 +116,15 @@ func saveImage(ctx context.Context, db *gorm.DB, s Scope, body []byte, declared 
 }
 
 func saveObject(ctx context.Context, db *gorm.DB, s Scope, f model.File, body []byte) (model.File, error) {
+	f.SHA256 = checksum(body)
+	f.ContentSHA256 = f.SHA256
+	return publish(ctx, db, s, f, func(ctx context.Context, store files.ObjectStore, key string) error { return store.Put(ctx, key, body) })
+}
+
+func publish(ctx context.Context, db *gorm.DB, s Scope, f model.File, put func(context.Context, files.ObjectStore, string) error) (model.File, error) {
 	store, err := objects(ctx)
 	if err != nil {
 		return model.File{}, err
-	}
-	f.SHA256 = checksum(body)
-	if f.Kind == "image" {
-		f.ContentSHA256 = f.SHA256
 	}
 	f, err = acquire(ctx, db, s, f, true)
 	if err != nil || f.Status != model.Writing {
@@ -148,7 +132,7 @@ func saveObject(ctx context.Context, db *gorm.DB, s Scope, f model.File, body []
 	}
 	write, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	if err := store.Put(write, f.ObjectKey, body); err != nil {
+	if err := put(write, store, f.ObjectKey); err != nil {
 		// Unblock retries immediately. The worker still owns disposal if the
 		// store committed the object before reporting the failed request.
 		finish, stop := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
@@ -172,9 +156,17 @@ func saveObject(ctx context.Context, db *gorm.DB, s Scope, f model.File, body []
 }
 
 func read(ctx context.Context, f model.File) ([]byte, error) {
-	data, err := loadObject(ctx, f)
-	if err != nil || f.Kind == "image" {
-		return data, err
+	var data []byte
+	err := verifyObject(ctx, f, func(r io.Reader, size int64) error {
+		data = make([]byte, size)
+		_, err := io.ReadFull(r, data)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if f.Kind != "document" && f.TextBytes == 0 {
+		return data, nil
 	}
 	body, _, err := unpackDocument(data, f)
 	return body, err
@@ -195,36 +187,49 @@ func objectReadError(err error) error {
 	return ErrUnavailable
 }
 
-func loadObject(ctx context.Context, f model.File) ([]byte, error) {
-	if !available(f) || f.SizeBytes < 1 || f.SizeBytes > MaxBytes {
-		return nil, ErrDenied
+// Verify the entire private object, even when a consumer only needs a prefix.
+// Consumers must not expose their results until verification succeeds.
+func verifyObject(ctx context.Context, f model.File, consume func(io.Reader, int64) error) error {
+	if !available(f) || f.SizeBytes < 1 || f.SizeBytes > HardFileLimit || f.Kind != "file" && f.SizeBytes > MaxBytes {
+		return ErrDenied
 	}
 	size := f.SizeBytes
-	if f.Kind == "document" {
+	if f.Kind == "document" || f.Kind == "file" && f.TextBytes > 0 {
 		if f.TextBytes < 1 || f.TextBytes > MaxDocumentText {
-			return nil, ErrUnavailable
+			return ErrUnavailable
 		}
 		size += int64(documentHeaderSize + f.TextBytes)
 	}
 	store, err := objects(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	reader, err := store.Open(ctx, f.ObjectKey)
 	if err != nil {
-		return nil, objectReadError(err)
+		return objectReadError(err)
 	}
 	defer reader.Close()
-	body, err := io.ReadAll(io.LimitReader(reader, size+1))
+	limited := &io.LimitedReader{R: reader, N: size + 1}
+	hash := sha256.New()
+	stream := io.TeeReader(limited, hash)
+	if consume != nil {
+		if err := consume(stream, size); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return errStaleObject
+			}
+			return objectReadError(err)
+		}
+	}
+	_, err = io.Copy(io.Discard, stream)
 	if err != nil {
-		return nil, objectReadError(err)
+		return objectReadError(err)
 	}
-	if int64(len(body)) != size || checksum(body) != f.SHA256 {
-		return nil, errStaleObject
+	if limited.N != 1 || hex.EncodeToString(hash.Sum(nil)) != f.SHA256 {
+		return errStaleObject
 	}
-	return body, nil
+	return nil
 }
 
 func Preview(ctx context.Context, db *gorm.DB, s Scope, fileID string) ([]byte, string, error) {

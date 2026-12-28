@@ -123,27 +123,28 @@ Harness 只接受本接口签发的会话 ID，不能沿用广场会话。ID 无
 
 异步工作流的请求参数保存在 `api_workflow_runs`，使用提交时固定的发布版本。每个 `harness-worker` 进程单独领取一个工作流任务，执行限时 5 分钟，结束后清除请求参数。进程异常退出时，排队任务可由其他进程领取。已经开始的任务不自动重试，开始后超过 6 分钟仍未结束时由运行中的 Worker 标记为 `interrupted`。重提之前先核实外部操作和记忆写入的结果。
 
-### 使用外部 API 发送图片
+### 使用外部 API 发送图片和文件
 
-文档上传只在广场对话中开放。外部 API 的文件上传和 URL 输入均只接受图片。
+先[启用对话图片和文件](harness-operations.md#启用对话图片和文件)。查看 `GET /agents` 中当前发布应用的 `accepts_files` 和 `accepts_images`，缺省表示关闭。文件与图片各自授权。`file_limits` 返回单文件字节上限、整轮字节上限和附件数量上限，`image_limits` 额外限制图片格式、大小和像素。
 
-先[启用对话图片和广场文档](harness-operations.md#启用对话图片和广场文档)。`GET /agents` 中的 `accepts_images=true` 表示该发布版本有接收本轮图片的配置，`image_limits` 给出类型、张数、字节和像素限制。字段缺省表示关闭。
+使用同一把具备目标应用 `agents:run` 权限的 Key，向 `POST /agents/{app_id}/files` 发送单文件 `multipart/form-data`，字段名为 `file`。将回执中的 `data.type` 和 `data.file_id` 放入运行请求顶层的 `attachments`。仅图片可改用不重定向的公网 HTTPS 地址，端口须为 443。下载图片时不会携带 API Key。
 
-用同一把具备目标应用 `agents:run` 权限的 Key，向 `POST /agents/{app_id}/files` 提交单文件 `multipart/form-data`，字段为 `file`，读取 `data.file_id`。也可直接提交公网 HTTPS 图片地址，必须是 443 端口且不重定向。服务端下载时不会携带 API Key。上传和 URL 两种方式可以混用。
+可先向 `POST /agents/{app_id}/files/check-upload` 提交 JSON，通用文件传 `type` 为 `file`、`name`、`size_bytes`、`mime_type` 及原件的小写十六进制 `sha256`。命中时使用 `data.attachment` 的新回执，为空时再上传。无需发送本机路径。
 
-下面的 `POST /agents/{app_id}/runs` 示例省略了 `query`。按实际情况替换两个图片来源。工作流若还有必填参数，继续通过 `inputs` 传递。
+例如，向 `POST /agents/{app_id}/runs` 提交以下请求。允许省略 `query` 只发送附件，工作流的必填参数仍需通过 `inputs` 传递。
 
 ```json
 {
   "request_id": "compare-example-1",
+  "query": "检查报表中的销售额是否与截图一致",
   "attachments": [
-    {"type": "image", "file_id": "<上传返回的 file_id>"},
+    {"type": "file", "file_id": "<报表上传回执中的 file_id>"},
     {"type": "image", "url": "https://example.com/after.png"}
   ]
 }
 ```
 
-同一项只能选择一种来源。不要传 Base64、data URI、空数组或 `null`。原样重试使用同一个请求号，换图、换序或改变 URL 请换请求号。HTTP 413 表示超限，422 表示输入或配置不合规，404 会隐藏无权访问的文件，409 表示请求冲突。拿到 202 后仍需查询运行终态。
+同一项只能选择一种来源。不要传 Base64、data URI、空数组或 `null`。原样重试使用同一个请求号，更换附件、换序或改变 URL 请换请求号。HTTP 413 表示超限，422 表示输入或配置不合规，404 会隐藏无权访问的文件，409 表示请求冲突。拿到 202 后仍需查询运行终态。
 
 文件按工作空间、应用和 Key 隔离，首次发送后还受原会话限制。共用一把 Key 的多个终端用户由接入方隔离各自的文件、会话和运行标识。不要把签名 URL 写入日志或可共享示例。
 

@@ -18,6 +18,28 @@ import (
 	"github.com/allotroper/floqex/microservice/library/deepcore/model_provider/base"
 )
 
+var ErrToolsUnsupported = errors.New("model does not support tool calls")
+
+func rejectsTools(res *http.Response) bool {
+	if res.StatusCode != 400 && res.StatusCode != 422 {
+		return false
+	}
+	var payload struct {
+		Error struct {
+			Message string
+			Code    string
+			Param   string
+		}
+	}
+	if json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&payload) != nil {
+		return false
+	}
+	e := payload.Error
+	msg := strings.ToLower(e.Message)
+	tool := e.Param == "tools" || strings.Contains(msg, "tool") || strings.Contains(msg, "function calling")
+	return tool && (e.Code == "unsupported_parameter" || strings.Contains(msg, "not supported") || strings.Contains(msg, "does not support") || strings.Contains(msg, "unsupported") || strings.Contains(msg, "不支持"))
+}
+
 type protocol struct {
 	name    string
 	request func(input, bool) (request, error)
@@ -178,7 +200,10 @@ func (p protocol) send(ctx context.Context, client *http.Client, i input, spec r
 		return nil, fmt.Errorf("%s: %w", p.name, ErrUnreachable)
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
-		res.Body.Close()
+		defer res.Body.Close()
+		if spec.body["tools"] != nil && rejectsTools(res) {
+			return nil, ErrToolsUnsupported
+		}
 		return nil, fmt.Errorf("%s: %w", p.name, HTTPError(res.StatusCode))
 	}
 	return res.Body, nil

@@ -134,3 +134,17 @@ func TestHarnessRejectsPartialRound(t *testing.T) {
 		t.Fatalf("unpaired results accepted: %v", err)
 	}
 }
+
+func TestFileToolCapabilityError(t *testing.T) {
+	client := inferenceClient(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(400)
+		io.WriteString(w, `{"error":{"message":"This model does not support tool calls: private-provider-detail","param":"tools"}}`)
+	}))
+	defer upstream.Close()
+	q := roundRequest("openai", upstream.URL)
+	_, err := client.HarnessRound(t.Context(), q)
+	if status.Code(err) != codes.FailedPrecondition || status.Convert(err).Message() != "model_tools_unsupported" {
+		t.Fatalf("unsafe or ambiguous capability error: %v", err)
+	}
+}

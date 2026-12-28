@@ -372,6 +372,7 @@
       "tests/app/rpc/services/inference/TestImageEncodedBodyLimit",
       "tests/app/rpc/services/inference/TestCodeExecuteWorkerDisabled",
       "tests/app/rpc/services/inference/TestHarnessRounds",
+      "tests/app/rpc/services/inference/TestFileToolCapabilityError",
       "tests/app/rpc/services/inference/TestHarnessRoundStream",
       "tests/app/rpc/services/inference/TestHarnessThinkingDeltas",
       "tests/app/rpc/services/inference/TestHarnessStreamRejectsPartial",

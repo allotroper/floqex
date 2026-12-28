@@ -2,6 +2,7 @@ package harnessmodel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"strings"
 
@@ -17,6 +18,8 @@ const (
 	maxThinkingBytes = 128 << 10
 )
 
+var ErrToolsUnsupported = errors.New("当前模型不支持工具调用，请更换支持工具调用的模型")
+
 func receiveRound(ctx context.Context, client pb.InferenceServiceClient, req *pb.HarnessRoundRequest, onText, onThinking func(string) error) (*pb.HarnessRoundResponse, error) {
 	limit := grpc.MaxCallRecvMsgSize(maxRoundBytes)
 	vision := len(req.GetModel().GetImages()) != 0
@@ -27,6 +30,9 @@ func receiveRound(ctx context.Context, client pb.InferenceServiceClient, req *pb
 		}
 		resp, err := call(ctx, req, limit)
 		if err != nil {
+			if status.Code(err) == codes.FailedPrecondition && status.Convert(err).Message() == "model_tools_unsupported" {
+				return nil, ErrToolsUnsupported
+			}
 			if vision {
 				return nil, provider.VisionRPCError(ctx, err)
 			}
@@ -67,6 +73,9 @@ func receiveRound(ctx context.Context, client pb.InferenceServiceClient, req *pb
 			return final, nil
 		}
 		if err != nil {
+			if status.Code(err) == codes.FailedPrecondition && status.Convert(err).Message() == "model_tools_unsupported" {
+				return nil, ErrToolsUnsupported
+			}
 			if vision {
 				return nil, provider.VisionRPCError(ctx, err)
 			}

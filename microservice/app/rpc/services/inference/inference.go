@@ -55,6 +55,9 @@ func validateVersion(model *inference.ChatGenerateWorkerRequest, vision bool) er
 
 // Preserve useful status categories across RPC without sending upstream bodies.
 func chatError(err error) error {
+	if errors.Is(err, chat.ErrOutputLimit) {
+		return status.Error(codes.ResourceExhausted, "model_output_limit_reached")
+	}
 	if errors.Is(err, chat.ErrToolsUnsupported) {
 		return status.Error(codes.FailedPrecondition, "model_tools_unsupported")
 	}

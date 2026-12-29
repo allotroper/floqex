@@ -81,6 +81,10 @@ func (s *inferenceStub) ChatGenerateStreamWorker(req *inference.ChatGenerateWork
 			return err
 		}
 		return status.Error(codes.Internal, "failed")
+	case "output-limit":
+		return status.Error(codes.ResourceExhausted, "model_output_limit_reached")
+	case "rate-limit":
+		return status.Error(codes.ResourceExhausted, "provider HTTP 429")
 	case "error":
 		return stream.Send(&inference.ChatGenerateWorkerResponse{Error: "upstream failed"})
 	case "cancel":
@@ -272,8 +276,10 @@ func TestWorkflowChatUnary(t *testing.T) {
 }
 
 func TestWorkflowChatCompletion(t *testing.T) {
-	for _, tc := range []struct{ prompt, wantStatus string }{
-		{"user", "succeeded"}, {"repeated", "succeeded"}, {"incomplete", "failed"}, {"error", "failed"}, {"mismatch", "failed"}, {"trailing-error", "failed"}, {"cancel", "canceled"},
+	for _, tc := range []struct{ prompt, wantStatus, wantCode string }{
+		{"user", "succeeded", ""}, {"repeated", "succeeded", ""}, {"incomplete", "failed", ""},
+		{"error", "failed", ""}, {"mismatch", "failed", ""}, {"trailing-error", "failed", ""}, {"cancel", "canceled", ""},
+		{"output-limit", "failed", "model_output_limit_reached"}, {"rate-limit", "failed", ""},
 	} {
 		t.Run(tc.prompt, func(t *testing.T) {
 			stub := setupInference(t, "openai-responses")
@@ -303,6 +309,7 @@ func TestWorkflowChatCompletion(t *testing.T) {
 			go func() { done <- plaza.RunWorkflowGraph(ctx, *state.Graph, state.RunOption, events) }()
 			var result workflow.RunResult
 			var text, status, finalOutput string
+			var nodeCode, finalCode string
 			for rawEvent := range events {
 				event := rawEvent.(map[string]any)
 				switch event["event"] {
@@ -311,15 +318,24 @@ func TestWorkflowChatCompletion(t *testing.T) {
 					if tc.prompt == "cancel" {
 						cancel()
 					}
+				case "node_finished":
+					data := event["data"].(map[string]any)
+					if data["node_type"] == "llm" {
+						nodeCode, _ = data["error_code"].(string)
+					}
 				case "workflow_finished":
 					data := event["data"].(map[string]any)
 					status = data["status"].(string)
+					finalCode, _ = data["error_code"].(string)
 					finalOutput, _ = data["outputs"].(map[string]any)["output"].(string)
 				}
 			}
 			result = <-done
 			if status != tc.wantStatus || (result.Err == nil) != (tc.wantStatus == "succeeded") || len(stub.calls) != 1 {
 				t.Fatalf("workflow status=%q, error=%v, calls=%d", status, result.Err, len(stub.calls))
+			}
+			if nodeCode != tc.wantCode || finalCode != tc.wantCode {
+				t.Fatalf("node code=%q, workflow code=%q, both should equal %q", nodeCode, finalCode, tc.wantCode)
 			}
 			if err := plaza.PersistPlazaAfterWorkflowSuccess(state.Graph, result, state.PlazaConv, release.ID, "question"); err != nil {
 				t.Fatal(err)

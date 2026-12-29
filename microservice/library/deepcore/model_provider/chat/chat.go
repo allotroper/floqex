@@ -153,6 +153,7 @@ func (e HTTPError) Error() string { return fmt.Sprintf("provider HTTP %d", int(e
 
 var (
 	ErrUnreachable = errors.New("failed to reach provider")
+	ErrOutputLimit = errors.New("model output limit reached")
 	errInvalid     = errors.New("invalid model response")
 	errUpstream    = errors.New("provider reported a generation error")
 	errIncomplete  = errors.New("generation interrupted or output limit reached")

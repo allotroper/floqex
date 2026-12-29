@@ -196,6 +196,31 @@ test('工作流中断时能区分是否已收到会话标识', async () => {
   }
 })
 
+test('工作流只用明确的输出上限错误码替换通用失败提示', async () => {
+  const errorCode = 'model_output_limit_reached'
+  const outputLimitMessage = '模型输出达到上限，请提高最大输出长度或缩小任务范围。'
+  const providerDetail = 'generation interrupted or output limit reached'
+  for (const { nodeCode, finalCode, message, nodeError } of [
+    { nodeCode: errorCode, finalCode: errorCode, message: outputLimitMessage, nodeError: outputLimitMessage },
+    { nodeCode: errorCode, finalCode: 'other_error', message: '运行失败，请重试', nodeError: outputLimitMessage },
+    { nodeCode: undefined, finalCode: undefined, message: '运行失败，请重试', nodeError: providerDetail },
+  ]) {
+    const events = [
+      { event: 'node_finished', data: { node_id: 'model', node_type: 'llm', status: 'failed', error: providerDetail, error_code: nodeCode } },
+      { event: 'workflow_finished', data: { status: 'failed', error: providerDetail, error_code: finalCode } },
+    ]
+    const body = events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('')
+    let nodeFailure: string | undefined
+    const result = await consumeWorkflowStream(new Response(body), {
+      onNodes(nodes) { nodeFailure = nodes[0]?.error }, onConversation() {}, onMessage() {},
+    })
+    assert.equal(result.status, 'failed')
+    assert.equal(result.message, message)
+    assert.equal(result.detail, finalCode === errorCode ? undefined : providerDetail)
+    assert.equal(nodeFailure, nodeError)
+  }
+})
+
 test('附件来源拒绝下游、已删除或输出不匹配的读取节点，保存核对来源和开始入口', async () => {
   const { attachmentReaderChoices, createsWorkflowCycle, fileReadOperation, fileReaderIncludes, fileReaderMode,
     migrateWorkflowAttachments, sameAttachmentNodes, workflowAttachmentError } = await import('@/api/workflow')

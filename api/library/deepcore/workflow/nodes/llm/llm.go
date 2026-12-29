@@ -109,7 +109,12 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		}
 		answer, err := node.generate(ctx, events)
 		if err != nil {
-			finalCh <- nodeutils.FailFromError(node.Inputs, out, err)
+			result := nodeutils.FailFromError(node.Inputs, out, err)
+			if providerSvc.IsModelOutputLimit(err) {
+				result.ErrorCode = providerSvc.ModelOutputLimitCode
+				result.Error = "模型输出达到上限，请提高最大输出长度或缩小任务范围。"
+			}
+			finalCh <- result
 			return
 		}
 		nodeutils.SetStringOutput(out, "answer", answer)

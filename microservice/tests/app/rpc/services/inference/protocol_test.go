@@ -232,6 +232,68 @@ func TestChatStreamFailures(t *testing.T) {
 	}
 }
 
+func TestChatOutputLimitStatus(t *testing.T) {
+	client := inferenceClient(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request struct {
+			Stream bool `json:"stream"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if !request.Stream {
+			fmt.Fprint(w, `{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}`)
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n")
+		if strings.Contains(r.URL.Path, "/limit/") {
+			fmt.Fprint(w, "data: {\"choices\":[{\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+		}
+	}))
+	defer server.Close()
+
+	req := &pb.ChatGenerateWorkerRequest{Provider: "openai", Host: server.URL + "/limit", SecretKey: "fixture", Model: "test", UserPrompt: "hello"}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	checkLimit := func(err error) {
+		t.Helper()
+		result := status.Convert(err)
+		if result.Code() != codes.ResourceExhausted || result.Message() != "model_output_limit_reached" {
+			t.Fatalf("unexpected output limit status: %v", err)
+		}
+	}
+	resp, err := client.ChatGenerateWorker(ctx, req)
+	if resp.GetDone() {
+		t.Fatal("output limit returned a completed answer")
+	}
+	checkLimit(err)
+	for _, hitLimit := range []bool{true, false} {
+		if !hitLimit {
+			req.Host = server.URL
+		}
+		stream, err := client.ChatGenerateStreamWorker(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := stream.Recv()
+		if err != nil || event.GetDone() || event.GetAppend() != "partial" {
+			t.Fatalf("unexpected partial response: %v, %v", event, err)
+		}
+		event, err = stream.Recv()
+		if event.GetDone() {
+			t.Fatal("incomplete stream returned a completed answer")
+		}
+		if hitLimit {
+			checkLimit(err)
+		} else if err == nil || err == io.EOF || status.Code(err) == codes.ResourceExhausted ||
+			status.Convert(err).Message() == "model_output_limit_reached" {
+			t.Fatalf("interrupted stream misclassified: %v", err)
+		}
+	}
+}
+
 func TestChatCancellation(t *testing.T) {
 	provider, err := model_provider.MakeChatProvider("openai-responses")
 	if err != nil {

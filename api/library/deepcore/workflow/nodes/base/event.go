@@ -44,5 +44,6 @@ type FinalResult struct {
 	Outputs *Outputs  `json:"outputs"`
 
 	Error      string `json:"error"`
+	ErrorCode  string `json:"error_code,omitempty"`
 	ErrorField string `json:"error_field,omitempty"`
 }

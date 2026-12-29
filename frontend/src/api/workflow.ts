@@ -771,8 +771,11 @@ interface WorkflowEvent {
   answer?: string
   output?: string
   error?: unknown
-  data?: Partial<WorkflowRunNode> & { id?: string }
+  data?: Partial<WorkflowRunNode> & { id?: string; error_code?: unknown }
 }
+
+const outputLimitCode = 'model_output_limit_reached'
+const outputLimitMessage = '模型输出达到上限，请提高最大输出长度或缩小任务范围。'
 
 /** 调试与广场共用同一终态。message 是增量，只有 workflow_finished 能确认运行成功。 */
 export async function consumeWorkflowStream(response: Response, handlers: StreamHandlers): Promise<RunResult> {
@@ -798,6 +801,8 @@ export async function consumeWorkflowStream(response: Response, handlers: Stream
           const fields = data.outputs?.fields
           if (fields && typeof fields === 'object' && !Array.isArray(fields)) handlers.onFields?.(fields as Record<string, unknown>)
           result = { status: 'succeeded', message: '' }
+        } else if (data?.error_code === outputLimitCode) {
+          result = { status: 'failed', message: outputLimitMessage }
         } else {
           result = { status: 'failed', message: '运行失败，请重试', detail }
         }
@@ -828,7 +833,8 @@ export async function consumeWorkflowStream(response: Response, handlers: Stream
           title: title || nodeType || '未知节点',
           status: starting ? 'running' : status,
           elapsed_time: typeof data.elapsed_time === 'number' ? data.elapsed_time : undefined,
-          error: typeof data.error === 'string' ? data.error : undefined,
+          error: !starting && status === 'failed' && data.error_code === outputLimitCode
+            ? outputLimitMessage : typeof data.error === 'string' ? data.error : undefined,
           error_field: typeof data.error_field === 'string' ? data.error_field : undefined,
           outputs: data.outputs,
         }

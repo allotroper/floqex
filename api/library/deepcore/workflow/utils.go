@@ -234,6 +234,9 @@ func (s eventStream) sendNodeFinishedEvent(nodeID, nodeType, title string, res b
 	if res.Status == base.RunStatusFailed && res.ErrorField != "" {
 		data["error_field"] = res.ErrorField
 	}
+	if res.Status == base.RunStatusFailed && res.ErrorCode != "" {
+		data["error_code"] = res.ErrorCode
+	}
 	s.emit(map[string]any{"event": "node_finished", "data": data})
 }
 
@@ -244,7 +247,7 @@ func (s eventStream) sendWorkflowStartedEvent(runID, wfID string, inputs any) {
 	})
 }
 
-func (s eventStream) sendWorkflowFinishedEvent(runID, workflowID, status, errMsg string, results map[string]base.FinalResult, outputs map[string]any) {
+func (s eventStream) sendWorkflowFinishedEvent(runID, workflowID, status, errMsg, errorCode string, results map[string]base.FinalResult, outputs map[string]any) {
 	if strings.TrimSpace(status) == "" {
 		status = "succeeded"
 	}
@@ -262,6 +265,9 @@ func (s eventStream) sendWorkflowFinishedEvent(runID, workflowID, status, errMsg
 		"finished_at":      time.Now().Unix(),
 		"exceptions_count": 0,
 		"files":            []any{},
+	}
+	if errorCode != "" {
+		data["error_code"] = errorCode
 	}
 	s.emit(map[string]any{
 		"event": "workflow_finished",

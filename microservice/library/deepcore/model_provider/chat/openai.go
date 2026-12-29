@@ -98,6 +98,9 @@ func decodeCompletions(out *output, data []byte, stream bool) (bool, error) {
 		return false, errInvalid
 	}
 	choice := resp.Choices[0]
+	if choice.FinishReason == "length" {
+		return false, ErrOutputLimit
+	}
 	if choice.FinishReason != "" && choice.FinishReason != "stop" {
 		return false, errIncomplete
 	}

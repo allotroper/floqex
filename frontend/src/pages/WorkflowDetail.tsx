@@ -1941,7 +1941,8 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
           setReveal({ id: first.node.id, explicit: false })
           // 节点错误已在日志卡片显示，保留独立的工作流级错误。
           const repeated = events.some(({ node_id, error }) => failures.has(node_id) && error &&
-            (result.detail === error || result.detail === `node ${node_id} failed: ${error}`))
+            (result.detail === error || result.detail === `node ${node_id} failed: ${error}` ||
+              (!result.detail && result.message === error)))
           if (repeated) return
         }
       }

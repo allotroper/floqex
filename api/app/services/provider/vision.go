@@ -91,6 +91,9 @@ func VisionRPCError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	if IsModelOutputLimit(err) {
+		return err
+	}
 	switch status.Code(err) {
 	case codes.Unimplemented:
 		return ErrVisionRPC

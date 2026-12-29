@@ -18,6 +18,12 @@ import (
 	"gorm.io/gorm"
 )
 
+const ModelOutputLimitCode = "model_output_limit_reached"
+
+func IsModelOutputLimit(err error) bool {
+	return status.Code(err) == codes.ResourceExhausted && status.Convert(err).Message() == ModelOutputLimitCode
+}
+
 // NewChatRequest resolves both IDs in a single workspace-scoped query. Names
 // carried by saved graphs are display metadata, not a source of credentials.
 func NewChatRequest(ctx context.Context, workspaceID, providerID, modelID string, params base.ChatParams) (*inference.ChatGenerateWorkerRequest, error) {

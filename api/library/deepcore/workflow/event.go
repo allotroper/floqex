@@ -371,7 +371,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 	}
 
 	invalidGraph := func(err error) RunResult {
-		stream.sendWorkflowFinishedEvent(runID, workflowID, "failed", err.Error(), nil, map[string]any{})
+		stream.sendWorkflowFinishedEvent(runID, workflowID, "failed", err.Error(), "", nil, map[string]any{})
 		stream.sendMessageEndEvent(nil)
 		return RunResult{Err: err}
 	}
@@ -586,7 +586,11 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 
 	results := make(map[string]base.FinalResult, len(id2node))
 	var mu sync.Mutex
-	errCh := make(chan error, 1)
+	type nodeFailure struct {
+		err  error
+		code string
+	}
+	errCh := make(chan nodeFailure, 1)
 	doneAll := make(chan struct{})
 	var doneAllOnce sync.Once
 	var wg sync.WaitGroup
@@ -944,7 +948,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 
 			if res.Status != base.RunStatusSuccess {
 				select {
-				case errCh <- fmt.Errorf("node %s failed: %s", id, res.Error):
+				case errCh <- nodeFailure{err: fmt.Errorf("node %s failed: %s", id, res.Error), code: res.ErrorCode}:
 				default:
 				}
 				if opt.CancelOnFirstError {
@@ -972,21 +976,21 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 	// doneAll may close on the same node that reports the first error.
 	wg.Wait()
 	select {
-	case err := <-errCh:
-		stream.sendWorkflowFinishedEvent(runID, workflowID, "failed", err.Error(), results, map[string]any{})
+	case failure := <-errCh:
+		stream.sendWorkflowFinishedEvent(runID, workflowID, "failed", failure.err.Error(), failure.code, results, map[string]any{})
 		stream.sendMessageEndEvent(nil)
-		return RunResult{ByNode: results, Err: err}
+		return RunResult{ByNode: results, Err: failure.err}
 	default:
 	}
 	if ctx.Err() != nil {
-		stream.sendWorkflowFinishedEvent(runID, workflowID, "canceled", ctx.Err().Error(), results, map[string]any{})
+		stream.sendWorkflowFinishedEvent(runID, workflowID, "canceled", ctx.Err().Error(), "", results, map[string]any{})
 		stream.sendMessageEndEvent(nil)
 		return RunResult{ByNode: results, Err: ctx.Err()}
 	}
 
 	fields, err := g.returnValues(results, skipped)
 	if err != nil {
-		stream.sendWorkflowFinishedEvent(runID, workflowID, "failed", err.Error(), results, map[string]any{})
+		stream.sendWorkflowFinishedEvent(runID, workflowID, "failed", err.Error(), "", results, map[string]any{})
 		stream.sendMessageEndEvent(nil)
 		return RunResult{ByNode: results, Err: err}
 	}
@@ -1002,7 +1006,7 @@ func RunGraph(ctx context.Context, g Graph, opt RunOption, streamChan chan<- any
 		outObj["outputs"] = outFragments
 	}
 
-	stream.sendWorkflowFinishedEvent(runID, workflowID, "succeeded", "", results, outObj)
+	stream.sendWorkflowFinishedEvent(runID, workflowID, "succeeded", "", "", results, outObj)
 	stream.sendMessageEndEvent(nil)
 
 	return RunResult{ByNode: results, Fields: fields}

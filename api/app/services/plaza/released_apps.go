@@ -100,7 +100,7 @@ func ListReleasedApps(workspaceID string) ([]ReleasedAppRow, error) {
 		}
 	}
 	for i := range rows {
-		if rows[i].AcceptsFiles {
+		if rows[i].AcceptsFiles || rows[i].AcceptsImages {
 			rows[i].FileLimits = fileLimits
 		}
 		if rows[i].AcceptsImages {

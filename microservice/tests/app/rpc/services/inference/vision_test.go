@@ -114,7 +114,9 @@ func TestImageProtocols(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	a, b := sampleImages(t)
-	old := &pb.ImageInput{MimeType: b.MimeType, Data: b.Data, Source: "history:7", Ordinal: 2}
+	// A turn can contain documents before, after, or between its images.
+	b.Ordinal = 5
+	old := &pb.ImageInput{MimeType: b.MimeType, Data: b.Data, Source: "history:7", Ordinal: 20}
 	for _, tc := range []struct {
 		provider, answer string
 		events           []string
@@ -244,6 +246,7 @@ func TestImageRequestValidation(t *testing.T) {
 		{{MimeType: "image/jpeg", Data: a.Data, Source: "turn", Ordinal: 1}},
 		{{MimeType: a.MimeType, Data: a.Data, Source: "history:https://private.invalid", Ordinal: 1}},
 		{{MimeType: a.MimeType, Data: a.Data, Source: "turn"}},
+		{{MimeType: a.MimeType, Data: a.Data, Source: "turn", Ordinal: 21}},
 	} {
 		m.Images = images
 		if _, err := client.ChatGenerateWorkerV2(ctx, m); status.Code(err) != codes.InvalidArgument {

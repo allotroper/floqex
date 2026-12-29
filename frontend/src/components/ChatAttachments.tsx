@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { ArrowLeft, ArrowRight, Download, FileText, ImagePlus, LoaderCircle, Paperclip, X } from 'lucide-react'
 import { createAttachmentDraft } from './attachmentDraft'
 import {
-  getChatAttachmentSettings, imageFormats, imageHint, maxAttachments, readAttachment,
+  attachmentCountLimit, getChatAttachmentSettings, imageFormats, imageHint, maxImageAttachments, readAttachment,
   isImageFile, attachmentName, attachmentDownloadName, fileHint, type ChatAttachment, type ChatImage, type FileLimits,
 } from '@/api/chatAttachments'
 import PlazaDialog from '@/pages/PlazaDialog'
@@ -106,9 +106,11 @@ export default function ChatAttachments({ draft, disabled: busy, canAdd = true, 
 }) {
   const input = useRef<HTMLInputElement>(null)
   const disabled = busy || draft.checking
-  const totalMax = draft.fileLimits?.max_files ?? maxAttachments
-  const max = single ? 1 : totalMax
-  const hint = single ? '最多 1 个附件。' : files ? fileHint(draft.fileLimits) : imageHint
+  const totalMax = attachmentCountLimit(draft.fileLimits)
+  const max = single ? 1 : attachmentCountLimit(draft.fileLimits, files)
+  const imagesFull = !files && draft.rows.filter(row => isImageFile(row.file)).length >= maxImageAttachments
+  const pickerDisabled = disabled || draft.rows.length >= totalMax || rows.length >= max || imagesFull
+  const hint = single ? '最多 1 个附件。' : files ? fileHint(draft.fileLimits) : imageHint(draft.fileLimits)
   const selectedText = pickerLabel ? `已选 ${rows.length} 个` : `${rows.length} / ${max}`
   const emptyText = pickerLabel ? '可拖拽或粘贴' : `可拖拽或粘贴，最多 ${max} ${files ? '个附件' : '张图片'}`
   const pickerHint = pickerLabel && !single ? undefined : hint
@@ -151,9 +153,9 @@ export default function ChatAttachments({ draft, disabled: busy, canAdd = true, 
     </div>}
     {showStatus && draft.notice && <div className="ci-hint" role="status">{draft.notice}</div>}
     {canAdd && !previewOnly && <>
-      <input ref={input} type="file" hidden aria-label={pickerLabel} multiple={!single} accept={!files && images ? imageFormats.join(',') : undefined} disabled={busy}
+      <input ref={input} type="file" hidden aria-label={pickerLabel} multiple={!single} accept={!files && images ? imageFormats.join(',') : undefined} disabled={pickerDisabled}
         onChange={event => { void onFiles(Array.from(event.target.files ?? [])); event.target.value = '' }} />
-      <button type="button" className="ci-add" aria-label={pickerLabel} disabled={disabled || draft.rows.length >= totalMax || rows.length >= max}
+      <button type="button" className="ci-add" aria-label={pickerLabel} disabled={pickerDisabled}
         title={pickerHint} onClick={() => input.current?.click()}>
         {pickerLabel ? <Paperclip size={16} aria-hidden /> : <ImagePlus size={16} aria-hidden />}
         {pickerLabel ? (files ? '选择文件' : '选择图片') : (files ? '添加文件' : '添加图片')}

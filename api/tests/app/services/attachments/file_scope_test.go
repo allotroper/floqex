@@ -3,12 +3,78 @@ package attachments_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
+	"github.com/allotroper/floqex/api/app/models/harness"
 	a "github.com/allotroper/floqex/api/app/services/attachments"
+	"github.com/allotroper/floqex/api/app/services/filepolicy"
 	"gorm.io/gorm"
 )
+
+func TestFileAccessRetainsMixedAttachmentOrdinals(t *testing.T) {
+	f := setup(t)
+	t.Setenv("APPENV_CHAT_IMAGES_WORKSPACES", "")
+	settings, err := filepolicy.System(f.db)
+	must(t, err)
+	settings.FileLimits.MaxFiles = 6
+	settings, err = filepolicy.SaveSystem(f.db, settings)
+	must(t, err)
+	var inputs a.Inputs
+	for i := 1; i <= 5; i++ {
+		name := fmt.Sprintf("file-%d.txt", i)
+		view, err := a.UploadNamed(f.ctx, f.db, f.web, name, []byte(name), "text/plain")
+		must(t, err)
+		inputs = append(inputs, a.Input{Type: view.Type, FileID: view.FileID})
+	}
+	inputs = append(inputs, f.upload(t, f.web, 1))
+	run := f.agent(t, 194, "running")
+	const task = "workflow:mixed-attachments"
+	must(t, f.db.Transaction(func(tx *gorm.DB) error {
+		if err := a.Bind(tx, run, inputs); err != nil {
+			return err
+		}
+		if err := a.GrantFiles(tx, run, task); err != nil {
+			return err
+		}
+		if err := a.Grant(tx, run, task); err != nil {
+			return err
+		}
+		return a.LinkMessage(tx, run, run.ID)
+	}))
+	// An administrator can lower intake limits without breaking accepted work.
+	settings.FileLimits.MaxFiles = 2
+	_, err = filepolicy.SaveSystem(f.db, settings)
+	must(t, err)
+	files := &a.FileAccess{DB: f.db, Run: run, TaskID: task, Current: true}
+	selected, err := files.SelectedTextWithOrdinals(f.ctx)
+	must(t, err)
+	if len(selected) != 5 || selected[4].Ordinal != 5 || selected[4].Text != "file-5.txt" {
+		t.Fatalf("unexpected file selection: %v", selected)
+	}
+	images := a.NewImageAccess(f.db, run, task)
+	refs, err := images.List(f.ctx, 6)
+	must(t, err)
+	loaded, err := images.Load(f.ctx, refs)
+	must(t, err)
+	if len(loaded) != 1 || loaded[0].Ordinal != 6 || !bytes.Equal(loaded[0].Data, synthetic(1)) {
+		t.Fatal("image lost its original mixed attachment ordinal")
+	}
+	must(t, f.db.Model(&harness.Run{}).Where("id=?", run.ID).Update("status", "succeeded").Error)
+	next := f.agent(t, 197, "running")
+	history, err := a.History(f.db, next, "", 1)
+	must(t, err)
+	if len(history) != 1 || history[0].Ordinal != 6 {
+		t.Fatalf("unexpected history image: %v", history)
+	}
+	must(t, a.SelectHistory(f.db, next, task, []string{history[0].ID}, false))
+	loaded, err = a.Images(f.ctx, f.db, next, task, false)
+	must(t, err)
+	if len(loaded) != 1 || loaded[0].Ordinal != 6 {
+		t.Fatal("history retrieval lost the accepted mixed attachment ordinal")
+	}
+}
 
 func TestFileAccessRestriction(t *testing.T) {
 	f := setup(t)

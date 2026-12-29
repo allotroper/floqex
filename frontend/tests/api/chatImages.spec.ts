@@ -11,7 +11,7 @@ import { workspaceApi } from '@/api/workspace'
 import {
   getChatAttachmentSettings, imageSelectionError, attachmentRefs, sameAttachments, validAttachments,
   uploadChatAttachment, readAttachment, attachmentName, attachmentDownloadName, fileSelectionError,
-  defaultFileLimits, attachmentTitle, type ChatImage, type ChatFile, type ChatDocument,
+  attachmentCountLimit, defaultFileLimits, attachmentTitle, validFileLimits, type ChatImage, type ChatFile, type ChatDocument,
 } from '@/api/chatAttachments'
 
 const uploadMiss = { data: { status: 0, data: { attachment: null } } }
@@ -161,6 +161,25 @@ test('任意非图片文件使用发布限额，混发仍保留独立的图片�
   assert.equal(attachmentName('../测试.docx'), '测试.docx')
   assert.equal(attachmentDownloadName('报告.pdf.exe'), '报告.pdf.exe.bin')
   assert.equal(attachmentDownloadName('CON.pdf'), '文件.bin')
+})
+
+test('消息附件数量可配置，图片限额和较早的历史附件数量各自独立', () => {
+  const png = { size: 1, type: 'image/png' }
+  const file = { size: 1, type: 'application/zip' }
+  const narrow = { ...defaultFileLimits, max_files: 2 }
+  const wide = { ...defaultFileLimits, max_files: 20 }
+  assert.equal(fileSelectionError([png, png], narrow), '')
+  assert.match(fileSelectionError([png, png, png], narrow), /2 个附件/)
+  assert.match(fileSelectionError([png, file, file], narrow), /2 个附件/)
+  assert.equal(fileSelectionError([png, ...Array(19).fill(file)], wide), '')
+  assert.match(fileSelectionError(Array(5).fill(png), wide), /4 张图片/)
+  assert.equal(attachmentCountLimit(narrow, false), 2)
+  assert.equal(attachmentCountLimit(wide, false), 4)
+  assert.ok(validFileLimits(wide))
+  assert.ok(!validFileLimits({ ...wide, max_files: 21 }))
+  assert.ok(validAttachments(Array(20).fill(savedFile)))
+  assert.ok(!validAttachments(Array(21).fill(savedFile)))
+  assert.ok(!validAttachments(Array(5).fill(image)))
 })
 
 test('只在实际传输时显示每个附件的进度，取消后忽略旧事件和回执', async t => {

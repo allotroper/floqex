@@ -28,10 +28,10 @@ type FileLimits struct {
 	MaxFiles      int   `json:"max_files"`
 }
 
-var ErrChatLimits = errors.New("对话文件大小须为 1 至 100 MiB，每轮总量须为 12 至 400 MiB 且不小于单个文件上限，每轮最多 4 个附件")
+var ErrChatLimits = fmt.Errorf("每条消息可设 1 至 %d 个附件，单个文件上限可设 1 至 100 MiB，每条消息总大小上限可设 12 至 400 MiB 且不能小于单个文件上限", file_policy.MaxChatFileCount)
 
 func (l FileLimits) ValidChat() bool {
-	return l.MaxFiles == 4 && l.MaxBytes >= 1<<20 && l.MaxBytes <= file_policy.MaxFileMB<<20 &&
+	return l.MaxFiles >= 1 && l.MaxFiles <= file_policy.MaxChatFileCount && l.MaxBytes >= 1<<20 && l.MaxBytes <= file_policy.MaxFileMB<<20 &&
 		l.MaxTotalBytes >= 12<<20 && l.MaxTotalBytes <= 4*file_policy.MaxFileMB<<20 && l.MaxBytes <= l.MaxTotalBytes &&
 		l.MaxBytes%(1<<20) == 0 && l.MaxTotalBytes%(1<<20) == 0
 }
@@ -100,6 +100,7 @@ func SaveSystem(db *gorm.DB, input Settings) (Settings, error) {
 				return ErrChatLimits
 			}
 			p.ChatFileMaxMB, p.ChatFileTotalMB = int(l.MaxBytes>>20), int(l.MaxTotalBytes>>20)
+			p.ChatFileCount = l.MaxFiles
 		}
 		if input.ChatImageRetentionDays != 0 {
 			p.ChatImageRetentionDays = input.ChatImageRetentionDays
@@ -232,7 +233,7 @@ func save(db *gorm.DB, p file_policy.Policy) error {
 	} else {
 		columns := []string{"revision", "inherit", "max_file_size_mb", "chunk_size_mb", "updated_at"}
 		if p.Scope == file_policy.System {
-			columns = append(columns, "chat_file_max_mb", "chat_file_total_mb", "chat_image_retention_days", "chat_images_enabled", "chat_images_workspaces")
+			columns = append(columns, "chat_file_max_mb", "chat_file_total_mb", "chat_file_count", "chat_image_retention_days", "chat_images_enabled", "chat_images_workspaces")
 		}
 		res = db.Model(&p).Where("revision = ?", p.Revision-1).Select(columns).Updates(&p)
 	}

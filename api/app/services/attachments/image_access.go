@@ -88,7 +88,7 @@ func (a *ImageAccess) rows(ctx context.Context, ordinals []int32, metadataOnly b
 // zero lists the current turn, otherwise use the original attachment position.
 func (a *ImageAccess) List(ctx context.Context, ordinal int32) ([]ImageInfo, error) {
 	var filter []int32
-	if ordinal < 0 || ordinal > MaxImages {
+	if ordinal < 0 || ordinal > MaxAttachments {
 		return nil, ErrInvalid
 	}
 	if ordinal != 0 {
@@ -117,7 +117,7 @@ func (a *ImageAccess) Load(ctx context.Context, selected []ImageInfo) ([]*pb.Ima
 	ordinals := make([]int32, 0, len(selected))
 	refs := make(map[int32]string, len(selected))
 	for _, image := range selected {
-		if image.Ordinal < 1 || image.Ordinal > MaxImages || image.referenceID == "" || refs[image.Ordinal] != "" {
+		if image.Ordinal < 1 || image.Ordinal > MaxAttachments || image.referenceID == "" || refs[image.Ordinal] != "" {
 			return nil, ErrDenied
 		}
 		refs[image.Ordinal] = image.referenceID

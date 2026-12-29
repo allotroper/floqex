@@ -1102,6 +1102,13 @@ test('图片草稿校验涵盖混合来源、批次总大小、必填输入和�
   const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('unexpected request') })
   assert.match(debugAttachmentError([large, large, large]), /12 MiB/)
   assert.match(debugAttachmentError([image, image, image, image, { type: 'image', file_id: 'existing' }]), /最多/)
+  const imageSource = { type: 'image' as const, file_id: 'existing' }
+  const fileSource = { type: 'file' as const, file_id: 'file' }
+  const limits = { max_files: 6, max_bytes: 1048576, max_total_bytes: 12582912 }
+  assert.equal(debugAttachmentError([...Array(4).fill(imageSource), fileSource, fileSource], limits), '')
+  assert.match(debugAttachmentError([...Array(5).fill(imageSource), fileSource], limits), /4 张图片/)
+  assert.match(debugInputError('run', { ...params, accepts_images: true, file_limits: { ...limits, max_files: 1 },
+    attachments: [imageSource, imageSource] }), /1 个附件/)
   for (const change of [
     { accepts_images: false },
     { inputFields: [{ type: 'string' as const, name: 'memo', required: true }] },

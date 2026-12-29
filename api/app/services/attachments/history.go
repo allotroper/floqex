@@ -35,7 +35,7 @@ func position(id string) (int, int, error) {
 		return 0, 0, ErrInvalid
 	}
 	n, err := strconv.Atoi(parts[1])
-	if err != nil || n < 1 || n > MaxImages {
+	if err != nil || n < 1 || n > MaxAttachments {
 		return 0, 0, ErrInvalid
 	}
 	return t, n, nil

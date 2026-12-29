@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { ArrowDown, ArrowUp, FilePlus, ImagePlus, Link2, Plus, X } from 'lucide-react'
-import { attachmentName, defaultFileLimits, fileHint, imageFormats, imageHint, isImageFile, maxAttachments, type FileLimits } from '@/api/chatAttachments'
+import { attachmentCountLimit, attachmentName, defaultFileLimits, fileHint, imageFormats, imageHint, isImageFile, maxImageAttachments, type FileLimits } from '@/api/chatAttachments'
 import Select from '@/components/Select'
 import { isWorkflowFileField, type WorkflowInputField } from '@/api/apiManagement'
 import { debugAttachmentError, needsDebugUpload, type DebugAttachmentDraft } from '@/api/apiDebug'
@@ -32,8 +32,10 @@ export default function DebugImages({ sources = [], disabled, unavailableReason,
   onError: (message: string) => void
 }) {
   const input = useRef<HTMLInputElement>(null)
-  const limits = acceptsFiles ? fileLimits ?? defaultFileLimits : undefined
-  const full = disabled || !!unavailableReason || sources.length >= (limits?.max_files ?? maxAttachments)
+  const limits = fileLimits ?? (acceptsFiles ? defaultFileLimits : undefined)
+  const full = disabled || !!unavailableReason || sources.length >= attachmentCountLimit(limits)
+  const imagesFull = full || sources.filter(source => source.type === 'image').length >= maxImageAttachments
+  const pickerDisabled = acceptsFiles ? full : imagesFull
   const fields = inputFields?.filter(isWorkflowFileField) ?? []
   function supports(field: WorkflowInputField, type: DebugAttachmentDraft['type']) {
     return (type === 'image' ? field.accepts_images : field.accepts_files) === true
@@ -84,7 +86,7 @@ export default function DebugImages({ sources = [], disabled, unavailableReason,
           }))} onChange={field => change(sources.map((row, i) => index === i ? { ...row, field } : row))} />}
       </div>
     })}
-    <input ref={input} type="file" multiple hidden accept={acceptsFiles ? undefined : imageFormats.join(',')} disabled={full}
+    <input ref={input} type="file" multiple hidden accept={acceptsFiles ? undefined : imageFormats.join(',')} disabled={pickerDisabled}
       onChange={event => {
         const files = Array.from(event.target.files ?? [])
         event.target.value = ''
@@ -97,14 +99,14 @@ export default function DebugImages({ sources = [], disabled, unavailableReason,
         change(next)
       }} />
     <div className="api-image-actions">
-      <button type="button" className="api-text-button" disabled={full} onClick={() => input.current?.click()}>
+      <button type="button" className="api-text-button" disabled={pickerDisabled} onClick={() => input.current?.click()}>
         {acceptsFiles ? <><FilePlus size={15} />选择文件</> : <><ImagePlus size={15} />选择图片</>}
       </button>
       {acceptsImages && <>
-        <button type="button" className="api-text-button" disabled={full} onClick={() => change([...sources, withTarget({ type: 'image', url: '' })])}>
+        <button type="button" className="api-text-button" disabled={imagesFull} onClick={() => change([...sources, withTarget({ type: 'image', url: '' })])}>
           <Link2 size={15} />添加图片链接
         </button>
-        <button type="button" className="api-text-button" disabled={full} onClick={() => change([...sources, withTarget({ type: 'image', file_id: '' })])}>
+        <button type="button" className="api-text-button" disabled={imagesFull} onClick={() => change([...sources, withTarget({ type: 'image', file_id: '' })])}>
           <Plus size={15} />{acceptsFiles ? '填写图片 ID' : '填写 ID'}
         </button>
       </>}
@@ -115,6 +117,6 @@ export default function DebugImages({ sources = [], disabled, unavailableReason,
     {!unavailableReason && sources.some(item => 'file' in item && item.receipt?.submitted) &&
       <small>重试时沿用已发送附件的 ID。如服务端提示附件过期，或需要新建会话，请移除后重新选择。</small>}
     {unavailableReason ? <small role="status">{unavailableReason}</small> :
-      <small>{acceptsFiles ? fileHint(limits) : imageHint}本地附件仅在发起调用时使用所选 API Key 准备。</small>}
+      <small>{acceptsFiles ? fileHint(limits) : imageHint(limits)}本地附件仅在发起调用时使用所选 API Key 准备。</small>}
   </div>
 }

@@ -65,7 +65,7 @@ func PublishedAgents(db *gorm.DB, workspaceID string, ids []string) ([]Agent, er
 				agents[i].InputFields = append(agents[i].InputFields, f)
 			}
 		}
-		if agents[i].AcceptsFiles {
+		if agents[i].AcceptsFiles || agents[i].AcceptsImages {
 			agents[i].FileLimits = fileLimits
 		}
 		if agents[i].AcceptsImages {

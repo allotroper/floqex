@@ -222,14 +222,15 @@ func TestChatImagePolicy(t *testing.T) {
 func TestChatFileLimits(t *testing.T) {
 	_, call := policyFixture(t)
 	const prefix = `{"revision":1,"max_file_size_mb":20,"chunk_size_mb":5,"file_limits":`
-	for _, body := range []string{"null", `{"max_bytes":1,"max_total_bytes":50,"max_files":4}`, `{"max_bytes":20971520,"max_total_bytes":12582912,"max_files":4}`} {
+	for _, body := range []string{"null", `{"max_bytes":1,"max_total_bytes":50,"max_files":4}`, `{"max_bytes":20971520,"max_total_bytes":12582912,"max_files":4}`,
+		`{"max_bytes":10485760,"max_total_bytes":52428800,"max_files":0}`, `{"max_bytes":10485760,"max_total_bytes":52428800,"max_files":21}`} {
 		call("/system", "", prefix+body+"}", 422)
 	}
-	call("/system", "", prefix+`{"max_bytes":10485760,"max_total_bytes":52428800,"max_files":4}}`, 200)
+	call("/system", "", prefix+`{"max_bytes":10485760,"max_total_bytes":52428800,"max_files":8}}`, 200)
 	call("/system", "", `{"revision":2,"max_file_size_mb":18,"chunk_size_mb":5}`, 200)
 	data := call("/space/1", "11", "", 200)
 	limits, ok := data["file_limits"].(map[string]any)
-	if !ok || limits["max_bytes"] != float64(10<<20) || limits["max_total_bytes"] != float64(50<<20) || limits["max_files"] != float64(4) {
+	if !ok || limits["max_bytes"] != float64(10<<20) || limits["max_total_bytes"] != float64(50<<20) || limits["max_files"] != float64(8) {
 		t.Fatal("workspace did not inherit attachment settings", data)
 	}
 }

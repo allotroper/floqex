@@ -114,15 +114,17 @@ func ManualWorkflows(db *gorm.DB, s harness.Scope) ([]ManualWorkflow, error) {
 		if b.Description == "" {
 			b.Description = spec.Description
 		}
+		acceptsFiles := limits != nil && (b.ForwardsFiles() || preFiles || !b.AllowSwitch && b.Mode != "direct" && c.AcceptsFiles())
+		acceptsImages := imagesEnabled && (b.ForwardImages || preImages || !b.AllowSwitch && b.Mode != "direct" && c.AcceptsImages())
 		var fileLimits *attachments.FileLimits
-		if b.ForwardsFiles() || preFiles || !b.AllowSwitch && b.Mode != "direct" && c.AcceptsFiles() {
+		if acceptsFiles || acceptsImages {
 			fileLimits = limits
 		}
 		items = append(items, ManualWorkflow{
 			FileLimits:       fileLimits,
-			AcceptsFiles:     fileLimits != nil,
-			AcceptsDocuments: fileLimits != nil,
-			AcceptsImages:    imagesEnabled && (b.ForwardImages || preImages || !b.AllowSwitch && b.Mode != "direct" && c.AcceptsImages()),
+			AcceptsFiles:     acceptsFiles,
+			AcceptsDocuments: acceptsFiles,
+			AcceptsImages:    acceptsImages,
 			BindingID:        b.ID, Name: b.Name, Description: b.Description, Mode: b.Mode,
 			AllowSwitch: b.AllowSwitch, Inputs: WorkflowArguments(b, spec),
 		})

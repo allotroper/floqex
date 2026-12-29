@@ -571,6 +571,14 @@ td:last-child { padding-right: 13px; }
 .image-spaces button strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .image-policy .policy-row, .image-scope { border-top: 1px solid var(--border); }
 .image-policy .policy-row { padding-bottom: 0; }
+.chat-attachment-policy { border-top: 1px solid var(--border); padding-block: 20px; }
+.chat-attachment-policy h3 { font-size: 15px; margin: 0 0 14px; }
+.chat-attachment-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 14px; }
+.chat-attachment-limits > div { min-width: 0; display: grid; align-content: start; gap: 7px; }
+.chat-attachment-limits label { font-weight: 600; }
+.chat-attachment-limits input { min-width: 0; width: 100%; }
+.chat-attachment-summary { margin-top: 16px; padding: 12px 14px; background: var(--soft); border-radius: 8px; }
+.chat-attachment-summary p { margin: 0 0 4px; }
 .image-scope { padding-block: 18px; }
 .image-scope-heading { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
 .image-scope .choices { max-width: 100%; }

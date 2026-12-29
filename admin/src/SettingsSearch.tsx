@@ -70,13 +70,19 @@ const settings = [
     keywords: '图片 文档 广场 工作空间 指定 全部 范围 开放 工作流 智能体 workspace',
   },
   {
-    label: '单个文件上限',
+    label: '附件数量上限',
+    category: '文件管理',
+    path: '/settings/files#chat-attachment-count',
+    keywords: '对话 消息 最多几个 附件数量 文件列表 上传 广场 调试 API',
+  },
+  {
+    label: '单个文件大小上限',
     category: '文件管理',
     path: '/settings/files#chat-file-size',
     keywords: '对话 附件 单文件大小 容量 限制 上传 广场 调试 API',
   },
   {
-    label: '每轮附件总量',
+    label: '全部附件总大小上限',
     category: '文件管理',
     path: '/settings/files#chat-total-size',
     keywords: '对话文件 总大小 容量 限制 上传 广场 调试 API',

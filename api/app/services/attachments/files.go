@@ -114,7 +114,7 @@ func (a *FileAccess) currentRows(db *gorm.DB, task string) ([]selected, error) {
 	if err := q.Order("ref.ordinal").Scan(&rows).Error; err != nil {
 		return nil, ErrUnavailable
 	}
-	if len(rows) == 0 || len(rows) > MaxImages {
+	if len(rows) == 0 || len(rows) > MaxAttachments {
 		return nil, ErrDenied
 	}
 	return verifySelection(rows, a.Run)

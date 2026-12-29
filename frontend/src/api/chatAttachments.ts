@@ -4,8 +4,9 @@ import { fileDigest } from '@/utils/fileDigest'
 
 export const imageFormats = ['image/jpeg', 'image/png', 'image/webp']
 export const maxAttachments = 4
+export const maxImageAttachments = 4
+const maxConfiguredAttachments = 20
 const MiB = 1024 * 1024
-export const imageHint = '仅限静态 JPEG、PNG、WebP，最多 4 张。单张不超过 5 MiB 和 2000 万像素，合计不超过 12 MiB。'
 
 export interface FileLimits {
   max_bytes: number
@@ -13,8 +14,17 @@ export interface FileLimits {
   max_files: number
 }
 
-const imageLimits: FileLimits = { max_bytes: 5 * MiB, max_total_bytes: 12 * MiB, max_files: maxAttachments }
+const imageLimits: FileLimits = { max_bytes: 5 * MiB, max_total_bytes: 12 * MiB, max_files: maxImageAttachments }
 export const defaultFileLimits: FileLimits = { max_bytes: 20 * MiB, max_total_bytes: 50 * MiB, max_files: maxAttachments }
+
+export function attachmentCountLimit(limits?: FileLimits, allowsFiles = true) {
+  const max = limits?.max_files ?? maxAttachments
+  return allowsFiles ? max : Math.min(max, maxImageAttachments)
+}
+
+export function imageHint(limits?: FileLimits) {
+  return `仅限静态 JPEG、PNG、WebP，最多 ${attachmentCountLimit(limits, false)} 张。单张不超过 5 MiB 和 2000 万像素，合计不超过 12 MiB。`
+}
 
 function byteLimit(bytes: number) {
   return bytes % MiB === 0 ? bytes / MiB + ' MiB' : bytes.toLocaleString('zh-CN') + ' 字节'
@@ -64,7 +74,6 @@ export function isImageFile(file: Pick<FileSelection, 'type' | 'name'>) {
 }
 
 function sizeError<T extends Pick<File, 'size'>>(files: T[], limits: FileLimits, images: boolean, counted = files) {
-  if (files.length > limits.max_files) return '每次最多发送 ' + limits.max_files + (images ? ' 张图片。' : ' 个附件。')
   if (counted.some(file => !file.size || file.size > limits.max_bytes)) {
     return (images ? '图片不能为空，单张不能超过 ' : '文件不能为空，单个不能超过 ') + byteLimit(limits.max_bytes) + '。'
   }
@@ -76,10 +85,12 @@ function sizeError<T extends Pick<File, 'size'>>(files: T[], limits: FileLimits,
 
 export function imageSelectionError(files: FileSelection[]) {
   if (files.some(file => !isImageFile(file) || file.type && file.type !== 'application/octet-stream' && !imageFormats.includes(file.type))) return '请选择静态 JPEG、PNG 或 WebP 图片。'
+  if (files.length > maxImageAttachments) return `每次最多发送 ${maxImageAttachments} 张图片。`
   return sizeError(files, imageLimits, true)
 }
 
 export function fileSelectionError(files: FileSelection[], limits: FileLimits = defaultFileLimits) {
+  if (files.length > limits.max_files) return `每次最多发送 ${limits.max_files} 个附件。`
   const images = files.filter(isImageFile)
   const imageError = imageSelectionError(images)
   return imageError || (files.length === images.length ? '' : sizeError(files, limits, false, files.filter(file => !isImageFile(file))))
@@ -89,7 +100,7 @@ export function validFileLimits(limits: unknown): limits is FileLimits {
   if (!limits || typeof limits !== 'object' || Array.isArray(limits)) return false
   const { max_bytes, max_total_bytes, max_files } = limits as FileLimits
   return [max_bytes, max_total_bytes, max_files].every(n => Number.isSafeInteger(n) && n > 0) &&
-    max_bytes <= max_total_bytes
+    max_bytes <= max_total_bytes && max_files <= maxConfiguredAttachments
 }
 
 function validID(id: string) {
@@ -133,8 +144,9 @@ export function attachmentDownloadName(name: string) {
 }
 
 export function validAttachments(files?: ChatAttachment[], includeFiles = true) {
-  return files === undefined || (Array.isArray(files) && files.length <= maxAttachments &&
-    files.every(file => isChatImage(file) || includeFiles && (isChatFile(file) || isChatDocument(file))))
+  return files === undefined || (Array.isArray(files) && files.length <= maxConfiguredAttachments &&
+    files.every(file => isChatImage(file) || includeFiles && (isChatFile(file) || isChatDocument(file))) &&
+    files.filter(file => file.type === 'image').length <= maxImageAttachments)
 }
 
 // Only send the ordered, opaque references. Never repeat metadata, browser URLs or local file names.

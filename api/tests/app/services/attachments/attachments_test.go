@@ -194,8 +194,17 @@ func TestImageInputs(t *testing.T) {
 			t.Errorf("invalid input accepted %s: %v", bad, err)
 		}
 	}
-	if err := json.Unmarshal([]byte("["+strings.Repeat(`{"type":"image","file_id":"a"},`, 4)+"{}]"), &items); a.Status(err) != 413 || !strings.Contains(err.Error(), "[4]") {
+	if err := json.Unmarshal([]byte("["+strings.Repeat(`{"type":"image","file_id":"a"},`, 4)+`{"type":"image","file_id":"b"}]`), &items); a.Status(err) != 413 || !strings.Contains(err.Error(), "[4]") {
 		t.Fatal("missing position", err)
+	}
+	var files a.Inputs
+	file := `{"type":"file","file_id":"f"}`
+	must(t, json.Unmarshal([]byte("["+strings.Repeat(file+",", a.MaxAttachments-1)+file+"]"), &files))
+	if len(files) != a.MaxAttachments {
+		t.Fatal("lost valid file entries")
+	}
+	if err := json.Unmarshal([]byte("["+strings.Repeat(file+",", a.MaxAttachments)+file+"]"), &files); a.Status(err) != 413 {
+		t.Fatal("absolute count limit was not enforced during decoding", err)
 	}
 	if _, err := a.Prepare(f.ctx, f.db, f.web, "", "", items); !errors.Is(err, a.ErrInvalid) && !errors.Is(err, a.ErrDenied) {
 		t.Fatal("web import allowed")

@@ -69,8 +69,8 @@ func Bind(tx *gorm.DB, r Run, in Inputs) error {
 	if len(in) == 0 {
 		return nil
 	}
-	if len(in) > MaxImages {
-		return invalidAt(MaxImages, ErrTooLarge)
+	if err := checkAttachmentCount(in, MaxAttachments); err != nil {
+		return err
 	}
 	if !r.valid() {
 		return ErrDenied
@@ -131,13 +131,17 @@ func Bind(tx *gorm.DB, r Run, in Inputs) error {
 	}
 	// Serialize the final admission check with changes made by the administrator.
 	settings, err := filepolicy.System(tx.Clauses(clause.Locking{Strength: "SHARE"}))
-	if err != nil || !filepolicy.ValidRetention(settings.ChatImageRetentionDays) {
+	if err != nil || !filepolicy.ValidRetention(settings.ChatImageRetentionDays) || settings.FileLimits == nil || !settings.FileLimits.ValidChat() {
 		return ErrUnavailable
 	}
 	if !settings.AllowsImages(r.WorkspaceID) {
 		return ErrDenied
 	}
-	if largest > 0 && (settings.FileLimits == nil || !settings.FileLimits.ValidChat() || total > settings.FileLimits.MaxTotalBytes || largest > settings.FileLimits.MaxBytes) {
+	limits := settings.FileLimits
+	if len(in) > limits.MaxFiles {
+		return attachmentCountError(limits.MaxFiles)
+	}
+	if total > limits.MaxTotalBytes || largest > limits.MaxBytes {
 		return ErrTooLarge
 	}
 	updates := map[string]any{"status": model.Bound, "bound_at": now, "expires_at": now.AddDate(0, 0, settings.ChatImageRetentionDays)}
@@ -356,7 +360,11 @@ func grantKind(tx *gorm.DB, r Run, taskID string, kinds ...string) error {
 	if err := r.inputRows(tx).Where("chat_attachments.kind IN ? AND ref.source=? AND ref.task_id=?", kinds, turn, root).Order("ref.ordinal").Scan(&sources).Error; err != nil {
 		return ErrUnavailable
 	}
-	if len(sources) == 0 || len(sources) > MaxImages {
+	maxCount := MaxAttachments
+	if len(kinds) == 1 && kinds[0] == "image" {
+		maxCount = MaxImages
+	}
+	if len(sources) == 0 || len(sources) > maxCount {
 		return ErrDenied
 	}
 	grants := make([]model.Ref, 0, len(sources))

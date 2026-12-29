@@ -16,6 +16,7 @@ import (
 	"github.com/allotroper/floqex/api/app/models/core_provider_model"
 	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/external"
+	"github.com/allotroper/floqex/api/app/services/filepolicy"
 	"github.com/allotroper/floqex/api/library/logger"
 	"github.com/allotroper/floqex/api/tests/internal/chatimages"
 	"github.com/gin-gonic/gin"
@@ -245,6 +246,14 @@ func TestWorkflowFileParameters(t *testing.T) {
 				t.Fatal("file-only upstream reference unexpectedly invoked OCR")
 			}
 		})
+		policy, err := filepolicy.System(db)
+		if err != nil {
+			t.Fatal(err)
+		}
+		policy.FileLimits.MaxFiles = 6
+		if _, err := filepolicy.SaveSystem(db, policy); err != nil {
+			t.Fatal(err)
+		}
 		for _, tc := range []struct{ origin, upload, run, actor string }{
 			{"debug", "/v1" + base + "/attachments", "/v1" + base + "/workflows/draws/run", owner},
 			{"plaza", "/v1" + base + "/attachments", "/v1/plaza" + base + "/run", owner},
@@ -309,6 +318,30 @@ func TestWorkflowFileParameters(t *testing.T) {
 			if conversions.Load() != beforeOCR+2 {
 				t.Fatalf("expected one OCR request per named input, got %d", conversions.Load()-beforeOCR)
 			}
+			var largeBatch attachments.Inputs
+			var expected []string
+			for i := 1; i <= 5; i++ {
+				text := fmt.Sprintf("document %d", i)
+				largeBatch = append(largeBatch, attachments.Input{Type: "file", FileID: upload(text), Field: "sources"})
+				expected = append(expected, text)
+			}
+			largeBatch = append(largeBatch, attachments.Input{Type: "image", FileID: uploadImage("sixth.png", sourceImage), Field: "sources"})
+			marshal := func(in attachments.Inputs) string {
+				t.Helper()
+				data, err := json.Marshal(map[string]any{"attachments": in})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			seventh := attachments.Input{Type: "file", FileID: upload("seventh"), Field: "sources"}
+			if rec := run(marshal(append(largeBatch, seventh))); rec.Code != http.StatusRequestEntityTooLarge || len(stub.calls) != 0 {
+				t.Fatalf("%s did not reject a seventh attachment before inference, HTTP %d", tc.origin, rec.Code)
+			}
+			if rec := run(marshal(largeBatch)); rec.Code != http.StatusOK {
+				t.Fatalf("%s declined six configured attachments, HTTP %d, %s", tc.origin, rec.Code, rec.Body.String())
+			}
+			check("C[] R["+strings.Join(append(expected, sourceText), "\n\n")+"]", 0)
 			if tc.origin != "" {
 				continue
 			}

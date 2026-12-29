@@ -236,7 +236,7 @@ function RequestFields({ id }: { id: DebugEndpoint }) {
     </table>
     {id === 'run' && <>
       <h3>上传和发送附件</h3>
-      <p>发送图片前确认 <code>accepts_images</code> 为 true。支持静态 JPEG、PNG 和 WebP，每次最多 4 张，单张最多 5 MiB 和 2000 万像素，图片合计最多 12 MiB。发送文件前确认 <code>accepts_files</code> 为 true，并按 <code>file_limits</code> 校验单个容量、总容量和附件数量。</p>
+      <p>图片和文件共用 <code>file_limits.max_files</code> 的数量上限。发送图片前确认 <code>accepts_images</code> 为 true。支持静态 JPEG、PNG 和 WebP，图片最多 4 张，单张最多 5 MiB 和 2000 万像素，图片合计最多 12 MiB。发送文件前确认 <code>accepts_files</code> 为 true，再按 <code>file_limits</code> 校验单个文件大小和本次附件总大小。</p>
       <p>持有 <code>agents:run</code> 权限时，用同一 Key 向 <code>POST /agents/{'{app_id}'}/files</code> 发送 <code>multipart/form-data</code>，每次用 <code>file</code> 字段上传一个附件。成功后取 <code>data.file_id</code> 和 <code>data.type</code>，<code>data.expires_at</code> 是待发送附件的到期时间戳（Unix 毫秒）。也可直接传公网 HTTPS 图片地址，仅支持 443 端口，不跟随跳转。</p>
       <p>文件可先向 <code>POST /agents/{'{app_id}'}/files/check-upload</code> 发送包含 <code>type</code>（<code>file</code>）、<code>sha256</code>、<code>name</code>、<code>mime_type</code> 和 <code>size_bytes</code> 的 JSON。命中时使用 <code>data.attachment</code> 中的新引用，返回 null 时再上传原件。</p>
       <p>仅发图时可传 <code>{'{"attachments":[{"type":"image","file_id":"file_before"}]}'}</code>。图文混合时可传 <code>{'{"query":"对比两张图","attachments":[{"type":"image","file_id":"file_before"},{"type":"image","url":"https://example.com/after.png"}]}'}</code>。单独发送文件可用 <code>{'{"attachments":[{"type":"file","file_id":"file_report"}]}'}</code>。工作流的其他必填参数仍需通过 <code>inputs</code> 提供。</p>

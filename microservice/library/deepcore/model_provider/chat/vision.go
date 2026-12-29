@@ -15,6 +15,8 @@ import (
 
 const (
 	MaxImages = 4
+	// Ordinals track the original mixed attachment list, including documents.
+	maxImageOrdinal = 20
 	// Includes base64 expansion, prompt, history and tool definitions.
 	maxImageBodyBytes = 20_000_000
 )
@@ -43,7 +45,7 @@ func validateImages(images []base.ImageInput) error {
 		default:
 			return ErrImageInput
 		}
-		if http.DetectContentType(image.Data) != image.MimeType || image.Ordinal < 1 || image.Ordinal > MaxImages {
+		if http.DetectContentType(image.Data) != image.MimeType || image.Ordinal < 1 || image.Ordinal > maxImageOrdinal {
 			return ErrImageInput
 		}
 		if image.Source != "turn" {

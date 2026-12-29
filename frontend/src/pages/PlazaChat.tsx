@@ -5,8 +5,8 @@ import {
   SlidersHorizontal, SquarePen, Workflow, X,
 } from 'lucide-react'
 import ChatAttachments, { useAttachmentDraft } from '@/components/ChatAttachments'
-import { attachmentTitle, defaultFileLimits, fileHint, isImageFile, validFileLimits,
-  imageFormats, imageHint, maxAttachments, validAttachments, type AttachmentRef, type ChatAttachment } from '@/api/chatAttachments'
+import { attachmentCountLimit, attachmentTitle, defaultFileLimits, fileHint, isImageFile, validFileLimits,
+  imageFormats, imageHint, validAttachments, type AttachmentRef, type ChatAttachment } from '@/api/chatAttachments'
 import { consumeWorkflowStream, isFileInputType, missingAttachmentInput, workflowAttachmentCapabilities, workflowFileInputs, type WorkflowGraph } from '@/api/workflow'
 import { workspaceApi, type PlazaChatConversation, type PlazaChatMessage, type ReleasedApp } from '@/api/workspace'
 import { getApiErrorMessage } from '@/api/client'
@@ -143,8 +143,8 @@ export default function PlazaChat({
   const direct = workflow.choice?.mode === 'direct'
   const access = plazaFileAccess(app, workflow.choice, workflow.current, menu.items)
   const advertisedLimits = workflow.current?.file_limits ?? app.file_limits
-  const fileLimits = access.file ? undefined : validFileLimits(advertisedLimits) ? advertisedLimits : defaultFileLimits
-  const max = fileLimits?.max_files ?? maxAttachments
+  const fileLimits = validFileLimits(advertisedLimits) ? advertisedLimits : access.file ? undefined : defaultFileLimits
+  const max = attachmentCountLimit(fileLimits, !access.file)
   const attachments = useAttachmentDraft(workspaceId, appId, 'plaza', !task.denied, active, fileLimits)
   const running = streaming || task.active || task.busy || attachments.uploading
   const fileInput = useRef<HTMLInputElement>(null)
@@ -163,7 +163,7 @@ export default function PlazaChat({
   const fileKindReason = access.file
   const pickerUnavailable = access.all || (imageReason && fileKindReason ? fileKindReason : '')
   const acceptedTypes = fileKindReason ? imageFormats.join(',') : undefined
-  const pickerHint = pickerUnavailable || (fileKindReason ? imageHint : fileHint(fileLimits))
+  const pickerHint = pickerUnavailable || (fileKindReason ? imageHint(fileLimits) : fileHint(fileLimits))
   const mismatch = attachments.rows.find(row =>
     unavailable(kind(row.file), row.field) || (!fileInputs.length && !!row.field) ||
     fileInputs.some(field => field.name === row.field && field.type === 'file' &&
@@ -714,7 +714,7 @@ export default function PlazaChat({
         </PlazaDialog>
       )}
       {editing && <PlazaParameters workspace={workspaceId} app={appId} fields={fields} fileFields={fileInputs}
-        attachments={attachments} unavailable={unavailable} onDismiss={() => setEditing(false)} onConfirm={values => {
+        attachments={attachments} unavailable={unavailable} acceptsFiles={!access.file} onDismiss={() => setEditing(false)} onConfirm={values => {
           setFields(values)
           setEditing(false)
         }} />}

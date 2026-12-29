@@ -406,6 +406,32 @@ func TestDocumentValidation(t *testing.T) {
 	}
 }
 
+func TestConfiguredAttachmentCountAtAdmission(t *testing.T) {
+	f := setup(t)
+	t.Setenv("APPENV_CHAT_IMAGES_WORKSPACES", "")
+	file, err := a.UploadNamed(f.ctx, f.db, f.web, "summary.txt", []byte("sample"), "text/plain")
+	must(t, err)
+	input := a.Inputs{{Type: "file", FileID: file.FileID}, f.upload(t, f.web, 2), f.upload(t, f.web, 3)}
+	prepared, err := a.Prepare(f.ctx, f.db, f.web, "", "", input)
+	must(t, err)
+	policy, err := filepolicy.System(f.db)
+	must(t, err)
+	policy.FileLimits.MaxFiles = 2
+	policy, err = filepolicy.SaveSystem(f.db, policy)
+	must(t, err)
+	check := func(err error) {
+		t.Helper()
+		if a.Status(err) != 413 || !strings.Contains(err.Error(), "每条消息最多 2 个附件") {
+			t.Fatal("expected configured attachment count", err)
+		}
+	}
+	_, err = a.Prepare(f.ctx, f.db, f.web, "", "", input)
+	check(err)
+	run := f.agent(t, 836, "running")
+	check(f.db.Transaction(func(tx *gorm.DB) error { return a.Bind(tx, run, prepared) }))
+	must(t, f.db.Transaction(func(tx *gorm.DB) error { return a.Bind(tx, run, prepared[:2]) }))
+}
+
 func TestFileCapacity(t *testing.T) {
 	f := setup(t)
 	t.Setenv("APPENV_CHAT_IMAGES_WORKSPACES", "")

@@ -7,6 +7,9 @@ const (
 	MaxFileMB  = 100
 	MinChunkMB = 5
 	MaxChunkMB = 20
+
+	DefaultChatFileCount = 4
+	MaxChatFileCount     = 20
 )
 
 // All persisted settings are whole MiB. A smaller file is a single final part.
@@ -31,6 +34,7 @@ type Policy struct {
 	ChatImagesWorkspaces   string    `gorm:"type:text;not null;default:''" json:"-"`
 	ChatFileMaxMB          int       `gorm:"column:chat_file_max_mb;not null;default:20" json:"-"`
 	ChatFileTotalMB        int       `gorm:"column:chat_file_total_mb;not null;default:50" json:"-"`
+	ChatFileCount          int       `gorm:"column:chat_file_count;not null;default:4" json:"-"`
 	ChatImageRetentionDays int       `gorm:"not null;default:30" json:"chat_image_retention_days"`
 	UpdatedAt              time.Time `json:"-"`
 }
@@ -38,5 +42,5 @@ type Policy struct {
 func (Policy) TableName() string { return "file_upload_policies" }
 
 func Default() Policy {
-	return Policy{Scope: System, Revision: 1, ChatImageRetentionDays: 30, ChatFileMaxMB: 20, ChatFileTotalMB: 50, Limits: Limits{MaxFileSizeMB: 20, ChunkSizeMB: 5}}
+	return Policy{Scope: System, Revision: 1, ChatImageRetentionDays: 30, ChatFileMaxMB: 20, ChatFileTotalMB: 50, ChatFileCount: DefaultChatFileCount, Limits: Limits{MaxFileSizeMB: 20, ChunkSizeMB: 5}}
 }

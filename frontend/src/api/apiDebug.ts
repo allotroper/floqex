@@ -1,5 +1,5 @@
 import {
-  defaultFileLimits, fileSelectionError, imageSelectionError, isChatFile, isChatImage, isImageFile, maxAttachments,
+  attachmentCountLimit, defaultFileLimits, fileSelectionError, imageSelectionError, isChatFile, isChatImage, isImageFile, maxImageAttachments,
   type AttachmentSource, type ChatAttachment, type ChatImage, type FileLimits,
 } from './chatAttachments'
 import { fileDigest } from '@/utils/fileDigest'
@@ -69,8 +69,9 @@ export function debugPreviewParams(draft: DebugDraft): DebugParams {
 }
 
 export function debugAttachmentError(items: DebugAttachmentDraft[], limits?: FileLimits) {
-  const max = limits?.max_files ?? maxAttachments
+  const max = attachmentCountLimit(limits)
   if (items.length > max) return '每次最多发送 ' + max + ' 个附件，请减少本次选择的数量。'
+  if (items.filter(item => item.type === 'image').length > maxImageAttachments) return `每次最多发送 ${maxImageAttachments} 张图片。`
   const files = items.flatMap(item => 'file' in item ? [item.file] : [])
   if (items.some(item => 'file' in item && (item.type === 'image') !== isImageFile(item.file))) {
     return '请检查选择的附件与输入类型是否匹配。'
@@ -79,7 +80,7 @@ export function debugAttachmentError(items: DebugAttachmentDraft[], limits?: Fil
 }
 
 export function debugDraftError(endpoint: DebugEndpoint, draft: DebugDraft) {
-  const limits = draft.accepts_files ? draft.file_limits ?? defaultFileLimits : undefined
+  const limits = draft.file_limits ?? (draft.accepts_files ? defaultFileLimits : undefined)
   return (endpoint === 'run' && debugAttachmentError(draft.attachments ?? [], limits)) ||
     debugInputError(endpoint, debugPreviewParams(draft))
 }
@@ -221,8 +222,9 @@ export function debugInputError(endpoint: DebugEndpoint, params: DebugParams): s
   }
   const attachments = params.attachments
   if (attachments !== undefined) {
-    const max = params.accepts_files ? params.file_limits?.max_files ?? maxAttachments : maxAttachments
+    const max = attachmentCountLimit(params.file_limits)
     if (!Array.isArray(attachments) || attachments.length > max) return 'attachments 最多允许 ' + max + ' 个附件。'
+    if (attachments.filter(item => item?.type === 'image').length > maxImageAttachments) return `attachments 最多允许 ${maxImageAttachments} 张图片。`
     if (attachments.some(item => item?.type === 'image') && !params.accepts_images) return '此发布版本不支持图片输入。'
     if (attachments.some(item => item?.type === 'file') && !params.accepts_files) return '此发布版本不支持文件输入。'
     const fields = params.mode === 'workflow' ? (params.inputFields ?? []).filter(isWorkflowFileField) : []

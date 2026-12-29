@@ -1,20 +1,21 @@
 import { useLayoutEffect, useState } from 'react'
 import { FileText, X } from 'lucide-react'
 import ChatAttachments, { useAttachmentDraft } from '@/components/ChatAttachments'
-import { fileHint, imageHint, isImageFile, maxAttachments } from '@/api/chatAttachments'
+import { attachmentCountLimit, fileHint, imageHint, isImageFile } from '@/api/chatAttachments'
 import type { WorkflowNodeInput } from '@/api/workflow'
 import PlazaDialog from './PlazaDialog'
 
 export type StartInputField = { name: string; type: string; value: string; required: boolean }
 type AttachmentDraft = ReturnType<typeof useAttachmentDraft>
 
-export default function PlazaParameters({ workspace, app, fields, fileFields, attachments, unavailable, onConfirm, onDismiss }: {
+export default function PlazaParameters({ workspace, app, fields, fileFields, attachments, unavailable, acceptsFiles, onConfirm, onDismiss }: {
   workspace: string
   app: string
   fields: StartInputField[]
   fileFields: WorkflowNodeInput[]
   attachments: Pick<AttachmentDraft, 'rows' | 'fileLimits' | 'replaceRows'>
   unavailable: (type: 'image' | 'file', field: string) => string
+  acceptsFiles: boolean
   onConfirm: (fields: StartInputField[]) => void
   onDismiss: () => void
 }) {
@@ -95,8 +96,8 @@ export default function PlazaParameters({ workspace, app, fields, fileFields, at
         </section>}
       </div>
       <footer>
-        {fileFields.length > 0 && <small className="plaza-file-hint" title={staged.fileLimits ? fileHint(staged.fileLimits) : imageHint}>
-          本条消息附件 {staged.rows.length} / {staged.fileLimits?.max_files ?? maxAttachments}
+        {fileFields.length > 0 && <small className="plaza-file-hint" title={acceptsFiles ? fileHint(staged.fileLimits) : imageHint(staged.fileLimits)}>
+          本条消息附件 {staged.rows.length} / {attachmentCountLimit(staged.fileLimits, acceptsFiles)}
         </small>}
         <button type="button" className="btn btn-secondary" onClick={onDismiss}>取消</button>
         <button type="submit" className="btn btn-primary" disabled={staged.blocked}>确定</button>

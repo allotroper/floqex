@@ -8,6 +8,7 @@ import (
 
 	model "github.com/allotroper/floqex/api/app/models/attachment"
 	"github.com/allotroper/floqex/api/app/models/harness"
+	"github.com/allotroper/floqex/api/app/services/filepolicy"
 	"github.com/allotroper/floqex/api/library/snowflake"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -21,12 +22,17 @@ func Prepare(ctx context.Context, db *gorm.DB, s Scope, requestID, digest string
 	if len(in) == 0 {
 		return nil, nil
 	}
-	if len(in) > MaxImages {
-		return nil, invalidAt(MaxImages, ErrTooLarge)
-	}
 	db = private(db.WithContext(ctx))
-	if !Enabled(db, s.WorkspaceID) {
+	settings, err := filepolicy.System(db)
+	if err != nil || !settings.AllowsImages(s.WorkspaceID) {
 		return nil, ErrDenied
+	}
+	limits := settings.FileLimits
+	if limits == nil || !limits.ValidChat() {
+		return nil, ErrUnavailable
+	}
+	if err := checkAttachmentCount(in, limits.MaxFiles); err != nil {
+		return nil, err
 	}
 	if err := s.check(db); err != nil {
 		return nil, err
@@ -68,13 +74,6 @@ func Prepare(ctx context.Context, db *gorm.DB, s Scope, requestID, digest string
 		return nil, invalidAt(i, err)
 	}
 	var total, imageBytes int64
-	var limits *FileLimits
-	if in.HasFiles() {
-		limits = LimitsForFiles(db)
-		if limits == nil {
-			return fail(0, ErrUnavailable)
-		}
-	}
 	for i, v := range out {
 		var f model.File
 		if v.URL != "" && ids[i] == "" {
@@ -117,7 +116,7 @@ func Prepare(ctx context.Context, db *gorm.DB, s Scope, requestID, digest string
 		if v.Type == "image" {
 			imageBytes += f.SizeBytes
 		}
-		if imageBytes > MaxTotalBytes || limits != nil && (total > limits.MaxTotalBytes || v.Type != "image" && f.SizeBytes > limits.MaxBytes) {
+		if imageBytes > MaxTotalBytes || total > limits.MaxTotalBytes || v.Type != "image" && f.SizeBytes > limits.MaxBytes {
 			return fail(i, ErrTooLarge)
 		}
 		out[i] = Input{Type: v.Type, Field: v.Field, FileID: f.FileID, importID: claim.ID}

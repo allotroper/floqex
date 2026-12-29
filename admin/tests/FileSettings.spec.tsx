@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert'
 import { test } from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { FilePolicy } from '../src/api'
-import { fileSettingsInput, ImageRetention } from '../src/FileSettings'
+import { ChatAttachmentLimits, fileSettingsInput, ImageRetention } from '../src/FileSettings'
 import { accessChanged, imageAccess, ImageAccessFields, scopeError } from '../src/ImageAccess'
 
 const base = { revision: 4, max_file_size_mb: 20, chunk_size_mb: 5, chat_image_retention_days: 30 }
@@ -88,4 +88,20 @@ test('对话文件容量独立于知识库上传，单个文件不能超过整�
   assert.equal(input('30', '20'), undefined)
   assert.equal(input('101', '120'), undefined)
   assert.equal(input('0', '12'), undefined)
+})
+
+test('附件数量单独保存，调整文件大小时保留已经配置的数量', () => {
+  const draft = imageAccess(global)
+  assert.deepEqual(fileSettingsInput(global, '20', '5', '30', draft, undefined, undefined, '8')?.file_limits,
+    { max_bytes: 20 * 1048576, max_total_bytes: 50 * 1048576, max_files: 8 })
+  const current = { ...global, file_limits: { max_bytes: 20 * 1048576, max_total_bytes: 50 * 1048576, max_files: 8 } }
+  assert.equal(fileSettingsInput(current, '20', '5', '30', draft, '30', '80')?.file_limits?.max_files, 8)
+  for (const count of ['', '0', '21', '3.5', '1e1']) {
+    assert.equal(fileSettingsInput(current, '20', '5', '30', draft, '30', '80', count), undefined)
+  }
+  const noop = () => {}
+  const html = renderToStaticMarkup(<ChatAttachmentLimits count="2" single="30" total="80" onCount={noop} onSingle={noop} onTotal={noop} />)
+  assert.match(html, /附件数量上限.*id="chat-attachment-count".*max="20".*value="2"/)
+  assert.match(html, /每条消息最多 <strong>2 个附件<\/strong>，单个文件最多 <strong>30 MiB<\/strong>，全部附件合计最多 <strong>80 MiB<\/strong>/)
+  assert.match(html, /其中图片最多 2 张/)
 })

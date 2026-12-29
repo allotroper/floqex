@@ -24,7 +24,7 @@ func (node *Node) imageOrdinal() (int32, error) {
 		return 0, nil
 	}
 	ordinal, err := strconv.Atoi(text)
-	if err != nil || ordinal < 0 || ordinal > attachments.MaxImages {
+	if err != nil || ordinal < 0 || ordinal > attachments.MaxAttachments {
 		return 0, nodeutils.FieldError("inputs.ordinal", "请选择有效的附件序号，0 表示全部图片")
 	}
 	return int32(ordinal), nil

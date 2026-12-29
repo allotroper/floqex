@@ -313,7 +313,7 @@ func (node *Node) selectFiles(files []attachments.FileInfo) ([]attachments.FileI
 			selectors++
 		}
 	}
-	if selectors != 1 || ordinal < 0 || ordinal > attachments.MaxImages {
+	if selectors != 1 || ordinal < 0 || ordinal > attachments.MaxAttachments {
 		return nil, nodeutils.FieldError("inputs.file_id", "请按文件 ID、文件名或本轮附件序号选择一个文件，或选择全部文件")
 	}
 	var matches []attachments.FileInfo

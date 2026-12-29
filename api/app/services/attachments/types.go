@@ -12,11 +12,13 @@ import (
 	"regexp"
 	"slices"
 
+	"github.com/allotroper/floqex/api/app/models/file_policy"
 	"github.com/allotroper/floqex/api/app/services/harness/files"
 	"github.com/allotroper/floqex/api/library/deepcore/mcpclient"
 )
 
 const (
+	MaxAttachments  = file_policy.MaxChatFileCount
 	MaxImages       = 4
 	MaxBytes        = 5 << 20
 	MaxTotalBytes   = 12 << 20
@@ -93,7 +95,7 @@ var (
 	errDocumentService = errors.New("文档解析服务暂时不可用，请稍后重试或改发 TXT 文件")
 	ErrDocument        = errors.New("无法解析文档，请检查文件格式、内容是否完整，或改用包含正文的 UTF-8 文本文件")
 	ErrInvalid         = errors.New("文件名、附件格式或来源无效，视觉输入仅支持静态 JPEG、PNG 或 WebP")
-	ErrTooLarge        = errors.New("附件超过当前容量限制。每轮最多 4 个附件，图片单张上限 5 MiB、2000 万像素，图片合计上限 12 MiB")
+	ErrTooLarge        = errors.New("附件超过当前容量限制")
 	ErrDenied          = errors.New("附件不存在或无权访问")
 	ErrConflict        = errors.New("请求正在处理或已用于不同内容")
 	ErrStorageFull     = errors.New("服务器附件存储空间不足，请联系管理员清理空间或扩容后重试")
@@ -127,6 +129,26 @@ func invalidAt(i int, err error) error {
 	return fmt.Errorf("attachments[%d] %w", i, err)
 }
 
+func attachmentCountError(limit int) error {
+	return invalidAt(limit, fmt.Errorf("%w，每条消息最多 %d 个附件", ErrTooLarge, limit))
+}
+
+func checkAttachmentCount(in Inputs, limit int) error {
+	if len(in) > limit {
+		return attachmentCountError(limit)
+	}
+	images := 0
+	for i, attachment := range in {
+		if attachment.Type == "image" {
+			images++
+			if images > MaxImages {
+				return invalidAt(i, fmt.Errorf("%w，每条消息最多 %d 张图片", ErrTooLarge, MaxImages))
+			}
+		}
+	}
+	return nil
+}
+
 var validFileID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,96}$`)
 
 func (in Input) valid() bool {
@@ -146,8 +168,8 @@ func (in *Inputs) UnmarshalJSON(data []byte) error {
 	list := Inputs{}
 	for dec.More() {
 		i := len(list)
-		if i >= MaxImages {
-			return invalidAt(i, ErrTooLarge)
+		if i >= MaxAttachments {
+			return attachmentCountError(MaxAttachments)
 		}
 		if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 			return invalidAt(i, ErrInvalid)
@@ -179,6 +201,9 @@ func (in *Inputs) UnmarshalJSON(data []byte) error {
 	}
 	if tok, err := dec.Token(); err != nil || tok != json.Delim(']') {
 		return ErrInvalid
+	}
+	if err := checkAttachmentCount(list, MaxAttachments); err != nil {
+		return err
 	}
 	*in = list
 	return nil

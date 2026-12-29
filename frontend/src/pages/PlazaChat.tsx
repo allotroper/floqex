@@ -4,7 +4,6 @@ import {
   ArrowDown, ArrowUp, Bot, ChevronDown, History, LoaderCircle, PanelLeftOpen, RefreshCw,
   SlidersHorizontal, SquarePen, Workflow, X,
 } from 'lucide-react'
-import Select from '@/components/Select'
 import ChatAttachments, { useAttachmentDraft } from '@/components/ChatAttachments'
 import { attachmentTitle, defaultFileLimits, fileHint, isImageFile, validFileLimits,
   imageFormats, imageHint, maxAttachments, validAttachments, type AttachmentRef, type ChatAttachment } from '@/api/chatAttachments'
@@ -17,6 +16,7 @@ import { formatTimeAgoLabel } from '@/utils/time'
 import { plazaFileAccess, plazaMode, type SessionState } from './plazaDirectory'
 import PlazaDialog from './PlazaDialog'
 import PlazaComposerMenu, { isFileShortcut } from './PlazaComposerMenu'
+import PlazaParameters, { type StartInputField } from './PlazaParameters'
 import PlazaChatHistory, { DirectoryHistory, RecentConversations, usePlazaHistory } from './PlazaChatHistory'
 import PlazaChatMessages, { type ChatMessage } from './PlazaChatMessages'
 import { useHarnessRun } from './harness/useHarnessRun'
@@ -27,13 +27,6 @@ import { useManualWorkflow } from './harness/ManualWorkflow'
 import { useWorkflows } from './harness/WorkflowForm'
 import TaskPolicy from './harness/TaskPolicy'
 import './plaza-chat.css'
-
-type StartInputField = {
-  name: string
-  type: string
-  value: string
-  required: boolean
-}
 
 function workflowGraph(app: ReleasedApp | null) {
   const cfg = app?.override_configs as { workflow?: { graph?: WorkflowGraph } } | undefined
@@ -158,26 +151,16 @@ export default function PlazaChat({
   const [fileNotice, setFileNotice] = useState<'all' | 'image' | 'file'>()
   const graph = useMemo(() => harness ? undefined : workflowGraph(app), [app, harness])
   const fileInputs = useMemo(() => graph ? workflowFileInputs(graph) : [], [graph])
-  const fileChoices = useMemo(() => !graph ? [] : fileInputs.filter(field => {
-    const capabilities = workflowAttachmentCapabilities(graph, field.name)
-    return capabilities.images && !access.image || capabilities.files && !access.file
-  }), [access.file, access.image, fileInputs, graph])
-  const [selectedFileField, setSelectedFileField] = useState('')
-  const fileField = fileChoices.find(field => field.name === selectedFileField) ?? fileChoices[0]
-  const fieldCount = fileField ? attachments.rows.filter(row => row.field === fileField.name).length : attachments.rows.length
-  const singleFile = fileField?.type === 'file'
-  const pickerCount = singleFile ? fieldCount : attachments.rows.length
-  const pickerMax = singleFile ? 1 : max
   const kind = (file: File) => isImageFile(file) ? 'image' : 'file'
   function unavailable(type: 'image' | 'file', field?: string) {
-    if (access[type] || !graph || !fileInputs.length) return access[type]
+    if (access[type] || harness) return access[type]
+    if (!graph || !field || !fileInputs.some(input => input.name === field)) return '请在对话参数中选择附件字段。'
     const capabilities = workflowAttachmentCapabilities(graph, field)
-    const allowed = fileInputs.some(input => input.name === field) &&
-      (type === 'image' ? capabilities.images : capabilities.files)
+    const allowed = type === 'image' ? capabilities.images : capabilities.files
     return allowed ? '' : '所选参数没有启用此类附件，请检查文件读取节点。'
   }
-  const imageReason = unavailable('image', fileField?.name)
-  const fileKindReason = unavailable('file', fileField?.name)
+  const imageReason = access.image
+  const fileKindReason = access.file
   const pickerUnavailable = access.all || (imageReason && fileKindReason ? fileKindReason : '')
   const acceptedTypes = fileKindReason ? imageFormats.join(',') : undefined
   const pickerHint = pickerUnavailable || (fileKindReason ? imageHint : fileHint(fileLimits))
@@ -197,14 +180,15 @@ export default function PlazaChat({
   const [fields, setFields] = useState(defaultFields)
   const missingField = !harness && attachments.rows.length > 0 && missingAttachmentInput(fields)
   const blocked = attachments.blocked || !!mismatch || !!missingField || (personal.blocked && !direct) || (!!workflow.choice && !workflow.current)
-  const [editing, setEditing] = useState<StartInputField[] | null>(null)
+  const [editing, setEditing] = useState(false)
+  const parameterCount = fields.length + fileInputs.length
   const release = `${app.id}:${app.last_release_at ?? ''}`
   const fieldRelease = useRef(release)
   useLayoutEffect(() => {
     if (fieldRelease.current === release) return
     fieldRelease.current = release
     setFields(defaultFields)
-    setEditing(null)
+    setEditing(false)
   }, [release, defaultFields])
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState('')
@@ -292,7 +276,7 @@ export default function PlazaChat({
   useLayoutEffect(() => {
     if (!active) {
       setDrawer(false)
-      setEditing(null)
+      setEditing(false)
       return
     }
     const el = scrollRef.current
@@ -439,7 +423,7 @@ export default function PlazaChat({
   }
 
   function pickFiles() {
-    if (running || opening || !active || attachments.rows.length >= max || pickerCount >= pickerMax) return
+    if (running || opening || !active || attachments.rows.length >= max) return
     if (pickerUnavailable) setFileNotice('all')
     else fileInput.current?.click()
   }
@@ -450,13 +434,13 @@ export default function PlazaChat({
       setFileNotice('all')
       return
     }
-    const disallowed = files.find(file => unavailable(kind(file), fileField?.name))
+    const disallowed = files.find(file => access[kind(file)])
     if (disallowed) {
       setFileNotice(kind(disallowed))
       return
     }
     setFileNotice(undefined)
-    void attachments.append(files, fileField?.name, singleFile)
+    void attachments.append(files)
   }
 
   async function send() {
@@ -642,15 +626,15 @@ export default function PlazaChat({
                 <ArrowDown size={18} aria-hidden />
               </button>
             )}
-            <div className="plaza-composer" {...attachments.dropZone(running || opening, selectFiles)}>
+            <div className="plaza-composer" {...attachments.dropZone(!harness || running || opening, selectFiles)}>
               {(!!attachments.rows.length || !!attachments.error || attachments.checking || !!attachments.notice) && !submitting && !streaming &&
                 <ChatAttachments draft={attachments} previewOnly showFields={fileInputs.length > 0} canAdd={!mismatch} disabled={running || opening} />}
               {missingField && !fileReason && <div className="plaza-file-notice" role="status">
                 <span>请先填写必填参数「{missingField}」。</span>
-                <button type="button" className="plaza-icon-btn" disabled={opening || running} onClick={() => setEditing(fields)}>填写参数</button>
+                <button type="button" className="plaza-icon-btn" disabled={opening || running} onClick={() => setEditing(true)}>填写参数</button>
               </div>}
               {fileReason && <div className="plaza-file-notice" role="status">
-                <span>{fileReason}{mismatch && '请移除不支持的文件，或切换工作流。'}
+                <span>{fileReason}{mismatch && (harness ? '请移除不支持的文件，或切换工作流。' : '请移除不支持的附件。')}
                   {refreshError && '刷新失败，请稍后重试。'}</span>
                 <button type="button" className="plaza-icon-btn" disabled={refreshing} onClick={refresh}>
                   <RefreshCw size={13} aria-hidden className={refreshing ? 'plaza-spin' : ''} />刷新智能体
@@ -668,9 +652,12 @@ export default function PlazaChat({
                   value={submitting ? '' : input}
                   onChange={(event) => setInput(event.target.value)}
                   onKeyDown={(event) => {
-                    if (isFileShortcut(event)) {
+                    if (isFileShortcut(event) && (harness || fileInputs.length > 0)) {
                       event.preventDefault()
-                      if (!event.repeat) pickFiles()
+                      if (!event.repeat && !running && !opening) {
+                        if (harness) pickFiles()
+                        else setEditing(true)
+                      }
                       return
                     }
                     if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -682,37 +669,31 @@ export default function PlazaChat({
                 />
               </form>
               <div className="plaza-composer-actions">
-                <PlazaComposerMenu count={pickerCount} max={pickerMax} disabled={running || opening}
-                  attachmentLimitReached={attachments.rows.length >= max}
+                {harness && <PlazaComposerMenu count={attachments.rows.length} max={max} disabled={running || opening}
                   hint={pickerHint} unavailable={pickerUnavailable} onFiles={pickFiles}
                   formats={imageReason ? '文件' : fileKindReason ? '图片' : '图片和文件'}
-                  onWorkflow={harness && menu.items.length ? () => workflow.setEditing(workflow.current?.binding_id ?? '') : undefined}
-                  onParameters={fields.length ? () => setEditing(fields) : undefined} />
+                  onWorkflow={menu.items.length ? () => workflow.setEditing(workflow.current?.binding_id ?? '') : undefined}
+                  onParameters={fields.length ? () => setEditing(true) : undefined} />}
                 {harness && <div className="plaza-agent-actions">
                   <PersonalSkills key={conversationId} state={personal} disabled={running || opening}
                     workflow={workflow} workflowError={menu.error} retryWorkflows={menu.retry}
                     slash={slash} clearSlash={() => { setInput(''); inputRef.current?.focus() }} />
                   <TaskPolicy task={task} disabled={attachments.uploading || opening} />
                 </div>}
-                {fileChoices.length > 1 && <Select aria-label="附件输入参数" value={fileField?.name ?? ''}
-                  options={fileChoices.map(field => ({ value: field.name,
-                    label: field.name + (field.type === 'file' ? '（单文件）' : '（文件列表）') }))}
-                  onChange={field => { setSelectedFileField(field); setFileNotice(undefined) }}
-                  disabled={opening || running} />}
-                {!pickerUnavailable && <input type="file" ref={fileInput} multiple={!singleFile} hidden
+                {harness && !pickerUnavailable && <input type="file" ref={fileInput} multiple hidden
                   accept={acceptedTypes}
                   disabled={opening || running}
                   onChange={event => {
                     selectFiles(Array.from(event.target.files ?? []))
                     event.target.value = ''
                   }} />}
-                {fields.length > 0 && (
-                  <button type="button" className="plaza-icon-btn plaza-parameter-button" onClick={() => setEditing(fields)}
+                {parameterCount > 0 && (
+                  <button type="button" className="plaza-icon-btn plaza-parameter-button" onClick={() => setEditing(true)}
                     disabled={opening || running} aria-label="对话参数" title="对话参数" aria-haspopup="dialog">
-                    <SlidersHorizontal size={15} aria-hidden />对话参数 · {fields.length}
+                    <SlidersHorizontal size={15} aria-hidden />对话参数 <span className="plaza-parameter-count">{parameterCount}</span>
                   </button>
                 )}
-                {!harness && fields.length === 0 && <span className="plaza-workflow-label"><Workflow size={15} aria-hidden />工作流</span>}
+                {!harness && parameterCount === 0 && <span className="plaza-workflow-label"><Workflow size={15} aria-hidden />工作流</span>}
                 <button type="submit" form="plaza-message-form" className="plaza-send" disabled={!canSend || running || opening || slash != null || blocked}
                   aria-label={attachments.uploading ? '正在准备附件' : running ? '生成中' : '发送'}
                   title={attachments.uploading ? '正在准备附件…' : running ? '生成中…' : '发送'}>
@@ -732,37 +713,11 @@ export default function PlazaChat({
           <PlazaChatHistory {...historyProps} conversationId={conversationId} onHide={() => setDrawer(false)} />
         </PlazaDialog>
       )}
-      {editing && (
-        <PlazaDialog label="对话参数" className="plaza-params" onDismiss={() => setEditing(null)}>
-          <form onSubmit={(event) => {
-            event.preventDefault()
-            setFields(editing)
-            setEditing(null)
-          }}>
-            <header>
-              <h2>对话参数</h2>
-              <button type="button" className="plaza-icon-btn" aria-label="关闭" onClick={() => setEditing(null)}>
-                <X size={18} aria-hidden />
-              </button>
-            </header>
-            <p>这些参数会随当前对话的每次提问一起发送。</p>
-            <div className="plaza-fields">
-              {editing.map((field, index) => (
-                <div key={field.name} className="form-group">
-                  <label htmlFor={`plaza-field-${index}`}>{field.name} <span>({field.type})</span></label>
-                  <input id={`plaza-field-${index}`} type="text" value={field.value} placeholder={`输入 ${field.name}`}
-                    onChange={(event) => setEditing(editing.map((item, i) =>
-                      i === index ? { ...item, value: event.target.value } : item))} />
-                </div>
-              ))}
-            </div>
-            <footer>
-              <button type="button" className="btn btn-secondary" onClick={() => setEditing(null)}>取消</button>
-              <button type="submit" className="btn btn-primary">确定</button>
-            </footer>
-          </form>
-        </PlazaDialog>
-      )}
+      {editing && <PlazaParameters workspace={workspaceId} app={appId} fields={fields} fileFields={fileInputs}
+        attachments={attachments} unavailable={unavailable} onDismiss={() => setEditing(false)} onConfirm={values => {
+          setFields(values)
+          setEditing(false)
+        }} />}
     </div>
   )
 }

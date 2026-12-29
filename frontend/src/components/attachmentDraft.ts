@@ -58,13 +58,33 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
     update({ rows: state.rows.map(item => item.id === id ? { ...item, ...change } : item) })
   }
 
-  function cancel() {
-    if (!batch && !selection) return
+  function abortOperations() {
+    if (!batch && !selection) return false
     batch?.abort()
     selection?.controller.abort()
     batch = undefined
     selection = undefined
+    return true
+  }
+
+  function cancel() {
+    if (!abortOperations()) return
     update({ checking: false, uploading: false, rows: state.rows.map(row => ({ ...row, progress: undefined })) })
+  }
+
+  function replaceRows(source: readonly DraftAttachment[]) {
+    if (source === state.rows) return
+    const now = Date.now()
+    const rows = source.map(row => ({
+      ...row,
+      id: ++id,
+      url: visible ? preview(row.file) : '',
+      progress: undefined,
+      receipt: row.receipt && !row.receipt.expired && row.receipt.expires_at > now ? { ...row.receipt } : undefined,
+    }))
+    abortOperations()
+    state.rows.forEach(release)
+    update({ rows, error: '', notice: '', checking: false, uploading: false })
   }
 
   function reset() {
@@ -247,7 +267,7 @@ export function createAttachmentDraft(workspace: string, app: string, origin: 'd
       listeners.add(notify)
       return () => { listeners.delete(notify) }
     },
-    snapshot: () => state, setVisible, append, updateField, remove, move, prepare, cancel, reset, requireReupload,
+    snapshot: () => state, setVisible, append, updateField, remove, move, prepare, cancel, reset, replaceRows, requireReupload,
     setFileLimits: (next?: FileLimits) => { limits = next },
     reportError: (error: string) => update({ error }),
     dismiss: () => update({ error: '', notice: '' }),

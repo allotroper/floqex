@@ -3,6 +3,7 @@ import test from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ReleasedApp } from '@/api/workspace'
 import PlazaComposerMenu, { isFileShortcut } from '@/pages/PlazaComposerMenu'
+import PlazaParameters from '@/pages/PlazaParameters'
 import PlazaChatMessages from '@/pages/PlazaChatMessages'
 import PlazaChatHistory, { DirectoryHistory, RecentConversations, type usePlazaHistory } from '@/pages/PlazaChatHistory'
 import { plazaFileAccess, filterReleases, readDirectory, sessionActivity, workspaceReleases } from '@/pages/plazaDirectory'
@@ -182,6 +183,21 @@ test('广场附件满额时仍可通过菜单选择工作流或填写对话参�
   assert.doesNotMatch(render(4, false, '', 'workflow'), /disabled=/)
   assert.doesNotMatch(render(4, false, '', 'parameters'), /disabled=/)
   assert.match(render(0, true), /disabled=/)
+})
+
+test('广场对话参数按发布字段展示单文件、文件列表和不可上传字段', () => {
+  const html = renderToStaticMarkup(<PlazaParameters workspace="w" app="a"
+    fields={[{ name: '用途', type: 'string', value: '', required: false }]}
+    fileFields={[{ name: '合同', type: 'file' }, { name: '截图', type: 'array[file]' }, { name: '未绑定', type: 'file' }]}
+    attachments={{ rows: [], fileLimits: undefined, replaceRows: () => assert.fail() }}
+    unavailable={(type, field) => field === '未绑定' ? '请检查文件读取节点' : field === '截图' && type === 'file' ? '只接收图片' : ''}
+    onDismiss={assert.fail} onConfirm={() => assert.fail()} />)
+  assert.match(html, /会话参数.*用途.*本条消息附件/s)
+  assert.match(html, /<input type="file" hidden="" aria-label="选择 合同 的附件"\/>/)
+  assert.match(html, /<input type="file" hidden="" aria-label="选择 截图 的附件" multiple="" accept="image\//)
+  assert.match(html, /aria-label="未绑定".*请检查文件读取节点/s)
+  assert.match(html, /<footer>.*本条消息附件 0 \/ 4/s)
+  assert.doesNotMatch(html, /选择 未绑定 的附件|可拖拽或粘贴，最多/)
 })
 
 test('文件快捷键只响应系统对应的组合键，输入法和普通输入保持原样', () => {

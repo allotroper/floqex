@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent } from 'react'
-import { ArrowLeft, ArrowRight, Download, FileText, ImagePlus, LoaderCircle, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, Download, FileText, ImagePlus, LoaderCircle, Paperclip, X } from 'lucide-react'
 import { createAttachmentDraft } from './attachmentDraft'
 import {
   getChatAttachmentSettings, imageFormats, imageHint, maxAttachments, readAttachment,
@@ -90,7 +90,7 @@ function DocumentSummary({ name, bytes, status }: { name: string; bytes: number;
   </div>
 }
 
-export default function ChatAttachments({ draft, disabled: busy, canAdd = true, images = true, files = false, previewOnly = false, onFiles = draft.append, rows = draft.rows, single = false, showFields = false, showStatus = true }: {
+export default function ChatAttachments({ draft, disabled: busy, canAdd = true, images = true, files = false, previewOnly = false, onFiles = draft.append, rows = draft.rows, single = false, showFields = false, showStatus = true, pickerLabel }: {
   draft: ReturnType<typeof useAttachmentDraft>
   disabled: boolean
   canAdd?: boolean
@@ -102,12 +102,16 @@ export default function ChatAttachments({ draft, disabled: busy, canAdd = true, 
   single?: boolean
   showFields?: boolean
   showStatus?: boolean
+  pickerLabel?: string
 }) {
   const input = useRef<HTMLInputElement>(null)
   const disabled = busy || draft.checking
   const totalMax = draft.fileLimits?.max_files ?? maxAttachments
   const max = single ? 1 : totalMax
   const hint = single ? '最多 1 个附件。' : files ? fileHint(draft.fileLimits) : imageHint
+  const selectedText = pickerLabel ? `已选 ${rows.length} 个` : `${rows.length} / ${max}`
+  const emptyText = pickerLabel ? '可拖拽或粘贴' : `可拖拽或粘贴，最多 ${max} ${files ? '个附件' : '张图片'}`
+  const pickerHint = pickerLabel && !single ? undefined : hint
   return <div className="ci-picker">
     {rows.length > 0 && <div className="ci-strip">
       {rows.map((row, index) => {
@@ -147,12 +151,15 @@ export default function ChatAttachments({ draft, disabled: busy, canAdd = true, 
     </div>}
     {showStatus && draft.notice && <div className="ci-hint" role="status">{draft.notice}</div>}
     {canAdd && !previewOnly && <>
-      <input ref={input} type="file" hidden multiple={!single} accept={!files && images ? imageFormats.join(',') : undefined} disabled={busy}
+      <input ref={input} type="file" hidden aria-label={pickerLabel} multiple={!single} accept={!files && images ? imageFormats.join(',') : undefined} disabled={busy}
         onChange={event => { void onFiles(Array.from(event.target.files ?? [])); event.target.value = '' }} />
-      <button type="button" className="ci-add" disabled={busy || draft.rows.length >= totalMax || rows.length >= max}
-        title={hint} onClick={() => input.current?.click()}><ImagePlus size={16} />{files ? '添加文件' : '添加图片'}</button>
-      <span className="ci-hint" title={hint}>{rows.length ? rows.length + ' / ' + max : '可拖拽或粘贴，最多 ' + max + (files ? ' 个附件' : ' 张图片')}
-        {!draft.uploading && rows.some(row => !row.receipt) && ' · 运行时上传'}</span>
+      <button type="button" className="ci-add" aria-label={pickerLabel} disabled={disabled || draft.rows.length >= totalMax || rows.length >= max}
+        title={pickerHint} onClick={() => input.current?.click()}>
+        {pickerLabel ? <Paperclip size={16} aria-hidden /> : <ImagePlus size={16} aria-hidden />}
+        {pickerLabel ? (files ? '选择文件' : '选择图片') : (files ? '添加文件' : '添加图片')}
+      </button>
+      <span className="ci-hint" title={pickerHint}>{rows.length ? selectedText : emptyText}
+        {!pickerLabel && !draft.uploading && rows.some(row => !row.receipt) && ' · 运行时上传'}</span>
     </>}
     {rows.map((row, index) => row.error && <div role="alert" key={row.id}>
       第 {index + 1} 项 · {row.error} 再次点击「{draft.retryAction}」重试。

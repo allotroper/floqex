@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { resolveObjectURL } from 'node:buffer'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
 import { AxiosError, type AxiosProgressEvent, type AxiosRequestConfig } from 'axios'
@@ -331,6 +332,52 @@ test('取消、切换和清空草稿都会中断上传，迟到的响应不会�
   finish()
   assert.deepEqual(await Promise.all([cancelled, hidden, cleared]), [undefined, undefined, undefined])
   assert.equal(draft.snapshot().rows[0].receipt, image)
+})
+
+test('对话参数暂存草稿独立管理预览，确认后保留附件字段和有效上传回执', async t => {
+  const committed = createAttachmentDraft('w', 'a', 'plaza', true, defaultFileLimits)
+  const staged = createAttachmentDraft('w', 'a', 'plaza', true, defaultFileLimits)
+  t.after(committed.reset)
+  t.after(staged.reset)
+  const post = t.mock.method(api, 'post', async () => ({ data: { status: 0, data: { attachment: image } } }))
+  await committed.append([png], 'cover', true)
+  await committed.prepare()
+  const source = committed.snapshot().rows
+  const original = source[0]
+  assert.deepEqual(original.receipt, image)
+  committed.replaceRows(source)
+  assert.equal(committed.snapshot().rows, source)
+
+  staged.setVisible(false)
+  staged.replaceRows(source)
+  assert.equal(staged.snapshot().rows[0].url, '')
+  staged.setVisible(true)
+  const copy = staged.snapshot().rows[0]
+  assert.notEqual(copy.url, original.url)
+  assert.notEqual(copy.receipt, original.receipt)
+  assert.deepEqual(copy.receipt, original.receipt)
+  assert.equal(copy.file, original.file)
+  assert.equal(copy.digest, original.digest)
+  assert.equal(copy.field, 'cover')
+
+  await staged.append([pdf], 'sources')
+  assert.equal(committed.snapshot().rows, source)
+  const pending = committed.append([pdf], 'abandoned')
+  committed.replaceRows(staged.snapshot().rows)
+  await pending
+  assert.equal(committed.snapshot().checking, false)
+  assert.deepEqual(committed.snapshot().rows.map(row => row.field), ['cover', 'sources'])
+  assert.deepEqual(committed.snapshot().rows[0].receipt, original.receipt)
+  assert.equal(post.mock.calls.length, 1)
+  assert.equal(resolveObjectURL(original.url), undefined)
+  const appliedURL = committed.snapshot().rows[0].url
+  staged.reset()
+  assert.equal(resolveObjectURL(copy.url), undefined)
+  assert.ok(resolveObjectURL(appliedURL))
+  await committed.append([png], 'thumbnail')
+  const ids = committed.snapshot().rows.map(row => row.id)
+  assert.equal(new Set(ids).size, 3)
+  assert.ok(ids[0] > original.id && ids[2] > ids[1])
 })
 
 test('放宽后可选文件，限额收紧后保留草稿并阻止上传，关闭时仍能发送纯文字', async t => {

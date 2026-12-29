@@ -3,6 +3,7 @@ import { fieldTypes } from '@/api/workflowValue'
 import Select from '@/components/Select'
 import { Braces, X } from 'lucide-react'
 import NodeSettingsSection from './workflow/NodeSettingsSection'
+import { isLegacyReaderOutput } from './workflow/display'
 import type { NodeFailure } from './workflowFailures'
 
 const types = Object.entries(fieldTypes).map(([value, label]) => ({ value, label }))
@@ -26,7 +27,9 @@ export default function WorkflowReturnFields({ fields, upstream, onChange, issue
       value: JSON.stringify([n.id, o.name]),
       label: n.name + ' · ' + o.name + ' (' + (o.type || 'string') + ')',
       node_id: n.id, field: o.name, type: o.type || 'string',
+      disabled: n.slug === 'file_read' && isLegacyReaderOutput(o),
     })))
+  const selectable = refs.filter(ref => !ref.disabled)
   const replace = (index: number, field: WorkflowReturnField) =>
     onChange(fields.map((old, i) => i === index ? field : old))
   return (
@@ -37,7 +40,9 @@ export default function WorkflowReturnFields({ fields, upstream, onChange, issue
       {fields.map((f, i) => {
         const title = '返回字段 ' + (f.name || i + 1)
         const source = f.source === 'constant' ? 'constant' : JSON.stringify([f.node_id, f.field])
-        const missing = f.source === 'node' && !refs.some(r => r.value === source && r.type === f.type)
+        const current = refs.find(r => r.value === source && r.type === f.type)
+        const missing = f.source === 'node' && !current
+        const options = current?.disabled ? [current, ...selectable] : selectable
         return <div key={i} className="wf-editor-param-card">
           <div className="wf-editor-param-row">
             <input type="text" placeholder="字段名" aria-label={'返回字段 ' + (i + 1) + ' 的名称'} value={f.name}
@@ -49,8 +54,8 @@ export default function WorkflowReturnFields({ fields, upstream, onChange, issue
           </div>
           <div className="wf-editor-param-value">
             <Select aria-label={title + ' 的来源'} value={source} placeholder="重新选择上游参数"
-              options={[{ value: 'constant', label: '常量' }, ...refs]} onChange={key => {
-                const ref = refs.find(r => r.value === key)
+              options={[{ value: 'constant', label: '常量' }, ...options]} onChange={key => {
+                const ref = selectable.find(r => r.value === key)
                 replace(i, ref
                   ? { name: f.name, source: 'node', node_id: ref.node_id, field: ref.field, type: ref.type }
                   : constant(f.name, f.type))

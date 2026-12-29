@@ -1,5 +1,5 @@
 import {
-  fileExtractOutputs, fileReadOperation, fileReaderIncludes, fileReaderMode, isFileReaderDisabled,
+  attachmentReaderChoices, fileExtractOutputs, fileReadOperation, fileReaderIncludes, fileReaderMode, isFileReaderDisabled,
   type WorkflowAttachmentSource, type WorkflowGraph, type WorkflowNode, type WorkflowNodeInput, type WorkflowNodeOutput,
 } from '@/api/workflow'
 
@@ -26,6 +26,14 @@ export function legacyReaderInputs(node: WorkflowNode): WorkflowNodeInput[] {
 
 export function isLegacyReaderOutput(output: WorkflowNodeOutput) {
   return output.name !== 'text'
+}
+
+export function fileReaderPromptNodes(graph: WorkflowGraph, consumerID: string): WorkflowNode[] {
+  return attachmentReaderChoices(graph, consumerID, 'text').map(reader => ({
+    ...reader,
+    inputs: undefined,
+    outputs: { data: attachmentReaderOutputs(reader).filter(output => !isLegacyReaderOutput(output)) },
+  }))
 }
 
 export function attachmentReaderOutputs(node: WorkflowNode, consumer?: WorkflowNode): WorkflowNodeOutput[] {

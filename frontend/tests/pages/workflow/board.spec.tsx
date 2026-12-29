@@ -3,12 +3,13 @@ import test from 'node:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Settings2 } from 'lucide-react'
 import type { WorkflowGraph, WorkflowNode } from '@/api/workflow'
+import { workflowAttachmentError } from '@/api/workflow'
 import BoardCard from '@/pages/workflow/BoardCard'
 import BoardEdges from '@/pages/workflow/BoardEdges'
 import NodeNavigator from '@/pages/workflow/NodeNavigator'
 import NodeSettingsSection from '@/pages/workflow/NodeSettingsSection'
 import WorkflowBoardMenu, { nodeSubmenuPlacement, type WorkflowMenuTarget } from '@/pages/workflow/WorkflowBoardMenu'
-import { attachmentReaderOutputs, legacyReaderInputs } from '@/pages/workflow/display'
+import { attachmentReaderOutputs, fileReaderPromptNodes, legacyReaderInputs } from '@/pages/workflow/display'
 import { initialView } from '@/pages/workflow/useWorkflowView'
 import { NODE_W } from '@/pages/workflow/layout'
 
@@ -56,6 +57,26 @@ test('文件读取画布只显示 text，兼容参数仍可用于旧版下游引
   assert.doesNotMatch(card({ ...reader, include_images: false }), /images|Array\[Image\]/)
   assert.doesNotMatch(card({ ...reader, include_files: false }), /Array\[String\]/)
   assert.match(card({ ...reader, include_files: false, text_only_output: true }), /text.*Array\[String\]/s)
+})
+
+test('用户提示词只能新增文件读取的 text 引用，旧引用仍有效', () => {
+  const legacy: WorkflowNode = { ...reader, operation: 'attachments' }
+  const legacyImages: WorkflowNode = { ...reader, id: 'legacyImages', operation: 'images' }
+  const ocr: WorkflowNode = { ...reader, id: 'ocr', text_only_output: true, include_images: true, include_files: false }
+  const model: WorkflowNode = { id: 'llm', slug: 'llm', name: 'LLM', description: '', user_prompt: '{{r.files}} {{r.images}}' }
+  const draft = {
+    nodes: [start, legacy, legacyImages, ocr, model],
+    edges: [legacy, legacyImages, ocr].map(node => ({ from_node_id: start.id, to_node_id: node.id })),
+  }
+  const choices = fileReaderPromptNodes(draft, model.id)
+  assert.deepEqual(choices.map(node => [node.id, node.outputs?.data]), [
+    [legacy.id, [{ name: 'text', type: 'array' }]],
+    [ocr.id, [{ name: 'text', type: 'array' }]],
+  ])
+  assert.equal(workflowAttachmentError(draft), '')
+  assert.equal(workflowAttachmentError({
+    ...draft, nodes: [...draft.nodes.slice(0, -1), { ...model, user_prompt: '{{r.text}}' }],
+  }), '')
 })
 
 test('意图目标断开时保留原规则并在节点上说明，重连后提示消失', () => {

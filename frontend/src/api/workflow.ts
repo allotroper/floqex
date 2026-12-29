@@ -366,6 +366,26 @@ function referencesReader(value: unknown, readerIDs: string[]): boolean {
     referencesReader(key, readerIDs) || referencesReader(field, readerIDs))
 }
 
+function hasLegacyReaderOutputReference(value: unknown, readerID: string): boolean {
+  if (typeof value === 'string') {
+    for (const [, id, field] of value.matchAll(/\{\{([^{}.]+)\.([^{}]+)\}\}/g)) {
+      if (id === readerID && field !== 'text') return true
+    }
+    return false
+  }
+  if (!value || typeof value !== 'object') return false
+  if (Array.isArray(value)) return value.some(field => hasLegacyReaderOutputReference(field, readerID))
+  const record = value as Record<string, unknown>
+  if (record.node_id === readerID && typeof record.field === 'string' && record.field !== 'text') return true
+  return Object.values(record).some(field => hasLegacyReaderOutputReference(field, readerID))
+}
+
+function hasSelectedImageOrdinal(node: WorkflowNode) {
+  const ordinal = node.inputs?.data?.find(input => input.name === 'ordinal')?.value
+  const value = String(ordinal ?? '').trim()
+  return value !== '' && value !== '0'
+}
+
 function inGeneratedPosition(node: WorkflowNode, owner: WorkflowNode, file: boolean) {
   if (!node.position || !owner.position) return false
   const x = Math.max(40, owner.position.x - 120)
@@ -510,9 +530,11 @@ export function migrateWorkflowAttachments(graph: WorkflowGraph, readerTemplate?
   const draft = changed ? { ...working, nodes: [...nodes, ...generated] } : working
   let upgraded = false
   const updated = draft.nodes.map(node => {
-    if (node.slug !== 'file_read' || node.operation !== 'extract' || node.text_only_output != null ||
-      draft.nodes.some(other => other.id !== node.id && referencesReader(other, [node.id]))) return node
-    const next = { ...node, text_only_output: true }
+    const legacyAttachments = node.operation === 'attachments' && !hasSelectedImageOrdinal(node)
+    const legacyExtract = node.operation === 'extract' && node.text_only_output == null
+    if (node.slug !== 'file_read' || (!legacyAttachments && !legacyExtract) ||
+      draft.nodes.some(other => other.id !== node.id && hasLegacyReaderOutputReference(other, node.id))) return node
+    const next: WorkflowNode = { ...node, operation: 'extract', text_only_output: true, inputs: undefined }
     upgraded = true
     return { ...next, outputs: { data: fileExtractOutputs(next) } }
   })

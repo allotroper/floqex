@@ -459,3 +459,51 @@ test('新版文件读取接受图片用于 OCR，只公开 text，旧图片引�
     edges: [edge, { from_node_id: start.id, to_node_id: second.id }],
   }), '')
 })
+
+test('仅引用 text 的旧版附件读取升级为合并文件和图片的 OCR 输出', async () => {
+  const { fileExtractOutputs, migrateWorkflowAttachments, workflowAttachmentError } = await import('@/api/workflow')
+  const [seed, template] = graph().nodes
+  const start = { ...seed, inputs: { data: [{ name: 'attachments', type: 'array[file]' }] } }
+  const reader: WorkflowNode = {
+    ...template,
+    id: 'reader',
+    slug: 'file_read',
+    operation: 'attachments',
+    attachment_source: { node_id: start.id, field: 'attachments' },
+    inputs: { data: [{ name: 'ordinal', type: 'int', value: null }] },
+    outputs: { data: [
+      { name: 'files', type: 'array' }, { name: 'images', type: 'array' }, { name: 'text', type: 'string' },
+    ] },
+  }
+  const model: WorkflowNode = {
+    ...template, id: 'model', slug: 'llm', user_prompt: '统计内容：{{reader.text}}',
+  }
+  const edge = { from_node_id: start.id, to_node_id: reader.id }
+  const legacy = { nodes: [start, reader, model], edges: [edge] }
+  const migrated = migrateWorkflowAttachments(legacy)
+  const upgraded = migrated.nodes.find(node => node.id === reader.id)!
+  assert.equal(upgraded.operation, 'extract')
+  assert.equal(upgraded.text_only_output, true)
+  assert.deepEqual(fileExtractOutputs(upgraded), [{ name: 'text', type: 'array' }])
+  assert.equal(workflowAttachmentError(migrated), '')
+  assert.equal(migrateWorkflowAttachments(migrated), migrated)
+
+  for (const legacyPrompt of ['{{reader.files}}', '{{reader.images}}', '{{reader.text}}{{reader.files}}']) {
+    const preserved = migrateWorkflowAttachments({
+      ...legacy, nodes: [start, reader, { ...model, user_prompt: legacyPrompt }],
+    })
+    assert.equal(preserved.nodes.find(node => node.id === reader.id)?.operation, 'attachments')
+  }
+  const selectedImage = {
+    ...reader, inputs: { data: [{ name: 'ordinal', type: 'int', value: 2 }] },
+  }
+  const selected = migrateWorkflowAttachments({ ...legacy, nodes: [start, selectedImage, model] })
+  assert.equal(selected.nodes.find(node => node.id === reader.id)?.operation, 'attachments')
+  const returnedFiles: WorkflowNode = {
+    ...template, id: 'out', slug: 'output_message', return_fields: [
+      { name: 'refs', type: 'array', source: 'node', node_id: reader.id, field: 'files' },
+    ],
+  }
+  const withReturn = migrateWorkflowAttachments({ ...legacy, nodes: [start, reader, model, returnedFiles] })
+  assert.equal(withReturn.nodes.find(node => node.id === reader.id)?.operation, 'attachments')
+})

@@ -21,7 +21,6 @@ import {
   workflowApi,
   typedReturnFields,
   sameReturnFields,
-  attachmentReaderChoices,
   promptReaderReferences,
   attachmentSourceOptions,
   isFileReaderDisabled,
@@ -71,7 +70,7 @@ import { getApiErrorMessage } from '@/api/client'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { NodeGlyph, workflowNodeTypeLabel } from './workflow/NodeGlyph'
-import { attachmentReaderOutputs, isLegacyReaderOutput, legacyReaderInputs, workflowOutputType } from './workflow/display'
+import { attachmentReaderOutputs, fileReaderPromptNodes, isLegacyReaderOutput, legacyReaderInputs, workflowOutputType } from './workflow/display'
 import './workflow/workspace.css'
 import './workflow/canvas.css'
 import './workflow/inspector.css'
@@ -399,14 +398,19 @@ function VarRefInput({ value, onChange, placeholder, multiline, label, rows = 3,
 
   const collectParams = (n: WorkflowNode) => {
     const params: { name: string; source: string; type?: string }[] = []
-    for (const inp of n.inputs?.data ?? []) {
-      if (inp.name) params.push({ name: inp.name, source: 'input' })
+    if (n.slug !== 'file_read') {
+      for (const inp of n.inputs?.data ?? []) {
+        if (inp.name) params.push({ name: inp.name, source: 'input' })
+      }
     }
     for (const out of n.outputs?.data ?? []) {
-      if (out.name) params.push({ name: out.name, source: 'output', type: workflowOutputType(n, out) })
+      if (out.name && (n.slug !== 'file_read' || !isLegacyReaderOutput(out))) {
+        params.push({ name: out.name, source: 'output', type: workflowOutputType(n, out) })
+      }
     }
     return params
   }
+  const availableNodes = upstreamNodes.filter(node => node.slug !== 'file_read' || collectParams(node).length > 0)
 
   return (
     <div ref={wrapRef} className="wf-varref-wrap" onKeyDown={event => {
@@ -438,10 +442,10 @@ function VarRefInput({ value, onChange, placeholder, multiline, label, rows = 3,
           {!pickedNode ? (
             <>
               <div className="wf-varref-popup-title">选择节点</div>
-              {upstreamNodes.length === 0 && (
+              {availableNodes.length === 0 && (
                 <div className="wf-varref-empty">无可用上游节点</div>
               )}
-              {upstreamNodes.map((n) => (
+              {availableNodes.map((n) => (
                 <button
                   key={n.id}
                   type="button"
@@ -682,36 +686,12 @@ function NodeEditorPanel({
   const builtInOutputNames = new Set((template?.outputs?.data ?? []).map((p) => p.name))
 
   const upstreamNodes = getUpstreamNodes(graph, node.id)
-  const userPromptReaders = new Map<string, WorkflowNode>()
   const readerReferences = node.slug === 'llm' ? promptReaderReferences(node.user_prompt)
     .filter(ref => graph.nodes.find(source => source.id === ref.id)?.slug === 'file_read') : []
   const promptUsesImages = readerReferences.some(ref => ref.field === 'images')
-  if (node.slug === 'llm') {
-    for (const field of ['text', 'images', 'files'] as const) {
-      const selected = field === 'text' ? undefined : readerReferences.find(ref => ref.field === field)
-      for (const reader of attachmentReaderChoices(graph, node.id, field)) {
-        if (selected && selected.id !== reader.id) continue
-        const previous = userPromptReaders.get(reader.id)
-        const output = attachmentReaderOutputs(reader, node).find(item => item.name === field) ??
-          (field === 'images' ? { name: field, type: 'array' } : undefined)
-        if (!output) continue
-        userPromptReaders.set(reader.id, { ...reader, inputs: undefined,
-          outputs: { data: [...(previous?.outputs?.data ?? []), output] } })
-      }
-    }
-  }
-  const ordinaryPromptNodes = upstreamNodes.map(source => source.slug === 'file_read' ? {
-    ...source, outputs: { data: (source.outputs?.data ?? []).filter(output =>
-      output.name !== 'images' && output.name !== 'files' && !(source.operation !== 'extract' && output.name === 'text' && output.type === 'array')) },
-  } : source)
-  const userPromptNodes = new Map(ordinaryPromptNodes.map(source => [source.id, source]))
-  for (const [id, reader] of userPromptReaders) {
-    const ordinary = userPromptNodes.get(id)
-    const outputs = ordinary?.outputs?.data ?? []
-    userPromptNodes.set(id, { ...reader, inputs: ordinary?.inputs, outputs: {
-      data: [...outputs, ...(reader.outputs?.data ?? []).filter(output => !outputs.some(item => item.name === output.name))],
-    } })
-  }
+  const userPromptReaders = node.slug === 'llm' ? fileReaderPromptNodes(graph, node.id) : []
+  const userPromptNodes = new Map(upstreamNodes.map(source => [source.id, source]))
+  for (const reader of userPromptReaders) userPromptNodes.set(reader.id, reader)
 
   const directDownstreamNodes = getDirectDownstreamNodes(graph, node.id)
 
@@ -995,7 +975,6 @@ function NodeEditorPanel({
   const compatibleInputs = isFileReadNode ? legacyReaderInputs(node) : undefined
   const inputCount = compatibleInputs?.length ?? inputs.length - Number(messageInputIndex >= 0)
   const primaryOutputs = isFileReadNode ? outputs.filter(output => !isLegacyReaderOutput(output)) : outputs
-  const compatibleOutputs = isFileReadNode ? outputs.filter(output => isLegacyReaderOutput(output) && output.name !== 'images') : []
   const hasDedicatedConfig = ['llm', 'intent_recognition', 'code', 'file_read', 'knowledge_base', 'memory_read', 'memory_write'].includes(slug)
   const fieldsSummary = (count: number) => count ? count + ' 个' : '未配置'
   const disconnectedIntent = intentMatching.some(item => item.node_id && !directDownstreamNodes.some(n => n.id === item.node_id))
@@ -1073,8 +1052,7 @@ function NodeEditorPanel({
                 rows={3}
                 value={((node as Record<string, unknown>).system_prompt as string) ?? ''}
                 placeholder="输入系统提示词，输入 @ 引用变量"
-                upstreamNodes={ordinaryPromptNodes.filter(source => !userPromptReaders.has(source.id) ||
-                  (source.inputs?.data.length ?? 0) + (source.outputs?.data.length ?? 0) > 0)}
+                upstreamNodes={upstreamNodes}
                 onChange={(val) => setField('system_prompt', val)}
               />
             </div>
@@ -1089,8 +1067,8 @@ function NodeEditorPanel({
                 upstreamNodes={[...userPromptNodes.values()]}
                 onChange={(val) => setField('user_prompt', val)}
               />
-              {userPromptReaders.size > 0 && !readerReferences.length &&
-                <small className="ci-hint">输入 @ 可选择文件读取节点的输出。</small>}
+              {userPromptReaders.length > 0 && !readerReferences.length &&
+                <small className="ci-hint">输入 @ 可引用文件读取节点的 text。</small>}
               {promptUsesImages &&
                 !providers.find(p => p.id === providerConfig?.provider_id)?.models?.find(m =>
                   m.id === providerConfig?.model_id)?.supports_vision &&
@@ -1576,24 +1554,6 @@ function NodeEditorPanel({
         </NodeSettingsSection>
         )}
 
-        {compatibleOutputs.length > 0 && (
-          <NodeSettingsSection title="旧版输出" icon={Braces} summary={fieldsSummary(compatibleOutputs.length)}
-            {...issueProps(...compatibleOutputs.map(output => `outputs.${output.name}`))}>
-            {compatibleOutputs.some(output => output.name === 'files') && (
-              <p className="wf-editor-empty">files 提供附件引用，供下游模型按需读取原文件。</p>
-            )}
-            {compatibleOutputs.some(output => output.name === 'result' || output.name === 'results') && (
-              <p className="wf-editor-empty">result 是第一条结构化读取结果，results 包含全部结果。</p>
-            )}
-            {compatibleOutputs.map(output => (
-              <div key={output.name} className="wf-editor-param-row wf-editor-output-row" {...fieldProps(`outputs.${output.name}`)}>
-                <input type="text" readOnly className="wf-editor-readonly" value={output.name} />
-                <span className="wf-editor-fixed-type wf-param-type wf-reader-type">{workflowOutputType(node, output)}</span>
-                <span className="wf-editor-builtin-badge">内置</span>
-              </div>
-            ))}
-          </NodeSettingsSection>
-        )}
       </div>
     </aside>
   )

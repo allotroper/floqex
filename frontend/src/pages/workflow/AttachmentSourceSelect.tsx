@@ -25,10 +25,11 @@ export default function AttachmentSourceSelect({
   const [active, setActive] = useState(0)
   const expanded = open && !disabled
   const picked = options.find(option => option.node.id === stage)
+  const availableFields = picked?.node.slug === 'file_read' ? [] : picked?.fields ?? []
   const selectedNode = options.find(option => option.node.id === source?.node_id)
   const selectedField = selectedNode?.fields.find(field => field.name === source?.field)
   const selectedLabel = selectedField ? selectedNode?.node.name + ' · ' + selectedField.name : undefined
-  const count = picked ? picked.fields.length + 1 : options.length
+  const count = picked ? availableFields.length + 1 : options.length
 
   function show(last = false) {
     if (disabled) return
@@ -47,14 +48,14 @@ export default function AttachmentSourceSelect({
       const node = options[index]?.node
       if (!node) return
       setStage(node.id)
-      setActive(options[index].fields.length ? 1 : 0)
+      setActive(node.slug !== 'file_read' && options[index].fields.length ? 1 : 0)
       return
     }
     if (index === 0) {
       back()
       return
     }
-    const field = picked.fields[index - 1]
+    const field = availableFields[index - 1]
     if (!field) return
     setOpen(false)
     onChange({ node_id: picked.node.id, field: field.name })
@@ -156,8 +157,8 @@ export default function AttachmentSourceSelect({
             className="tf-select-option" onClick={() => choose(0)}>
             <ArrowLeft size={15} aria-hidden /><span className="wf-varref-item-name">返回选择节点</span>
           </div>
-          {!picked.fields.length && <div className="tf-select-empty" role="status">该节点没有可选的文件字段</div>}
-          {picked.fields.map((field, index) => {
+          {!availableFields.length && <div className="tf-select-empty" role="status">该节点没有可选的文件字段</div>}
+          {availableFields.map((field, index) => {
             const FieldIcon = field.type === 'array[file]' ? Files : FileText
             const selected = source?.node_id === picked.node.id && source?.field === field.name
             return <div id={id + '-' + (index + 1)} key={field.name} role="option" aria-selected={selected}

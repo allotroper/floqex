@@ -108,6 +108,14 @@
 .wf-settings header h2 { flex: 1; margin: 0; font-size: 15px; font-weight: 650; }
 .wf-settings-content { padding: 20px; overflow: auto; }
 .wf-settings label { font-size: 13px; font-weight: 550; }
+.wf-api-settings .form-group { margin-bottom: 0; }
+.wf-api-settings .tf-select-trigger {
+  min-height: 40px;
+  background: var(--color-bg);
+  border-color: var(--color-border-strong);
+  border-radius: 9px;
+}
+.wf-api-settings .form-group > small { margin-bottom: 0; }
 .wf-settings .form-group :is(input,textarea) {
   display: block;
   padding: 10px 11px;

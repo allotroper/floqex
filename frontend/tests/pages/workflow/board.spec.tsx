@@ -67,11 +67,12 @@ test('意图目标断开时保留原规则并在节点上说明，重连后提�
 
 test('节点导航区分已添加节点和模板，禁止再新增开始节点', () => {
   const render = (library: boolean) => renderToStaticMarkup(<NodeNavigator library={library}
-    nodes={graph.nodes} templates={[start, { ...reader, name: '文件读取' }]} selected="r" settings={false}
+    nodes={graph.nodes} templates={[start, { ...reader, name: '文件读取' }]} selected="r" settings={null}
     onLibrary={noop} onClose={noop} onSelect={noop} onAdd={noop} onSettings={noop}
     onDrag={noop} progress={new Map()} failed={() => false} />)
   assert.match(render(false), /流程节点.*aria-pressed="true".*读取合同/s)
   assert.doesNotMatch(render(false), /快速添加/)
+  assert.match(render(false), /<footer>.*应用设置.*API 设置.*<\/footer>/s)
   assert.match(render(true), /搜索节点类型.*draggable="true".*文件读取/s)
   assert.doesNotMatch(render(true), /开始|读取合同/)
 })

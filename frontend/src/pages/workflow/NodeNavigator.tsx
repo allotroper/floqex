@@ -1,20 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, ChevronRight, CircleAlert, CircleCheck, GripVertical, LoaderCircle, PanelLeftClose, Plus, Search, Settings2, X } from 'lucide-react'
+import { ArrowLeft, ChevronRight, CircleAlert, CircleCheck, GripVertical, LoaderCircle, PanelLeftClose, Plug, Plus, Search, Settings2, X } from 'lucide-react'
 import type { WorkflowNode, WorkflowRunNode } from '@/api/workflow'
 import { NodeGlyph, workflowNodeTypeLabel } from './NodeGlyph'
 import { addableTemplates } from './display'
+
+export type WorkflowSettingsPanel = 'app' | 'api'
 
 interface NavigatorProps {
   nodes: WorkflowNode[]
   templates: WorkflowNode[]
   selected: string | null
-  settings: boolean
+  settings: WorkflowSettingsPanel | null
   library: boolean
   onLibrary: (value: boolean) => void
   onClose: () => void
   onSelect: (id: string) => void
   onAdd: (template: WorkflowNode) => void
-  onSettings: () => void
+  onSettings: (panel: WorkflowSettingsPanel) => void
   onDrag: (node?: WorkflowNode) => void
   progress: Map<string, WorkflowRunNode>
   failed: (id: string) => boolean
@@ -95,7 +97,12 @@ export default function NodeNavigator({ nodes, templates, selected, settings, li
       {!results.length && <p className="wf-list-help" role="status">{term ? '没有匹配的节点' : '暂无可用节点'}</p>}
     </div>
     <footer>
-      <button className="wf-row" aria-pressed={settings} onClick={onSettings}><Settings2 size={17} />应用设置<ChevronRight size={14} /></button>
+      <button type="button" className="wf-row" aria-pressed={settings === 'app'} onClick={() => onSettings('app')}>
+        <Settings2 size={17} aria-hidden />应用设置<ChevronRight size={14} aria-hidden />
+      </button>
+      <button type="button" className="wf-row" aria-pressed={settings === 'api'} onClick={() => onSettings('api')}>
+        <Plug size={17} aria-hidden />API 设置<ChevronRight size={14} aria-hidden />
+      </button>
     </footer>
   </aside>
 }

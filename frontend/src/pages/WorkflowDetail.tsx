@@ -1,10 +1,11 @@
 import {
   ArrowLeft, BookOpen, Brain, Braces, Brackets, Check, ChevronRight, CircleAlert, CircleCheck, Code2, Cpu,
   FileSearch, FileText, Files, GitFork, Hash, Image as ImageIcon, ListTree, LoaderCircle, LocateFixed, Maximize2,
-  MessageSquare, Minimize2, PanelRight, Play, Radical, RotateCcw, Save, Search, Settings2,
+  MessageSquare, Minimize2, PanelRight, Play, Plug, Radical, RotateCcw, Save, Search, Settings2,
   Sparkles, Square, SquareCheck, Terminal, Timer, Trash2, Type, Workflow, X,
 } from 'lucide-react'
 import WorkflowBoard from './workflow/WorkflowBoard'
+import type { WorkflowSettingsPanel } from './workflow/NodeNavigator'
 import NodeSettingsSection from './workflow/NodeSettingsSection'
 import AttachmentSourceSelect from './workflow/AttachmentSourceSelect'
 import { useEffect, useLayoutEffect, useState, useRef, useCallback, useMemo, type ReactNode } from 'react'
@@ -1034,12 +1035,6 @@ function NodeEditorPanel({
           </div>
         </NodeSettingsSection>
 
-        {isStartNode && <NodeSettingsSection title="API 响应设置" icon={Workflow} alwaysOpen>
-          <div className="form-group">
-            <ApiResponseMode settings={node} onChange={onUpdate} />
-          </div>
-        </NodeSettingsSection>}
-
         {(slug === 'llm' || slug === 'intent_recognition') && (
           <NodeSettingsSection title="模型配置" icon={Cpu} alwaysOpen
             {...issueProps('provider_config', 'model_params')} invalidBody={failure?.field === 'provider_config'}>
@@ -1651,7 +1646,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
 
-  const [showSettings, setShowSettings] = useState(false)
+  const [settingsPanel, setSettingsPanel] = useState<WorkflowSettingsPanel | null>(null)
   const [confirmLeave, setConfirmLeave] = useState(false)
   const [confirmStop, setConfirmStop] = useState(false)
   const [reload, setReload] = useState(0)
@@ -1680,13 +1675,13 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
   function setShowRunPanel(open: boolean) {
     if (open) {
       setSelectedNodeId(null)
-      setShowSettings(false)
+      setSettingsPanel(null)
     }
     toggleDebug(open)
   }
   function selectNode(id: string | null) {
     if (id) setShowRunPanel(false)
-    setShowSettings(false)
+    setSettingsPanel(null)
     setSelectedNodeId(id)
   }
   const [runPanelFullscreen, setRunPanelFullscreen] = useState(false)
@@ -1889,7 +1884,7 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
       }
       const saved = data.data?.graph?.nodes.find(n => n.slug === 'start')
       if (!sameResponseMode(saved, graph.nodes.find(n => n.slug === 'start'))) {
-        throw new Error('开始节点的 API 响应方式未保存，请重新加载后重试')
+        throw new Error('API 响应方式未保存，请重新加载后重试')
       }
       savedGraph.current = graph
       setSaveError('')
@@ -2151,10 +2146,10 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
       </div>}
       <div className="wf-workspace">
         <WorkflowBoard graph={graph} templates={nodeObjects} selected={selectedNodeId}
-          settings={showSettings} onSettings={() => {
+          settings={settingsPanel} onSettings={panel => {
             setSelectedNodeId(null)
             setShowRunPanel(false)
-            setShowSettings(!showSettings)
+            setSettingsPanel(current => current === panel ? null : panel)
           }}
           onChange={setGraph} onSelect={selectNode} onCenter={id => setReveal({ id, explicit: true })}
           locate={locateFailure} reveal={reveal}
@@ -2460,9 +2455,23 @@ function WorkflowEditor({ workspaceId, appId }: { workspaceId?: string; appId?: 
             </footer>
           </aside>
         )}
-        {showSettings && <aside className="wf-settings" aria-label="应用设置">
+        {settingsPanel === 'api' && <aside className="wf-settings wf-api-settings" aria-label="API 设置">
+          <header><Plug size={17} aria-hidden /><h2>API 设置</h2>
+            <button type="button" className="wf-icon" aria-label="关闭 API 设置" onClick={() => setSettingsPanel(null)}>
+              <X size={17} aria-hidden />
+            </button>
+          </header>
+          <div className="wf-settings-content">
+            {startNode ? <div className="form-group">
+              <ApiResponseMode settings={startNode} onChange={flags => {
+                setGraph(current => current && updateWorkflowNode(current, startNode.id, flags))
+              }} />
+            </div> : <p className="text-muted">缺少开始节点，无法配置 API 响应方式。</p>}
+          </div>
+        </aside>}
+        {settingsPanel === 'app' && <aside className="wf-settings" aria-label="应用设置">
           <header><Settings2 size={17} /><h2>应用设置</h2>
-            <button className="wf-icon" aria-label="关闭应用设置" onClick={() => setShowSettings(false)}><X size={17} /></button>
+            <button className="wf-icon" aria-label="关闭应用设置" onClick={() => setSettingsPanel(null)}><X size={17} /></button>
           </header>
           <div className="wf-settings-content">
               <div className="wf-settings-card">

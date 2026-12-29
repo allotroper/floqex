@@ -13,15 +13,15 @@ import { arrangeWorkflow, GRID_SIZE, MAX_ZOOM, MIN_ZOOM, NODE_H, NODE_W, workflo
 import { boardPoint, useWorkflowView } from './useWorkflowView'
 import BoardCard from './BoardCard'
 import BoardEdges from './BoardEdges'
-import NodeNavigator from './NodeNavigator'
+import NodeNavigator, { type WorkflowSettingsPanel } from './NodeNavigator'
 import WorkflowBoardMenu, { type Removal, type WorkflowMenuTarget } from './WorkflowBoardMenu'
 
 interface Props {
   graph: WorkflowGraph
   templates: WorkflowNode[]
   selected: string | null
-  settings: boolean
-  onSettings: () => void
+  settings: WorkflowSettingsPanel | null
+  onSettings: (panel: WorkflowSettingsPanel) => void
   onChange: (graph: WorkflowGraph) => void
   onSelect: (id: string | null) => void
   onCenter: (id: string) => void
@@ -156,7 +156,7 @@ export default function WorkflowBoard({ graph, templates, selected, settings, on
         if (source || wire) { gesture.current = undefined; moving.current = false; setSource(undefined); setWire(undefined) }
         else if (drawer) closeNav()
         else if (library) setLibrary(false)
-        else if (selected && !(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]'))) select(null)
+        else if ((selected || settings) && !(e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]'))) select(null)
         return
       }
       if (e.key !== 'Backspace' && e.key !== 'Delete') return
@@ -256,7 +256,7 @@ export default function WorkflowBoard({ graph, templates, selected, settings, on
       {compact && !dragged && <button aria-label="关闭导航侧栏" className="wf-nav-scrim" onClick={closeNav} />}
       <NodeNavigator nodes={nodes} templates={templates} selected={selected} settings={settings}
         library={library} onLibrary={setLibrary} onClose={closeNav} onSelect={pick}
-        onSettings={() => { setDrawer(false); onSettings() }} onAdd={add}
+        onSettings={panel => { setDrawer(false); onSettings(panel) }} onAdd={add}
         onDrag={setDragged} progress={progress.nodes} failed={id => failures.has(id)} />
     </>}
     <section className="wf-board" aria-label="编排画布">

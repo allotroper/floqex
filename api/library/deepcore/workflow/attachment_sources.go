@@ -20,7 +20,7 @@ func (g *Graph) attachmentDependencies(prompts map[string]PromptAttachments) []a
 	for _, n := range g.Nodes {
 		switch node := n.(type) {
 		case *file_read.Node:
-			if s := node.AttachmentSource; s != nil {
+			if s := node.AttachmentSource; s != nil && !node.IsDisabled() {
 				edges = append(edges, attachmentDependency{s.NodeID, node.ID})
 			}
 		case *llm.Node:
@@ -48,6 +48,74 @@ func (g *Graph) attachmentDependencies(prompts map[string]PromptAttachments) []a
 func (g *Graph) ValidateAttachmentSources() error {
 	_, err := g.AttachmentPrompts()
 	return err
+}
+
+// ValidateAttachmentSourcePaths enforces explicit control flow for editable
+// graphs. Published legacy snapshots still use AttachmentPrompts to bind
+// their saved dependencies.
+func (g *Graph) ValidateAttachmentSourcePaths() error {
+	return g.validateAttachmentSourcePaths(false)
+}
+
+func (g *Graph) validateAttachmentSourcePaths(readerSourcesOnly bool) error {
+	if g == nil {
+		return nil
+	}
+	nodes := make(map[string]base.WorkflowNode, len(g.Nodes))
+	for _, node := range g.Nodes {
+		if id, ok := getNodeID(node); ok {
+			nodes[id] = node
+		}
+	}
+	var readers []*file_read.Node
+	for _, node := range g.Nodes {
+		reader, ok := node.(*file_read.Node)
+		if !ok || reader.IsDisabled() || reader.AttachmentSource == nil {
+			continue
+		}
+		if _, starts := nodes[reader.AttachmentSource.NodeID].(*start.Node); starts && readerSourcesOnly {
+			continue
+		}
+		readers = append(readers, reader)
+	}
+	if len(readers) == 0 {
+		return nil
+	}
+	edges := make(map[string][]string)
+	for _, edge := range g.Edges {
+		if nodes[edge.FromNodeId] != nil && nodes[edge.ToNodeId] != nil {
+			edges[edge.FromNodeId] = append(edges[edge.FromNodeId], edge.ToNodeId)
+		}
+	}
+
+	reachableBySource := make(map[string]map[string]bool)
+	for _, reader := range readers {
+		source := reader.AttachmentSource.NodeID
+		reachable := reachableBySource[source]
+		if reachable == nil {
+			reachable = make(map[string]bool)
+			queue := []string{source}
+			for len(queue) > 0 {
+				id := queue[0]
+				queue = queue[1:]
+				for _, next := range edges[id] {
+					if !reachable[next] {
+						reachable[next] = true
+						queue = append(queue, next)
+					}
+				}
+			}
+			reachableBySource[source] = reachable
+		}
+		if source == reader.ID || !reachable[reader.ID] {
+			label := reader.Name
+			if label == "" {
+				label = reader.ID
+			}
+			return fmt.Errorf("文件读取节点 %.80q 的附件来源未连接，请将来源节点连接到此节点", label)
+		}
+	}
+	return nil
 }
 
 // AttachmentPrompts returns only validated bindings for this graph.
@@ -98,8 +166,10 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 			}
 			structured = structured || len(fields) > 0
 		case *file_read.Node:
-			structured = structured || node.ReadsImages() || node.Operation == file_read.OperationExtract ||
-				node.IncludeImages != nil || node.IncludeFiles != nil
+			if !node.IsDisabled() {
+				structured = structured || node.ReadsImages() || node.Operation == file_read.OperationExtract ||
+					node.IncludeImages != nil || node.IncludeFiles != nil
+			}
 		}
 		nodes[id] = n
 	}
@@ -115,12 +185,18 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 	for _, n := range g.Nodes {
 		switch node := n.(type) {
 		case *file_read.Node:
+			if node.IsDisabled() {
+				continue
+			}
 			if !node.ReadsImages() && !node.ReadsFiles() {
 				return fmt.Errorf("文件读取节点 %.80q 的操作无效", node.ID)
 			}
 			s := node.AttachmentSource
-			if s == nil || !fields[*s] || !validReferenceName(s.NodeID) {
-				return fmt.Errorf("文件读取节点 %.80q 需要绑定开始节点的附件输入", node.ID)
+			if s != nil && fields[*s] && validReferenceName(s.NodeID) {
+				continue
+			}
+			if !matchesReadSource(s, node.ID, "files", nodes) {
+				return fmt.Errorf("文件读取节点 %.80q 需要绑定开始节点的附件输入或上游文件读取节点的 files 字段", node.ID)
 			}
 		case *llm.Node:
 			if typed {
@@ -148,7 +224,10 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 		}
 	}
 	if len(dependencies) > 0 {
-		return g.validateAttachmentCycles(nodes, dependencies)
+		if err := g.validateAttachmentCycles(nodes, dependencies); err != nil {
+			return err
+		}
+		return g.validateAttachmentSourcePaths(true)
 	}
 	return nil
 }
@@ -172,7 +251,7 @@ func matchesReadSource(s *base.AttachmentSource, consumer, field string, nodes m
 	}
 	switch field {
 	case "images":
-		return from.ReadsImages()
+		return !from.HasTextOnlyOutput() && from.ReadsImages()
 	case "files":
 		return from.ProvidesFileReferences()
 	default:

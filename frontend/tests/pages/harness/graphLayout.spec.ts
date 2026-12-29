@@ -6,7 +6,8 @@ import type { HarnessDraft, Role, WorkflowBinding } from '@/api/harness'
 import { disconnectedNodes, graphLayout, levels, type Box } from '@/pages/harness/graphLayout'
 import { GraphNodeCard } from '@/pages/harness/GraphNodeCard'
 import RoleGraph from '@/pages/harness/RoleGraph'
-import BoardContextMenu, { isDeleteKey, menuOffset } from '@/pages/harness/BoardContextMenu'
+import { menuOffset } from '@/components/CanvasContextMenu'
+import BoardContextMenu, { isDeleteKey } from '@/pages/harness/BoardContextMenu'
 
 function role(id: string): Role {
   return { id, name: id, required: true, prompt: '', provider_id: '1', model_id: '2' }

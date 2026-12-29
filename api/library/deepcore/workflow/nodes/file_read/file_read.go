@@ -2,6 +2,7 @@ package file_read
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -19,10 +20,12 @@ const OperationExtract = "extract"
 type Node struct {
 	base.Node
 	Operation        string                                          `json:"operation,omitempty"`
+	TextOnlyOutput   bool                                            `json:"text_only_output,omitempty"`
 	IncludeImages    *bool                                           `json:"include_images,omitempty"`
 	IncludeFiles     *bool                                           `json:"include_files,omitempty"`
 	AttachmentSource *base.AttachmentSource                          `json:"attachment_source,omitempty"`
 	Files            *attachments.FileAccess                         `json:"-"`
+	LoadFiles        func() *attachments.FileAccess                  `json:"-"`
 	Images           *attachments.ImageAccess                        `json:"-"`
 	LoadImages       func(context.Context) ([]*pb.ImageInput, error) `json:"-"`
 
@@ -66,7 +69,22 @@ func (node *Node) Convert() base.WorkflowNode {
 	return node
 }
 
+func (node *Node) UnmarshalJSON(data []byte) error {
+	type persistedNode Node
+	if err := json.Unmarshal(data, (*persistedNode)(node)); err != nil {
+		return err
+	}
+	if node.HasTextOnlyOutput() || node.IsDisabled() {
+		node.Inputs = nil
+		node.Outputs = node.DeclaredOutputs()
+	}
+	return nil
+}
+
 func (node *Node) DeclaredOutputs() *base.Outputs {
+	if node.HasTextOnlyOutput() || node.IsDisabled() {
+		return &base.Outputs{Data: []base.Output{{Name: "text", Type: constant.ParameterTypeArray}}}
+	}
 	outputs := &base.Outputs{}
 	if node.Operation == OperationExtract && node.ReadsFiles() {
 		outputs.Data = append(outputs.Data, base.Output{Name: "text", Type: constant.ParameterTypeArray})
@@ -87,7 +105,7 @@ func (node *Node) DeclaredOutputs() *base.Outputs {
 
 func (node *Node) Validate() error {
 	images, files := node.outputCapabilities()
-	if images || files {
+	if images || files || node.IsDisabled() {
 		return nil
 	}
 	return nodeutils.FieldError("operation", "请选择有效的文件操作")
@@ -112,23 +130,32 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		var text []string
 		var images func(context.Context) ([]*pb.ImageInput, error)
 		var err error
-		if node.ReadsFiles() {
-			if node.Operation == OperationExtract {
-				text, err = readSelectedText(ctx, node.Files)
-				if err == nil {
-					var value any = text
-					out.Data = append(out.Data, base.Output{Name: "text", Type: constant.ParameterTypeArray, Value: &value})
-				} else {
+		readsFiles := node.ReadsFiles()
+		if node.IsDisabled() {
+			text = []string{}
+			var value any = text
+			out.Data = append(out.Data, base.Output{Name: "text", Type: constant.ParameterTypeArray, Value: &value})
+		} else if node.Operation == OperationExtract {
+			text = []string{}
+			if node.HasTextOnlyOutput() {
+				text, err = node.extractText(ctx)
+			} else if readsFiles {
+				text, err = readSelectedText(ctx, node.fileAccess())
+				if err != nil {
 					err = nodeutils.FieldError("include_files", err.Error())
 				}
-			} else {
-				files, text, err = node.read(ctx, out)
 			}
+			if err == nil && (readsFiles || node.HasTextOnlyOutput()) {
+				var value any = text
+				out.Data = append(out.Data, base.Output{Name: "text", Type: constant.ParameterTypeArray, Value: &value})
+			}
+		} else if readsFiles {
+			files, text, err = node.read(ctx, out)
 		}
 		if err == nil && node.Operation == "attachments" && node.ReadsImages() && node.Images == nil && node.LoadImages != nil {
 			err = errors.New("附件引用操作需要支持元数据的图片来源")
 		}
-		if err == nil && node.ReadsImages() {
+		if err == nil && node.ReadsImages() && !node.HasTextOnlyOutput() {
 			images, err = node.readImages(ctx, out)
 		}
 		if err == nil && node.Operation == "attachments" && node.ReadsFiles() {
@@ -164,15 +191,35 @@ func (node *Node) ProvidesFileReferences() bool {
 	return node.Operation != OperationExtract && node.ReadsFiles()
 }
 
-func (node *Node) outputCapabilities() (images, files bool) {
+// HasTextOnlyOutput distinguishes new extract nodes from old snapshots whose
+// text and image outputs had separate bindings.
+func (node *Node) HasTextOnlyOutput() bool {
+	return node.Operation == OperationExtract && node.TextOnlyOutput
+}
+
+// IsDisabled identifies an explicit no-op. Omitted options keep the defaults
+// for their operation, and an unrecognized operation is a configuration error.
+func (node *Node) IsDisabled() bool {
+	_, _, known := node.defaultCapabilities()
+	return known && node.IncludeImages != nil && !*node.IncludeImages && node.IncludeFiles != nil && !*node.IncludeFiles
+}
+
+func (node *Node) defaultCapabilities() (images, files, known bool) {
 	switch node.Operation {
 	case OperationExtract, "attachments":
-		images, files = true, true
+		return true, true, true
 	case "images":
-		images = true
+		return true, false, true
 	case "", "list", "read", "search", "parse":
-		files = true
+		return false, true, true
 	default:
+		return false, false, false
+	}
+}
+
+func (node *Node) outputCapabilities() (images, files bool) {
+	images, files, known := node.defaultCapabilities()
+	if !known {
 		return false, false
 	}
 	if node.IncludeImages != nil {
@@ -198,9 +245,14 @@ func (node *Node) SelectedFiles() *attachments.FileAccess {
 
 func (node *Node) read(ctx context.Context, out *base.Outputs) (*attachments.FileAccess, []string, error) {
 	listing := node.Operation == "" || node.Operation == "list" || node.Operation == "images" || node.Operation == "attachments"
-	files, err := node.listFiles(ctx)
-	if err != nil {
-		return nil, nil, err
+	access := node.fileAccess()
+	var files []attachments.FileInfo
+	var err error
+	if access != nil {
+		files, err = access.List(ctx, "")
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	if !listing && len(files) > 0 {
 		files, err = node.selectFiles(files)
@@ -208,7 +260,7 @@ func (node *Node) read(ctx context.Context, out *base.Outputs) (*attachments.Fil
 			return nil, nil, err
 		}
 	}
-	fileOutput, selection := selectedFileOutput(node.Files, files)
+	fileOutput, selection := selectedFileOutput(access, files)
 	results := make([]any, 0, len(files))
 	var texts []string
 	if !listing {
@@ -219,7 +271,7 @@ func (node *Node) read(ctx context.Context, out *base.Outputs) (*attachments.Fil
 		if listing {
 			continue
 		}
-		result, err := node.Files.Read(ctx, attachments.FileQuery{
+		result, err := access.Read(ctx, attachments.FileQuery{
 			ID: f.ID, Operation: node.Operation,
 			Query:  nodeutils.GetInputString(node.Inputs, "query"),
 			Offset: nodeutils.GetInputInt(node.Inputs, "offset", 0),

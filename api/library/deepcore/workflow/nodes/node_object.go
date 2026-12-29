@@ -26,6 +26,9 @@ func GetNodeObjectBuiltInList() []base.WorkflowNode {
 		// An omitted operation in a saved graph retains the old listing behavior.
 		reader := file_read.Create()
 		reader.Operation = file_read.OperationExtract
+		reader.TextOnlyOutput = true
+		reader.IncludeImages = new(false)
+		reader.Description = "提取文档正文和图片中的文字"
 		reader.Inputs = nil
 		reader.Outputs = reader.DeclaredOutputs()
 		nodeObjectBuiltInList = []base.WorkflowNode{

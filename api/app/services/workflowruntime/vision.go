@@ -20,8 +20,15 @@ func ImageLoader(db *gorm.DB, run attachments.Run, task string) llm.ImageLoader 
 
 func AcceptsImages(g *workflow.Graph) bool {
 	if g != nil {
+		readerIDs := make(map[string]bool)
 		for _, node := range g.Nodes {
-			if n, ok := node.(*file_read.Node); ok && n.ReadsImages() {
+			if reader, ok := node.(*file_read.Node); ok {
+				readerIDs[reader.ID] = true
+			}
+		}
+		for _, node := range g.Nodes {
+			if n, ok := node.(*file_read.Node); ok && n.ReadsImages() &&
+				(n.AttachmentSource == nil || !readerIDs[n.AttachmentSource.NodeID]) {
 				return true
 			}
 			if n, ok := node.(*llm.Node); ok && n.AcceptsImages() {
@@ -57,6 +64,10 @@ func (s sources) bindImages(db *gorm.DB, g *workflow.Graph, workspace string, im
 	for _, node := range g.Nodes {
 		if reader, ok := node.(*file_read.Node); ok {
 			reader.Images, reader.LoadImages = nil, nil
+			if reader.AttachmentSource != nil && s.readers[reader.AttachmentSource.NodeID] != nil {
+				// An upstream files field supplies a scoped FileAccess only.
+				continue
+			}
 			if reader.ReadsImages() {
 				if reader.AttachmentSource == nil {
 					return InputError("请为文件读取节点选择开始节点的文件参数")

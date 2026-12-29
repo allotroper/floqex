@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"io"
 	"io/fs"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -77,13 +79,14 @@ func TestFileReadAttachmentReferences(t *testing.T) {
 			{"explicit files only", "attachments", new(false), new(true), false, true},
 			{"mixed read", "read", new(true), new(true), true, true},
 			{"legacy images", "images", nil, nil, true, false},
-			{"explicit empty denied", "attachments", new(false), new(false), false, false},
+			{"explicit empty", "attachments", new(false), new(false), false, false},
 			{"invalid operation denied", "broken", new(true), new(true), false, false},
 		} {
 			node := file_read.Create()
 			node.Operation, node.IncludeImages, node.IncludeFiles = tc.op, tc.images, tc.files
+			wantValid := tc.op != "broken"
 			if node.ReadsImages() != tc.wantI || node.ReadsFiles() != tc.wantF ||
-				(node.Validate() == nil) != (tc.wantI || tc.wantF) {
+				(node.Validate() == nil) != wantValid {
 				t.Errorf("%s does not honor output overrides", tc.name)
 			}
 		}
@@ -116,6 +119,62 @@ func TestFileReadAttachmentReferences(t *testing.T) {
 		}
 		if result := node.Run(t.Context()).Final(); result.Status != base.RunStatusFailed || !strings.Contains(result.Error, "元数据") {
 			t.Fatal("raw-only image loader must report a configuration problem")
+		}
+	})
+
+	t.Run("all attachment types disabled returns empty text without loading", func(t *testing.T) {
+		for _, operation := range []string{file_read.OperationExtract, "attachments", "list", "images", "parse"} {
+			t.Run(operation, func(t *testing.T) {
+				node := file_read.Create()
+				node.Operation = operation
+				node.TextOnlyOutput = operation == file_read.OperationExtract
+				node.IncludeImages, node.IncludeFiles = new(false), new(false)
+				node.LoadFiles = func() *attachments.FileAccess {
+					t.Error("a disabled reader tried to load files")
+					return nil
+				}
+				node.LoadImages = func(context.Context) ([]*pb.ImageInput, error) {
+					t.Error("a disabled reader tried to load images")
+					return nil, nil
+				}
+				declared := node.DeclaredOutputs().Data
+				if len(declared) != 1 || declared[0].Name != "text" || declared[0].Type != constant.ParameterTypeArray {
+					t.Fatalf("disabled reader did not declare the expected text array: %+v", declared)
+				}
+				result := node.Run(t.Context()).Final()
+				if result.Status != base.RunStatusSuccess || string(referenceOutputs(t, result)) != `{"text":[]}` {
+					t.Fatalf("disabled reader returned %s: %+v", result.Status, result)
+				}
+				text, err := node.SelectedText(t.Context())
+				if err != nil || text == nil || len(text) != 0 {
+					t.Fatalf("selected text should be an empty array: %v %v", text, err)
+				}
+				if expanded := workflow.ResolveTemplate("前{{00112233.text}}后", map[string]any{"00112233.text": text}); expanded != "前后" {
+					t.Fatalf("template should interpolate empty text: %s", expanded)
+				}
+			})
+		}
+	})
+
+	t.Run("empty upstream file selection never uses the direct attachment scope", func(t *testing.T) {
+		for _, operation := range []string{"list", file_read.OperationExtract} {
+			t.Run(operation, func(t *testing.T) {
+				node := file_read.Create()
+				node.Operation = operation
+				node.TextOnlyOutput = operation == file_read.OperationExtract
+				node.IncludeImages = new(false)
+				// The invalid direct access would fail if used to list attachments.
+				node.Files = &attachments.FileAccess{Current: true}
+				node.LoadFiles = func() *attachments.FileAccess { return nil }
+				result := node.Run(t.Context()).Final()
+				if result.Status != base.RunStatusSuccess || node.SelectedFiles() != nil {
+					t.Fatalf("empty upstream selection used the direct attachment scope: %+v", result)
+				}
+				text, err := node.SelectedText(t.Context())
+				if err != nil || len(text) != 0 {
+					t.Fatalf("empty upstream selection returned files: %v %v", text, err)
+				}
+			})
 		}
 	})
 
@@ -288,6 +347,135 @@ func TestFileReadAttachmentReferences(t *testing.T) {
 				}
 			}
 		})
+		t.Run("text-only reader extracts documents and image OCR", func(t *testing.T) {
+			var response atomic.Value
+			response.Store("图中文字")
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				calls.Add(1)
+				if req.URL.Path != "/v1/convert/file" || req.FormValue("from_formats") != "image" ||
+					req.FormValue("do_ocr") != "true" {
+					t.Error("expected Docling image OCR")
+				}
+				file, header, err := req.FormFile("files")
+				if err != nil {
+					t.Error(err)
+					http.Error(w, "missing image", 400)
+					return
+				}
+				defer file.Close()
+				data, err := io.ReadAll(file)
+				if err != nil || !bytes.Equal(data, original) || header.Filename != "document.png" {
+					t.Error("OCR must receive attachment bytes with an anonymous filename")
+				}
+				text := response.Load().(string)
+				if text == "unavailable" {
+					http.Error(w, "unavailable", 503)
+					return
+				}
+				json.NewEncoder(w).Encode(map[string]any{"status": "success", "document": map[string]string{"md_content": text}})
+			}))
+			t.Cleanup(server.Close)
+			t.Setenv("APPENV_DEEPCORE.DOCLING_URL", server.URL)
+
+			reader := file_read.Create()
+			reader.Operation, reader.TextOnlyOutput = file_read.OperationExtract, true
+			reader.Files, reader.Images = files, images
+			for _, tc := range []struct {
+				images, files bool
+				want          string
+			}{
+				{true, true, "{\"text\":[\"" + privateText + "\",\"图中文字\"]}"},
+				{true, false, "{\"text\":[\"图中文字\"]}"},
+				{false, true, "{\"text\":[\"" + privateText + "\"]}"},
+			} {
+				reader.IncludeImages, reader.IncludeFiles = &tc.images, &tc.files
+				result := reader.Run(ctx).Final()
+				if result.Status != base.RunStatusSuccess || string(referenceOutputs(t, result)) != tc.want {
+					t.Fatalf("unexpected text output %s: %s (%s)", result.Status, referenceOutputs(t, result), result.Error)
+				}
+				if loaded, err := reader.SelectedImages(ctx); err != nil || len(loaded) != 0 {
+					t.Fatal("text-only operation granted visual access", err)
+				}
+			}
+			if calls.Load() != 2 {
+				t.Fatal("reader opened disabled images")
+			}
+			reader.IncludeImages, reader.IncludeFiles = new(true), new(false)
+			response.Store("")
+			result := reader.Run(ctx).Final()
+			if result.Status != base.RunStatusSuccess || string(referenceOutputs(t, result)) != "{\"text\":[\"\"]}" {
+				t.Fatal("images with no recognized text must retain their array position")
+			}
+			response.Store(strings.Repeat("x", attachments.MaxDocumentText))
+			reader.IncludeFiles = new(true)
+			if result := reader.Run(ctx).Final(); result.Status != base.RunStatusFailed || result.ErrorField != "include_images" {
+				t.Fatal("image OCR must share the total text budget with documents")
+			}
+			response.Store("unavailable")
+			if result := reader.Run(ctx).Final(); result.Status != base.RunStatusFailed || result.ErrorField != "include_images" {
+				t.Fatal("OCR service failure must be attributed to include_images")
+			}
+			reader.Files, reader.Images = nil, nil
+			result = reader.Run(ctx).Final()
+			if result.Status != base.RunStatusSuccess || string(referenceOutputs(t, result)) != "{\"text\":[]}" {
+				t.Fatal("empty attachments should still emit an empty text array")
+			}
+		})
+	})
+}
+
+func TestTextOnlyFileReaderOutputContract(t *testing.T) {
+	t.Run("saved graph exposes text only", func(t *testing.T) {
+		var graph workflow.Graph
+		if err := json.Unmarshal([]byte(`{"nodes":[{"id":"reader","slug":"file_read","name":"资料正文","operation":"extract","text_only_output":true,"inputs":{"data":[{"name":"ordinal","type":"int","value":3}]},"outputs":{"data":[{"name":"images","type":"array"}]},"attachment_source":{"node_id":"start","field":"uploads"}}]}`), &graph); err != nil {
+			t.Fatal(err)
+		}
+		clone, err := graph.Clone()
+		if err != nil {
+			t.Fatal(err)
+		}
+		reader := clone.Nodes[0].(*file_read.Node)
+		if !reader.HasTextOnlyOutput() || reader.Inputs != nil || reader.Name != "资料正文" ||
+			reader.AttachmentSource == nil || reader.AttachmentSource.Field != "uploads" || len(reader.Outputs.Data) != 1 ||
+			reader.Outputs.Data[0].Name != "text" || reader.Outputs.Data[0].Type != constant.ParameterTypeArray {
+			t.Fatalf("cloned graph retained stale public outputs: %+v", reader.Outputs)
+		}
+	})
+
+	t.Run("text prompts grant no image access and preserve legacy references", func(t *testing.T) {
+		const raw = `{"nodes":[
+			{"id":"start","slug":"start","inputs":{"data":[{"name":"uploads","type":"array[file]"}]}},
+			{"id":"reader","slug":"file_read","operation":"extract","text_only_output":true,"include_files":false,"attachment_source":{"node_id":"start","field":"uploads"}},
+			{"id":"old","slug":"file_read","operation":"extract","attachment_source":{"node_id":"start","field":"uploads"}},
+			{"id":"model","slug":"llm","user_prompt":"PROMPT"}
+		],"edges":[{"from_node_id":"start","to_node_id":"reader"},{"from_node_id":"start","to_node_id":"old"},{"from_node_id":"reader","to_node_id":"model"},{"from_node_id":"old","to_node_id":"model"}]}`
+		for _, tc := range []struct{ prompt, wantReader string }{
+			{"{{reader.text}}", ""},
+			{"{{reader.text}}{{reader.images}}{{reader.text}}", "invalid"},
+			{"{{old.text}}", ""},
+			{"{{old.images}}", "old"},
+			{"{{reader.text}}{{old.images}}", "old"},
+		} {
+			var graph workflow.Graph
+			if err := json.Unmarshal([]byte(strings.Replace(raw, "PROMPT", tc.prompt, 1)), &graph); err != nil {
+				t.Fatal(err)
+			}
+			plans, err := graph.AttachmentPrompts()
+			if tc.wantReader == "invalid" {
+				if err == nil || !strings.Contains(err.Error(), "无效的文件读取输出") {
+					t.Fatalf("removed image output was accepted: %v", err)
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader := plans["model"].Images
+			if tc.wantReader == "" && reader != nil || tc.wantReader != "" && (reader == nil || reader.ID != tc.wantReader) {
+				t.Fatalf("%s did not resolve the expected image reader %q", tc.prompt, tc.wantReader)
+			}
+		}
 	})
 }
 

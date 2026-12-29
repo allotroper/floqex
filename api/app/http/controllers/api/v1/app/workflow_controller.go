@@ -128,6 +128,10 @@ func (con *WorkflowController) Run(c *gin.Context) {
 		response.Error(c, fmt.Errorf("workflow graph is nil"))
 		return
 	}
+	if err := graphToRun.ValidateAttachmentSourcePaths(); err != nil {
+		response.Error(c, err)
+		return
+	}
 	if err := workflowruntime.CheckTurnInputs(graphToRun, startInputs, len(request.Attachments) > 0); err != nil {
 		response.Error(c, err)
 		return

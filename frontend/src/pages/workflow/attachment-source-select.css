@@ -1,0 +1,19 @@
+.wf-attachment-source-menu .wf-varref-popup-title {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.wf-attachment-source-menu .tf-select-option {
+  gap: 8px;
+}
+
+.wf-attachment-source-menu .wf-glyph {
+  width: 25px;
+  height: 25px;
+  border-radius: 6px;
+}
+
+.wf-attachment-source-menu .wf-glyph svg {
+  width: 14px;
+  height: 14px;
+}

@@ -28,6 +28,8 @@
       "tests/api/workspace.spec.ts",
       "tests/pages/Plaza.spec.tsx",
       "tests/api/workflow.spec.ts",
+      "tests/pages/workflow/layout.spec.ts",
+      "tests/pages/workflow/board.spec.tsx",
       "tests/pages/harness/workflowBindings.spec.ts",
       "tests/pages/harness/boardActions.spec.ts",
       "tests/pages/harness/workflowInputPlan.spec.tsx",

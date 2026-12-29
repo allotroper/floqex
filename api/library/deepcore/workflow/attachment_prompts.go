@@ -20,7 +20,7 @@ type PromptAttachments struct {
 func (g *Graph) compileAttachmentPrompts() (map[string]PromptAttachments, error) {
 	readers := make(map[string]*file_read.Node)
 	for _, n := range g.Nodes {
-		if reader, ok := n.(*file_read.Node); ok && reader.AttachmentSource != nil {
+		if reader, ok := n.(*file_read.Node); ok && (reader.AttachmentSource != nil || reader.IsDisabled()) {
 			readers[reader.ID] = reader
 		}
 	}
@@ -45,9 +45,9 @@ func (g *Graph) compileAttachmentPrompts() (map[string]PromptAttachments, error)
 			}
 			ref := &base.AttachmentSource{NodeID: reader.ID, Field: field}
 			if !validAttachmentSource(ref, model.ID, field) ||
-				(field == "images" && !reader.ReadsImages()) ||
+				(field == "images" && (reader.HasTextOnlyOutput() || !reader.ReadsImages())) ||
 				(field == "files" && !reader.ProvidesFileReferences()) ||
-				(field == "text" && !reader.ReadsFiles()) {
+				(field == "text" && !reader.ReadsFiles() && !reader.HasTextOnlyOutput() && !reader.IsDisabled()) {
 				return nil, fmt.Errorf("模型节点 %.80q 的用户提示词引用了无效的文件读取输出 %.100q", model.ID, match[0])
 			}
 			if field == "text" {

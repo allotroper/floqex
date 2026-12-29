@@ -41,6 +41,7 @@ export default function KnowledgeBaseRetrievalSettings({
   const isInlineMode = panelMode === 'inline'
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<RetrievalMethodPayload>(DEFAULT_RETRIEVAL_METHOD)
+  const latestDraft = useRef(draft)
   const wrapRef = useRef<HTMLDivElement>(null)
   const popoverRef = useRef<HTMLDivElement>(null)
   const [popoverStyle, setPopoverStyle] = useState<{
@@ -128,6 +129,7 @@ export default function KnowledgeBaseRetrievalSettings({
         rrMetaRef.current,
         DEFAULT_RETRIEVAL_METHOD,
       )
+      latestDraft.current = next
       setDraft(next)
     })()
     return () => {
@@ -136,11 +138,10 @@ export default function KnowledgeBaseRetrievalSettings({
   }, [panelOpen, storedGo, databaseId, workspaceId, requireDatabase])
 
   const pushDraft: Dispatch<SetStateAction<RetrievalMethodPayload>> = (action) => {
-    setDraft((prev) => {
-      const next = typeof action === 'function' ? action(prev) : action
-      onCommitRetrieval(retrievalMethodPayloadToGoShape(next))
-      return next
-    })
+    const next = typeof action === 'function' ? action(latestDraft.current) : action
+    latestDraft.current = next
+    setDraft(next)
+    onCommitRetrieval(retrievalMethodPayloadToGoShape(next))
   }
 
   const disabled = requireDatabase ? !databaseId : false
@@ -150,7 +151,7 @@ export default function KnowledgeBaseRetrievalSettings({
     <div
       ref={isInlineMode ? undefined : popoverRef}
       className={`wf-kb-retrieval-popover${isInlineMode ? ' wf-kb-retrieval-popover--inline' : ' wf-kb-retrieval-popover--portal'}`}
-      role="dialog"
+      role={isInlineMode ? 'group' : 'dialog'}
       aria-label="知识库检索设置"
       style={isInlineMode ? undefined : popoverStyle ?? undefined}
       onMouseDown={isInlineMode ? undefined : (e) => e.stopPropagation()}

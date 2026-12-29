@@ -75,7 +75,8 @@ func TestWorkflowAttachmentSources(t *testing.T) {
 				}
 			})
 		}
-		valid := strings.Replace(attachmentGraph, `"slug":"llm"`, `"slug":"llm","receive_files":false,"receive_documents":true`, 1)
+		linked := strings.Replace(attachmentGraph, `"edges":[]`, `"edges":[{"from_node_id":"start","to_node_id":"reader"}]`, 1)
+		valid := strings.Replace(linked, `"slug":"llm"`, `"slug":"llm","receive_files":false,"receive_documents":true`, 1)
 		valid = strings.Replace(valid, `"attachment_input":true`, `"attachment_input":true,"inputs":{"data":[{"name":"attachments","type":"array"}]}`, 1)
 		if _, err := svc.SaveAppWorkflow(f.app, "51", json.RawMessage(valid)); err != nil {
 			t.Fatal("explicit false or an ordinary business input broke the dedicated source", err)
@@ -84,7 +85,8 @@ func TestWorkflowAttachmentSources(t *testing.T) {
 		if err := loadGraph(t, valid, "42").ValidateAttachmentSources(); err != nil {
 			t.Fatal("image output rejected", err)
 		}
-		if _, err := svc.SaveAppWorkflow(f.app, "51", json.RawMessage(mixedAttachmentGraph())); err != nil {
+		mixed := strings.Replace(mixedAttachmentGraph(), `"edges":[]`, `"edges":[{"from_node_id":"start","to_node_id":"reader"}]`, 1)
+		if _, err := svc.SaveAppWorkflow(f.app, "51", json.RawMessage(mixed)); err != nil {
 			t.Fatal("mixed image and file outputs rejected", err)
 		}
 		for _, operation := range []string{"images", "attachments"} {
@@ -92,6 +94,20 @@ func TestWorkflowAttachmentSources(t *testing.T) {
 			if err := loadGraph(t, legacy, "42").ValidateAttachmentSources(); err == nil {
 				t.Fatalf("unbound %s selector accepted without the start marker", operation)
 			}
+		}
+	})
+
+	t.Run("disabled readers need no source or control edge", func(t *testing.T) {
+		const disabled = `{"nodes":[{"id":"start","slug":"start"},
+			{"id":"missing","slug":"file_read","operation":"extract","text_only_output":true,"include_files":false,"include_images":false},
+			{"id":"stale","slug":"file_read","operation":"list","include_files":false,"include_images":false,
+			"attachment_source":{"node_id":"unknown","field":"files"}}],"edges":[]}`
+		g := loadGraph(t, disabled, "42")
+		if err := g.ValidateAttachmentSources(); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.ValidateAttachmentSourcePaths(); err != nil {
+			t.Fatal(err)
 		}
 	})
 

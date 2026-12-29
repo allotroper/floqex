@@ -16,7 +16,7 @@ import (
 type fileReaders map[base.AttachmentSource]FileField
 
 func (readers fileReaders) add(source *base.AttachmentSource, reader *file_read.Node) {
-	if source == nil {
+	if source == nil || reader.IsDisabled() {
 		return
 	}
 	field := readers[*source]

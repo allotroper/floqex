@@ -4,11 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"strings"
 	"unicode/utf8"
 
 	model "github.com/allotroper/floqex/api/app/models/attachment"
+	"github.com/allotroper/floqex/api/library/convertor"
 )
 
 const (
@@ -184,13 +186,30 @@ func window(body []byte, q FileQuery) (FileResult, error) {
 	return FileResult{Status: "ok", Text: string(body[start:end]), Offset: start, NextOffset: end, Truncated: end < len(body)}, nil
 }
 
+type AttachmentText struct {
+	Ordinal int
+	Text    string
+}
+
 // SelectedText returns complete text in attachment order within a shared budget.
 func (a *FileAccess) SelectedText(ctx context.Context) ([]string, error) {
+	items, err := a.SelectedTextWithOrdinals(ctx)
+	if err != nil {
+		return nil, err
+	}
+	text := make([]string, 0, len(items))
+	for _, item := range items {
+		text = append(text, item.Text)
+	}
+	return text, nil
+}
+
+func (a *FileAccess) SelectedTextWithOrdinals(ctx context.Context) ([]AttachmentText, error) {
 	files, err := a.List(ctx, "")
 	if err != nil {
 		return nil, err
 	}
-	out := make([]string, 0, len(files))
+	out := make([]AttachmentText, 0, len(files))
 	remaining := MaxDocumentText
 	for _, item := range files {
 		f, err := a.resolve(ctx, item.ID)
@@ -223,7 +242,57 @@ func (a *FileAccess) SelectedText(ctx context.Context) ([]string, error) {
 			return nil, errDocumentBudget
 		}
 		remaining -= len(text)
-		out = append(out, text)
+		out = append(out, AttachmentText{Ordinal: item.Ordinal, Text: text})
 	}
 	return out, ctx.Err()
+}
+
+// SelectedText reads only images authorized for this attachment parameter.
+func (a *ImageAccess) SelectedText(ctx context.Context, remaining int) ([]AttachmentText, error) {
+	selected, err := a.List(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	images, err := a.Load(ctx, selected)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]AttachmentText, 0, len(images))
+	for _, image := range images {
+		var ext string
+		switch image.MimeType {
+		case "image/png":
+			ext = "png"
+		case "image/jpeg":
+			ext = "jpg"
+		case "image/webp":
+			ext = "webp"
+		default:
+			return nil, ErrDocument
+		}
+		text, err := extractImageText(ctx, ext, image.Data)
+		if err != nil {
+			return nil, err
+		}
+		if len(text) > remaining {
+			return nil, errDocumentBudget
+		}
+		remaining -= len(text)
+		out = append(out, AttachmentText{Ordinal: int(image.Ordinal), Text: text})
+	}
+	return out, ctx.Err()
+}
+
+func extractImageText(ctx context.Context, ext string, data []byte) (string, error) {
+	select {
+	case documentSlots <- struct{}{}:
+		defer func() { <-documentSlots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	text, err := convertor.ConvertForIndex(ctx, ext, data)
+	if errors.Is(err, convertor.ErrNoText) {
+		return "", nil
+	}
+	return string(text), err
 }

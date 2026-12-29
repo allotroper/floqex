@@ -638,7 +638,7 @@ func TestPlazaDocumentRuns(t *testing.T) {
 			 "operation":"images","inputs":{"data":[{"name":"ordinal","value":3}]}},
 			{"id":"dddddddd","slug":"file_read","attachment_source":{"node_id":"aabbccdd","field":"attachments"},"operation":"list"},
 			{"id":"bbbbbbbb","slug":"output_message","inputs":{"data":[{"name":"output","value":"{{11112222.answer}}"}]}}
-		],"edges":[]}}}`
+		],"edges":[{"from_node_id":"aabbccdd","to_node_id":"cccccccc"},{"from_node_id":"aabbccdd","to_node_id":"dddddddd"}]}}}`
 		t.Run("typed attachment sources", func(t *testing.T) {
 			publish(strings.Replace(throughReaders, `"operation":"list"`, `"operation":"read","inputs":{"data":[{"name":"ordinal","value":2}]}`, 1))
 			list, err := plaza.ListReleasedApps(apiWorkspace)
@@ -684,7 +684,7 @@ func TestPlazaDocumentRuns(t *testing.T) {
 			{"id":"11112222","slug":"llm","image_source":{"node_id":"cccccccc","field":"images"},"file_source":{"node_id":"cccccccc","field":"files"},
 			 "user_prompt":"{{aabbccdd.text}}","provider_config":{"provider_id":"40","model_id":"41"}},
 			{"id":"bbbbbbbb","slug":"output_message","inputs":{"data":[{"name":"output","value":"{{11112222.answer}}"}]}}
-		],"edges":[]}}}`
+		],"edges":[{"from_node_id":"aabbccdd","to_node_id":"cccccccc"}]}}}`
 		t.Run("single reader", func(t *testing.T) {
 			const fileSource = `"file_source":{"node_id":"cccccccc","field":"files"},`
 			const imageSource = `"image_source":{"node_id":"cccccccc","field":"images"},`
@@ -752,7 +752,7 @@ func TestPlazaDocumentRuns(t *testing.T) {
 			{"id":"reader","slug":"file_read","operation":"attachments","attachment_source":{"node_id":"aabbccdd","field":"attachments"}},
 			{"id":"11112222","slug":"llm","user_prompt":"{{aabbccdd.text}}","provider_config":{"provider_id":"40","model_id":"41"}},
 			{"id":"bbbbbbbb","slug":"output_message","inputs":{"data":[{"name":"output","value":"{{11112222.answer}}"}]}}
-		],"edges":[]}}}`
+		],"edges":[{"from_node_id":"aabbccdd","to_node_id":"reader"}]}}}`
 		prompt := func(s string) string {
 			return strings.Replace(promptReader, "{{aabbccdd.text}}", s, 1)
 		}

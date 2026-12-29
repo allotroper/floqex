@@ -1,6 +1,9 @@
 import type { WorkflowNode, WorkflowReturnField } from '@/api/workflow'
 import { fieldTypes } from '@/api/workflowValue'
 import Select from '@/components/Select'
+import { Braces, X } from 'lucide-react'
+import NodeSettingsSection from './workflow/NodeSettingsSection'
+import type { NodeFailure } from './workflowFailures'
 
 const types = Object.entries(fieldTypes).map(([value, label]) => ({ value, label }))
 const boolOptions = [{ value: 'true', label: 'true' }, { value: 'false', label: 'false' }]
@@ -10,10 +13,12 @@ function constant(name: string, type: string): WorkflowReturnField {
   return { name, type, source: 'constant', value }
 }
 
-export default function WorkflowReturnFields({ fields, upstream, onChange }: {
+export default function WorkflowReturnFields({ fields, upstream, onChange, issue, locating }: {
   fields: WorkflowReturnField[]
   upstream: WorkflowNode[]
   onChange: (fields: WorkflowReturnField[]) => void
+  issue?: NodeFailure
+  locating?: boolean
 }) {
   const refs = upstream.flatMap(n => (n.slug === 'start' ? n.inputs?.data ?? [] : n.outputs?.data ?? [])
     .filter(o => o.name && (!o.type || Object.prototype.hasOwnProperty.call(fieldTypes, o.type)))
@@ -25,13 +30,10 @@ export default function WorkflowReturnFields({ fields, upstream, onChange }: {
   const replace = (index: number, field: WorkflowReturnField) =>
     onChange(fields.map((old, i) => i === index ? field : old))
   return (
-    <div className="wf-editor-section">
-      <div className="wf-editor-list-header">
-        <div className="wf-editor-section-title">返回字段</div>
-        <button type="button" className="wf-editor-add-btn" aria-label="添加返回字段"
-          onClick={() => onChange([...fields, constant('', 'string')])}>+</button>
-      </div>
-      <p className="text-muted wf-editor-empty">可选。供 Agent 映射参数或审核结果，消息正文仍用 output。</p>
+    <NodeSettingsSection title="返回字段" icon={Braces} summary={fields.length ? fields.length + ' 个' : '未配置'}
+      issue={issue} locating={locating} invalidBody={!!issue}
+      add={{ label: '添加返回字段', run: () => onChange([...fields, constant('', 'string')]) }}>
+      <p className="text-muted wf-editor-empty">可选，供 Agent 映射参数或审核结果。</p>
       {fields.map((f, i) => {
         const title = '返回字段 ' + (f.name || i + 1)
         const source = f.source === 'constant' ? 'constant' : JSON.stringify([f.node_id, f.field])
@@ -43,7 +45,7 @@ export default function WorkflowReturnFields({ fields, upstream, onChange }: {
             <Select className="wf-param-type" aria-label={title + ' 的类型'} options={types} value={f.type}
               disabled={f.source === 'node'} onChange={type => replace(i, constant(f.name, type))} />
             <button type="button" className="wf-editor-remove-btn" aria-label={'移除' + title}
-              onClick={() => onChange(fields.filter((_, j) => i !== j))}>×</button>
+              onClick={() => onChange(fields.filter((_, j) => i !== j))}><X size={16} aria-hidden /></button>
           </div>
           <div className="wf-editor-param-value">
             <Select aria-label={title + ' 的来源'} value={source} placeholder="重新选择上游参数"
@@ -66,6 +68,6 @@ export default function WorkflowReturnFields({ fields, upstream, onChange }: {
           </div>}
         </div>
       })}
-    </div>
+    </NodeSettingsSection>
   )
 }

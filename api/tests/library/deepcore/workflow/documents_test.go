@@ -28,10 +28,10 @@ func TestWorkflowDocuments(t *testing.T) {
 				template = reader
 			}
 		}
-		if template == nil || template.Operation != "extract" || !template.ReadsFiles() || !template.ReadsImages() ||
-			template.Inputs != nil || len(template.Outputs.Data) != 2 || template.Outputs.Data[0].Name != "text" ||
-			template.Outputs.Data[0].Type != "array" || template.Outputs.Data[1].Name != "images" {
-			t.Fatal("new readers must expose just text and images without operation parameters")
+		if template == nil || !template.HasTextOnlyOutput() || !template.ReadsFiles() || template.ReadsImages() ||
+			template.IncludeImages == nil || template.Inputs != nil || template.Outputs == nil ||
+			len(template.Outputs.Data) != 1 || template.Outputs.Data[0].Name != "text" || template.Outputs.Data[0].Type != "array" {
+			t.Fatal("new readers must expose just text and default to files without operation parameters")
 		}
 		for _, tc := range []struct {
 			name, config  string
@@ -59,10 +59,11 @@ func TestWorkflowDocuments(t *testing.T) {
 				}
 			})
 		}
-		invalid := `{"workflow":{"graph":{"nodes":[{"slug":"start","id":"start","attachment_input":true},
+		disabled := `{"workflow":{"graph":{"nodes":[{"slug":"start","id":"start","attachment_input":true},
 			{"slug":"file_read","id":"reader","operation":"attachments","include_images":false,"include_files":false}],"edges":[]}}}`
-		if _, err := wf.PublishedStart([]byte(invalid)); err == nil {
-			t.Fatal("an operation with both attachment types disabled was accepted")
+		spec, err := wf.PublishedStart([]byte(disabled))
+		if err != nil || spec.AcceptsImages || spec.AcceptsFiles {
+			t.Fatalf("a disabled reader should allow the workflow without granting attachment access: %v", err)
 		}
 	})
 	t.Run("missing-file-policy", func(t *testing.T) {

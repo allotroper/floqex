@@ -32,6 +32,9 @@ func PublishAppWorkflow(app core_app.CoreApp, userID string) (core_app_release.C
 	if err := appWorkflow.GraphData.ValidateReturnFields(); err != nil {
 		return core_app_release.CoreAppRelease{}, err
 	}
+	if err := appWorkflow.GraphData.ValidateAttachmentSourcePaths(); err != nil {
+		return core_app_release.CoreAppRelease{}, err
+	}
 	graphRaw, err := workflowGraphRaw(appWorkflow)
 	if err != nil {
 		return core_app_release.CoreAppRelease{}, err

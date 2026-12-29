@@ -1,6 +1,5 @@
-import { useRef, useCallback } from 'react'
-import Editor, { type OnMount, type OnChange } from '@monaco-editor/react'
-import type { editor } from 'monaco-editor'
+import { useCallback } from 'react'
+import Editor, { type OnChange } from '@monaco-editor/react'
 
 interface CodeEditorProps {
   language: string
@@ -25,13 +24,6 @@ export default function CodeEditor({
   height = 320,
   readOnly = false,
 }: CodeEditorProps) {
-  const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null)
-
-  const handleMount: OnMount = useCallback((ed) => {
-    editorRef.current = ed
-    ed.focus()
-  }, [])
-
   const handleChange: OnChange = useCallback(
     (val) => {
       onChange(val ?? '')
@@ -48,7 +40,6 @@ export default function CodeEditor({
         language={monacoLang}
         value={value}
         onChange={handleChange}
-        onMount={handleMount}
         theme="vs-dark"
         options={{
           readOnly,

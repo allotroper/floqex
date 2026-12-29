@@ -92,7 +92,7 @@ func (s sources) bindFiles(g *workflow.Graph, files *attachments.FileAccess) err
 				n.Files = files
 			}
 		case *file_read.Node:
-			n.Files = nil
+			n.Files, n.LoadFiles = nil, nil
 			if err := n.Validate(); err != nil {
 				return InputError(fmt.Sprintf("文件读取节点 %s 的操作无效", n.ID))
 			}
@@ -100,6 +100,12 @@ func (s sources) bindFiles(g *workflow.Graph, files *attachments.FileAccess) err
 				continue
 			}
 			found = true
+			if n.AttachmentSource != nil {
+				if upstream := s.readers[n.AttachmentSource.NodeID]; upstream != nil {
+					n.LoadFiles = upstream.SelectedFiles
+					continue
+				}
+			}
 			n.Files = files
 			if s.fields != nil && n.AttachmentSource != nil {
 				n.Files = s.fields[n.AttachmentSource.Field].files

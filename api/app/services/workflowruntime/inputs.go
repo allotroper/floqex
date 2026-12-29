@@ -38,6 +38,7 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 					ID               string                 `json:"id"`
 					Source           *base.AttachmentSource `json:"attachment_source"`
 					Operation        string                 `json:"operation"`
+					TextOnlyOutput   bool                   `json:"text_only_output"`
 					IncludeImages    *bool                  `json:"include_images"`
 					IncludeFiles     *bool                  `json:"include_files"`
 					ReceiveFiles     *bool                  `json:"receive_files"`
@@ -61,6 +62,12 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 	var result *Start
 	var startID string
 	readers := make(fileReaders)
+	readerIDs := make(map[string]bool)
+	for _, node := range release.Workflow.Graph.Nodes {
+		if node.Slug == "file_read" {
+			readerIDs[node.ID] = true
+		}
+	}
 	acceptsImages, acceptsFiles, acceptsDocuments := false, false, false
 	for _, node := range release.Workflow.Graph.Nodes {
 		if node.Slug == "llm" {
@@ -75,13 +82,16 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 		if node.Slug == "file_read" {
 			reader := file_read.Create()
 			reader.Operation = node.Operation
+			reader.TextOnlyOutput = node.TextOnlyOutput
 			reader.IncludeImages, reader.IncludeFiles = node.IncludeImages, node.IncludeFiles
 			images, files := reader.ReadsImages(), reader.ReadsFiles()
-			if !images && !files {
+			if !images && !files && !reader.IsDisabled() {
 				return nil, ErrConfiguration
 			}
-			readers.add(node.Source, reader)
-			acceptsImages = acceptsImages || images
+			if images || files {
+				readers.add(node.Source, reader)
+			}
+			acceptsImages = acceptsImages || images && (node.Source == nil || !readerIDs[node.Source.NodeID])
 			acceptsFiles = acceptsFiles || files
 		}
 		if node.Slug != "start" {

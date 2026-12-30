@@ -130,6 +130,15 @@ export async function uploadDatasetFile(
   }
 
   onProgress(0)
+  let reported = 0
+  const reportSent = (bytes: number) => {
+    if (signal.aborted) return
+    const next = Math.min(99, Math.floor(bytes / file.size * 100))
+    if (next > reported) {
+      reported = next
+      onProgress(next)
+    }
+  }
   const chunkSize = settings.chunk_size_mb * MiB
   const total = Math.ceil(file.size / chunkSize)
   let previous: UploadChunkResponse | undefined
@@ -147,9 +156,15 @@ export async function uploadDatasetFile(
       form.append('upload_id', previous.upload_id)
     }
 
-    const { data } = await api.post<ApiResponse<UploadChunkResponse>>(
-      `${base}/upload-chunk`, form, { ...options, headers: { 'Content-Type': 'multipart/form-data' } },
-    )
+    const { data } = await api.post<ApiResponse<UploadChunkResponse>>(`${base}/upload-chunk`, form, {
+      ...options,
+      headers: { 'Content-Type': 'multipart/form-data' },
+      onUploadProgress: ({ loaded, total }) => {
+        if (typeof total === 'number' && total > 0) {
+          reportSent((index - 1) * chunkSize + chunk.size * Math.min(1, loaded / total))
+        }
+      },
+    })
     signal.throwIfAborted()
     const result = data?.data
     if (data?.status !== 0 || typeof result?.reused !== 'boolean' ||
@@ -157,7 +172,7 @@ export async function uploadDatasetFile(
       throw new Error('未能确认分片上传结果，请重新上传。')
     }
     previous = result
-    if (index < total) onProgress(Math.min(99, Math.round((index * chunkSize / file.size) * 100)))
+    if (index < total) reportSent(index * chunkSize)
   }
   return confirmedFile(previous, file)
 }

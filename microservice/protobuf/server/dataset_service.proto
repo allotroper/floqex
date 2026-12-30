@@ -59,10 +59,104 @@ message DeleteDatasetCollectionResponse{
   bool deleted = 1;
 }
 
+message ImageEmbeddingProfile {
+  string host = 1;
+  string secret_key = 2;
+  string model = 3;
+  int32 dimension = 4;
+}
+
+message ImageBytes {
+  string mime_type = 1;
+  bytes data = 2;
+}
+
+message IndexImageRequest {
+  string dataset_id = 1;
+  string image_id = 2;
+  string version = 3;
+  ImageEmbeddingProfile profile = 4;
+  ImageBytes image = 5;
+}
+
+message IndexImageResponse {
+  bool indexed = 1;
+}
+
+message SearchImagesRequest {
+  string dataset_id = 1;
+  ImageEmbeddingProfile profile = 2;
+  oneof query {
+    string text = 3;
+    ImageBytes image = 4;
+  }
+  int32 top_k = 5;
+  optional double score_threshold = 6;
+}
+
+message SearchImagesResponse {
+  repeated ImageHit hits = 1;
+}
+
+message ImageHit {
+  string image_id = 1;
+  string version = 2;
+  double score = 3;
+}
+
+message DeleteImagesRequest {
+  string dataset_id = 1;
+  string image_id = 2;
+  string version = 3;
+}
+
+message DeleteImagesResponse {
+  bool deleted = 1;
+}
+
+message ProbeImageEmbeddingRequest {
+  ImageEmbeddingProfile profile = 1;
+}
+
+message ProbeImageEmbeddingResponse {
+  bool ready = 1;
+}
+
+message MultimodalRerankProfile {
+  string host = 1;
+  string secret_key = 2;
+  string model = 3;
+}
+
+message ProbeMultimodalRerankRequest {
+  MultimodalRerankProfile profile = 1;
+}
+
+message ProbeMultimodalRerankResponse {
+  bool ready = 1;
+}
+
+message ProbeTextRetrievalRequest {
+  string host = 1;
+  string secret_key = 2;
+  string model = 3;
+  string model_type = 4;
+}
+
+message ProbeTextRetrievalResponse {
+  bool ready = 1;
+}
+
 service DatasetService{
   rpc HitTesting(HitTestingRequest) returns (HitTestingResponse);
   rpc SearchSegments(SearchSegmentsRequest) returns (SearchSegmentsResponse);
   rpc WriteSegment(WriteSegmentRequest) returns (WriteSegmentResponse);
   rpc DeleteSegmentNodes(DeleteSegmentNodesRequest) returns (DeleteSegmentNodesResponse);
   rpc DeleteDatasetCollection(DeleteDatasetCollectionRequest) returns (DeleteDatasetCollectionResponse);
+  rpc IndexImage(IndexImageRequest) returns (IndexImageResponse);
+  rpc SearchImages(SearchImagesRequest) returns (SearchImagesResponse);
+  rpc DeleteImages(DeleteImagesRequest) returns (DeleteImagesResponse);
+  rpc ProbeImageEmbedding(ProbeImageEmbeddingRequest) returns (ProbeImageEmbeddingResponse);
+  rpc ProbeMultimodalRerank(ProbeMultimodalRerankRequest) returns (ProbeMultimodalRerankResponse);
+  rpc ProbeTextRetrieval(ProbeTextRetrievalRequest) returns (ProbeTextRetrievalResponse);
 }

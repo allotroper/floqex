@@ -2,9 +2,11 @@ package constant
 
 // Provider Model Type
 const (
-	LLM           = "llm"
-	TextEmbedding = "text-embedding"
-	Reranker      = "reranker"
+	LLM                 = "llm"
+	TextEmbedding       = "text-embedding"
+	Reranker            = "reranker"
+	MultimodalEmbedding = "multimodal-embedding"
+	MultimodalReranker  = "multimodal-reranker"
 )
 
 // Provider protocol
@@ -13,6 +15,7 @@ const (
 	OPENAI_RESPONSES = "openai-responses"
 	ANTHROPIC        = "anthropic"
 	GEMINI           = "gemini"
+	DASHSCOPE        = "dashscope"
 )
 
 // Provider Field Type

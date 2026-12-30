@@ -28,6 +28,12 @@ func checksum(body []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// ValidateImage checks size, static format and decodability, returning the verified MIME type.
+func ValidateImage(ctx context.Context, body []byte, declared string) (string, error) {
+	meta, err := inspect(ctx, body, declared)
+	return meta.mime, err
+}
+
 func inspect(ctx context.Context, body []byte, declared string) (metadata, error) {
 	if len(body) > MaxBytes {
 		return metadata{}, ErrTooLarge

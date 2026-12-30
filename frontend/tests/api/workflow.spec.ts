@@ -4,7 +4,8 @@ import type { AxiosRequestConfig } from 'axios'
 import { api } from '@/api/client'
 import {
   consumeWorkflowStream, migrateLegacyStartNodeFields, missingAttachmentInput, sameReturnFields, typedReturnFields, workflowApi, workflowDebugInputs,
-  type WorkflowGraph, type WorkflowNode,
+  hasImageQueryInput, imageQuerySourceOptions, sameAttachmentNodes, workflowAttachmentCapabilities,
+  workflowAttachmentError, type WorkflowGraph, type WorkflowNode,
 } from '@/api/workflow'
 
 function graph(): WorkflowGraph {
@@ -531,4 +532,23 @@ test('仅引用 text 的旧版附件读取升级为合并文件和图片的 OCR 
   }
   const withReturn = migrateWorkflowAttachments({ ...legacy, nodes: [start, reader, model, returnedFiles] })
   assert.equal(withReturn.nodes.find(node => node.id === reader.id)?.operation, 'attachments')
+})
+
+
+test('图片知识库只绑定已连接的开始节点单文件字段并保留保存后的来源', () => {
+  const start: WorkflowNode = { id: 'start', slug: 'start', name: '开始', description: '', inputs: { data: [
+    { name: 'photo', type: 'file' }, { name: 'files', type: 'array[file]' },
+  ] } }
+  const kb: WorkflowNode = { id: 'kb', slug: 'knowledge_base', name: '图片知识库', description: '',
+    dataset_type: 'image', image_query_mode: 'image', image_query_source: { node_id: 'start', field: 'photo' } }
+  const model: WorkflowNode = { id: 'model', slug: 'llm', name: '模型', description: '', user_prompt: '{{kb.images}}' }
+  const draft: WorkflowGraph = { nodes: [start, kb, model], edges: [{ from_node_id: start.id, to_node_id: kb.id }] }
+  assert.deepEqual(imageQuerySourceOptions(draft, kb.id).map(option => option.fields.map(field => field.name)), [['photo']])
+  assert.ok(hasImageQueryInput(draft, kb))
+  assert.deepEqual(workflowAttachmentCapabilities(draft, 'photo'), { images: true, files: false })
+  assert.deepEqual(workflowAttachmentCapabilities(draft, 'files'), { images: false, files: false })
+  assert.equal(workflowAttachmentError(draft), '')
+  assert.match(workflowAttachmentError({ ...draft, edges: [] }), /单文件参数/)
+  assert.ok(!sameAttachmentNodes(draft, { ...draft, nodes: [start, { ...kb, image_query_mode: 'text' }, model] }))
+  assert.ok(!sameAttachmentNodes(draft, { ...draft, nodes: [start, kb, { ...model, user_prompt: '' }] }))
 })

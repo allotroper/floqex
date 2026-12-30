@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/models/core_dataset"
 	datasetpb "github.com/allotroper/floqex/api/app/rpc/pb/client/dataset"
 	"github.com/allotroper/floqex/api/library/deepcore/document"
@@ -15,6 +16,9 @@ import (
 )
 
 func SearchSegments(ctx context.Context, ds core_dataset.CoreDataset, query string, retrievalMethod knowledge.RetrievalMethod) ([]document.Document, error) {
+	if ds.DatasetType == core_dataset.DatasetTypeImage {
+		return nil, exceptions.ErrInvalidArgument
+	}
 	if ds.ID == "" {
 		return nil, fmt.Errorf("dataset id is empty")
 	}
@@ -38,6 +42,9 @@ func SearchSegments(ctx context.Context, ds core_dataset.CoreDataset, query stri
 		Model:           *ds.Model,
 	}
 	attachEmbeddingProviderRuntime(ds.WorkspaceId, &dsPayload, retrievalMethod)
+	if err := attachRerankProviderRuntime(ctx, ds.WorkspaceId, &dsPayload, &retrievalMethod); err != nil {
+		return nil, err
+	}
 	dsJson, _ := json.Marshal(dsPayload)
 	retrievalMethodJson, _ := json.Marshal(retrievalMethod)
 

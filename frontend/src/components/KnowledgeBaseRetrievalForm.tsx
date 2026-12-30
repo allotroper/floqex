@@ -2,6 +2,7 @@ import type { Dispatch, SetStateAction } from 'react'
 import type { RetrievalMethodPayload } from '@/api/dataset'
 import GroupedSelect, { type GroupedSelectGroup } from '@/components/GroupedSelect'
 import HybridRetrievalOptions from '@/components/HybridRetrievalOptions'
+import KnowledgeBaseRetrievalParameters from '@/components/KnowledgeBaseRetrievalParameters'
 
 type RetrievalMeta = Record<string, { providerId: string; modelName: string }>
 
@@ -185,56 +186,10 @@ export default function KnowledgeBaseRetrievalForm({
         </div>
       )}
 
-      <div className="kb-step2-params-row">
-        <div className="form-group kb-step2-param">
-          <label className="kb-step2-param-label">Top K</label>
-          <input
-            type="number"
-            min={1}
-            max={20}
-            value={method.top_k}
-            onChange={(e) =>
-              pushMethod((prev) => ({
-                ...prev,
-                top_k: Math.min(20, Math.max(1, parseInt(e.target.value, 10) || 3)),
-              }))
-            }
-          />
-        </div>
-        <div className="form-group kb-step2-param">
-          <label className="kb-step2-param-label">Score 阈值</label>
-          <div className="kb-step2-threshold-row">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={method.score_threshold_enabled}
-              className={`kb-step2-switch kb-step2-switch--sm ${method.score_threshold_enabled ? 'kb-step2-switch--on' : ''}`}
-              onClick={() =>
-                pushMethod((prev) => ({
-                  ...prev,
-                  score_threshold_enabled: !prev.score_threshold_enabled,
-                }))
-              }
-            >
-              <span className="kb-step2-switch-thumb" />
-            </button>
-            <input
-              type="number"
-              min={0}
-              max={1}
-              step={0.1}
-              value={method.score_threshold}
-              onChange={(e) =>
-                pushMethod((prev) => ({
-                  ...prev,
-                  score_threshold: Math.min(1, Math.max(0, parseFloat(e.target.value) || 0.5)),
-                }))
-              }
-              disabled={!method.score_threshold_enabled}
-            />
-          </div>
-        </div>
-      </div>
+      <KnowledgeBaseRetrievalParameters
+        value={method}
+        onChange={patch => pushMethod(prev => ({ ...prev, ...patch }))}
+      />
     </>
   )
 }

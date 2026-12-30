@@ -27,14 +27,17 @@ type DatasetDocumentStore struct {
 }
 
 type Dataset struct {
-	ID              string                    `json:"id"`
-	IndexingMethod  string                    `json:"indexing_method"`
-	RetrievalMethod knowledge.RetrievalMethod `json:"retrieval_method"`
-	Provider        string                    `json:"provider"`
-	Model           string                    `json:"model"`
-	ProviderHost    string                    `json:"provider_host,omitempty"`
-	ProviderSecret  string                    `json:"provider_secret,omitempty"`
-	Collection      Collection                `json:"collection"`
+	ID                   string                    `json:"id"`
+	IndexingMethod       string                    `json:"indexing_method"`
+	RetrievalMethod      knowledge.RetrievalMethod `json:"retrieval_method"`
+	Provider             string                    `json:"provider"`
+	Model                string                    `json:"model"`
+	ProviderHost         string                    `json:"provider_host,omitempty"`
+	ProviderSecret       string                    `json:"provider_secret,omitempty"`
+	RerankProvider       string                    `json:"rerank_provider,omitempty"`
+	RerankProviderHost   string                    `json:"rerank_provider_host,omitempty"`
+	RerankProviderSecret string                    `json:"rerank_provider_secret,omitempty"`
+	Collection           Collection                `json:"collection"`
 }
 
 type Collection struct {

@@ -63,7 +63,7 @@ export function attachmentReaderOutputs(node: WorkflowNode, consumer?: WorkflowN
 
 export function workflowOutputType(node: WorkflowNode, output: WorkflowNodeOutput) {
   if (node.slug === 'file_read' && output.name === 'files') return 'Array[File]'
-  if (node.slug === 'file_read' && output.name === 'images') return 'Array[Image]'
+  if (output.name === 'images' && (node.slug === 'file_read' || node.dataset_type === 'image')) return 'Array[Image]'
   if (node.slug === 'file_read' && output.name === 'text' && output.type === 'array') return 'Array[String]'
   return output.type
 }

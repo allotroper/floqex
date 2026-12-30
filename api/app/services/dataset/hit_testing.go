@@ -3,6 +3,9 @@ package dataset
 import (
 	"context"
 	"encoding/json"
+	"sort"
+
+	"github.com/allotroper/floqex/api/app/exceptions"
 	"github.com/allotroper/floqex/api/app/models/core_dataset"
 	"github.com/allotroper/floqex/api/app/models/core_dataset_document_segment"
 	"github.com/allotroper/floqex/api/app/rpc/pb/client/dataset"
@@ -10,7 +13,6 @@ import (
 	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
 	"github.com/allotroper/floqex/api/library/deepcore/store"
 	"github.com/allotroper/floqex/api/library/grpc"
-	"sort"
 )
 
 type HitTestingResult struct {
@@ -19,6 +21,9 @@ type HitTestingResult struct {
 }
 
 func HitTesting(ds core_dataset.CoreDataset, query string, retrievalMethod knowledge.RetrievalMethod) ([]HitTestingResult, error) {
+	if ds.DatasetType == core_dataset.DatasetTypeImage {
+		return nil, exceptions.ErrInvalidArgument
+	}
 	client := dataset.NewDatasetServiceClient(grpc.Connection)
 
 	dsPayload := store.Dataset{
@@ -29,6 +34,9 @@ func HitTesting(ds core_dataset.CoreDataset, query string, retrievalMethod knowl
 		Model:           *ds.Model,
 	}
 	attachEmbeddingProviderRuntime(ds.WorkspaceId, &dsPayload, retrievalMethod)
+	if err := attachRerankProviderRuntime(context.Background(), ds.WorkspaceId, &dsPayload, &retrievalMethod); err != nil {
+		return nil, err
+	}
 	dsJson, _ := json.Marshal(dsPayload)
 
 	retrievalMethodJson, _ := json.Marshal(retrievalMethod)

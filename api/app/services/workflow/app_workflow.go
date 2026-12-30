@@ -81,6 +81,13 @@ func SaveAppWorkflow(app core_app.CoreApp, userID string, graphRaw json.RawMessa
 	}
 	for _, n := range graph.Nodes {
 		kn, ok := n.(*kbNode.Node)
+		if ok && kn.SearchesImages() {
+			ds, err := datasetSvc.GetDataset(kn.DatabaseID)
+			if err != nil || ds.ID == "" || ds.WorkspaceId != app.WorkspaceId || ds.DatasetType != "image" {
+				return core_app_workflow.CoreAppWorkflow{}, errors.New("图片知识库不存在")
+			}
+			continue
+		}
 		if ok && kn.RetrievalMethod != nil {
 			normalized, err := datasetSvc.NormalizeRetrievalMethodStruct(app.WorkspaceId, kn.RetrievalMethod)
 			if err != nil {

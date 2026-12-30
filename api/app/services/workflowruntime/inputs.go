@@ -37,6 +37,9 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 				Nodes []struct {
 					ID               string                 `json:"id"`
 					Source           *base.AttachmentSource `json:"attachment_source"`
+					DatasetType      string                 `json:"dataset_type"`
+					ImageQueryMode   string                 `json:"image_query_mode"`
+					ImageQuerySource *base.AttachmentSource `json:"image_query_source"`
 					Operation        string                 `json:"operation"`
 					TextOnlyOutput   bool                   `json:"text_only_output"`
 					IncludeImages    *bool                  `json:"include_images"`
@@ -61,6 +64,7 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 	}
 	var result *Start
 	var startID string
+	var imageSearches []base.AttachmentSource
 	readers := make(fileReaders)
 	readerIDs := make(map[string]bool)
 	for _, node := range release.Workflow.Graph.Nodes {
@@ -93,6 +97,12 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 			}
 			acceptsImages = acceptsImages || images && (node.Source == nil || !readerIDs[node.Source.NodeID])
 			acceptsFiles = acceptsFiles || files
+		}
+		if node.Slug == "knowledge_base" && node.DatasetType == "image" && node.ImageQueryMode == "image" {
+			if node.ImageQuerySource == nil {
+				return nil, ErrConfiguration
+			}
+			imageSearches = append(imageSearches, *node.ImageQuerySource)
 		}
 		if node.Slug != "start" {
 			continue
@@ -141,6 +151,22 @@ func PublishedStart(snapshot []byte) (*Start, error) {
 	}
 	if result == nil {
 		return nil, ErrConfiguration
+	}
+	for _, source := range imageSearches {
+		valid := false
+		if source.NodeID == startID {
+			for _, field := range result.FileFields {
+				if field.Name == source.Field && field.Type == string(constant.ParameterTypeFile) {
+					valid = true
+					break
+				}
+			}
+		}
+		if !valid {
+			return nil, ErrConfiguration
+		}
+		readers.addImage(source)
+		acceptsImages = true
 	}
 	result.FileFields = readers.bound(startID, result.FileFields)
 	result.AcceptsImages = acceptsImages

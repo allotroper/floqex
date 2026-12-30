@@ -9,6 +9,7 @@ import (
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/file_read"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/knowledge_base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/start"
 )
@@ -23,8 +24,15 @@ func (g *Graph) attachmentDependencies(prompts map[string]PromptAttachments) []a
 			if s := node.AttachmentSource; s != nil && !node.IsDisabled() {
 				edges = append(edges, attachmentDependency{s.NodeID, node.ID})
 			}
+		case *knowledge_base.Node:
+			if s := node.ImageQuerySource; s != nil {
+				edges = append(edges, attachmentDependency{s.NodeID, node.ID})
+			}
 		case *llm.Node:
 			p := prompts[node.ID]
+			if p.DatasetImages != nil {
+				edges = append(edges, attachmentDependency{p.DatasetImages.ID, node.ID})
+			}
 			for id := range p.texts {
 				edges = append(edges, attachmentDependency{id, node.ID})
 			}
@@ -67,18 +75,29 @@ func (g *Graph) validateAttachmentSourcePaths(readerSourcesOnly bool) error {
 			nodes[id] = node
 		}
 	}
-	var readers []*file_read.Node
+	type requirement struct{ source, id, label string }
+	var required []requirement
 	for _, node := range g.Nodes {
-		reader, ok := node.(*file_read.Node)
-		if !ok || reader.IsDisabled() || reader.AttachmentSource == nil {
-			continue
+		switch n := node.(type) {
+		case *file_read.Node:
+			if n.IsDisabled() || n.AttachmentSource == nil {
+				continue
+			}
+			if _, starts := nodes[n.AttachmentSource.NodeID].(*start.Node); starts && readerSourcesOnly {
+				continue
+			}
+			label := n.Name
+			if label == "" {
+				label = n.ID
+			}
+			required = append(required, requirement{n.AttachmentSource.NodeID, n.ID, label})
+		case *knowledge_base.Node:
+			if n.ImageQuerySource != nil {
+				required = append(required, requirement{n.ImageQuerySource.NodeID, n.ID, n.ID})
+			}
 		}
-		if _, starts := nodes[reader.AttachmentSource.NodeID].(*start.Node); starts && readerSourcesOnly {
-			continue
-		}
-		readers = append(readers, reader)
 	}
-	if len(readers) == 0 {
+	if len(required) == 0 {
 		return nil
 	}
 	edges := make(map[string][]string)
@@ -89,8 +108,8 @@ func (g *Graph) validateAttachmentSourcePaths(readerSourcesOnly bool) error {
 	}
 
 	reachableBySource := make(map[string]map[string]bool)
-	for _, reader := range readers {
-		source := reader.AttachmentSource.NodeID
+	for _, node := range required {
+		source := node.source
 		reachable := reachableBySource[source]
 		if reachable == nil {
 			reachable = make(map[string]bool)
@@ -107,12 +126,8 @@ func (g *Graph) validateAttachmentSourcePaths(readerSourcesOnly bool) error {
 			}
 			reachableBySource[source] = reachable
 		}
-		if source == reader.ID || !reachable[reader.ID] {
-			label := reader.Name
-			if label == "" {
-				label = reader.ID
-			}
-			return fmt.Errorf("文件读取节点 %.80q 的附件来源未连接，请将来源节点连接到此节点", label)
+		if source == node.id || !reachable[node.id] {
+			return fmt.Errorf("节点 %.80q 的附件来源未连接，请将来源节点连接到此节点", node.label)
 		}
 	}
 	return nil
@@ -138,6 +153,7 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 	structured := len(dependencies) > 0
 	nodes := make(map[string]base.WorkflowNode, len(g.Nodes))
 	fields := make(map[base.AttachmentSource]bool)
+	singleFiles := make(map[base.AttachmentSource]bool)
 	starts := 0
 	typed := false
 	for _, n := range g.Nodes {
@@ -159,12 +175,18 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 					return fmt.Errorf("开始节点文件参数 %.80q 无效，请使用可选参数且不设置默认值", input.Name)
 				}
 				typed = true
-				fields[base.AttachmentSource{NodeID: node.ID, Field: input.Name}] = true
+				ref := base.AttachmentSource{NodeID: node.ID, Field: input.Name}
+				fields[ref] = true
+				singleFiles[ref] = input.Type == constant.ParameterTypeFile
 			}
 			if node.AttachmentInput && len(fields) == 0 {
 				fields[base.AttachmentSource{NodeID: node.ID, Field: "attachments"}] = true
 			}
 			structured = structured || len(fields) > 0
+		case *knowledge_base.Node:
+			if err := node.ValidateImageSearch(); err != nil {
+				return fmt.Errorf("知识库节点 %.80q 配置无效，%w", node.ID, err)
+			}
 		case *file_read.Node:
 			if !node.IsDisabled() {
 				structured = structured || node.ReadsImages() || node.Operation == file_read.OperationExtract ||
@@ -197,6 +219,11 @@ func (g *Graph) validateAttachmentSources(prompts map[string]PromptAttachments) 
 			}
 			if !matchesReadSource(s, node.ID, "files", nodes) {
 				return fmt.Errorf("文件读取节点 %.80q 需要绑定开始节点的附件输入或上游文件读取节点的 files 字段", node.ID)
+			}
+		case *knowledge_base.Node:
+			if s := node.ImageQuerySource; s != nil &&
+				(!singleFiles[*s] || !validReferenceName(s.NodeID) || s.NodeID == node.ID) {
+				return fmt.Errorf("知识库节点 %.80q 需要绑定开始节点的单文件参数", node.ID)
 			}
 		case *llm.Node:
 			if typed {

@@ -5,9 +5,9 @@ import type { Provider } from '@/api/workspace'
 import Select from '@/components/Select'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
 import { showToast } from '@/utils/toast'
-import ModelEditor, { modelInput, type ModelRow } from './ModelEditor'
+import ModelEditor, { modelDimension, modelInput, type ModelRow } from './ModelEditor'
 import ProviderDialog from './ProviderDialog'
-import { normalizeHost, validateHost, validateKey, validateModels } from './plateValidation'
+import { normalizeHost, supportsModelDrafts, validateHost, validateKey, validateModels } from './plateValidation'
 import { useProviderProtocols } from './useProviderProtocols'
 
 export type ProviderUpsertMode = 'create' | 'edit'
@@ -52,11 +52,11 @@ function ProviderForm({
   const [error, setError] = useState('')
   const [submitted, setSubmitted] = useState(false)
 
-  const options = protocols?.filter((p) =>
+  const options = protocols?.filter(p =>
     (!defaultModelTypeForNew || p.modelTypes.includes(defaultModelTypeForNew)) &&
-    (existing?.models ?? rows).every((model) => p.modelTypes.some((t) => t === model.model_type)),
+    supportsModelDrafts(p, existing?.models ?? rows),
   )
-  const protocol = selected ? options?.find((p) => p.value === selected) : options?.[0]
+  const protocol = protocols?.find(p => p.value === selected) ?? options?.[0]
   const canReuse = !!existing && protocol?.value === existing.provider_name &&
     typeof originalHost === 'string' && normalizeHost(host) === normalizeHost(originalHost)
   const hostError = submitted && validateHost(host)
@@ -67,6 +67,9 @@ function ProviderForm({
   function changeProtocol(value: string) {
     if (value === protocol?.value || !options?.some((p) => p.value === value)) return
     setSelected(value)
+    const next = options?.find(p => p.value === value)
+    if (next && !existing) setRows(current => current.map(row => next.modelTypes.some(t => t === row.model_type)
+      ? row : { ...row, model_type: next.modelTypes[0] }))
     setHost(value === existing?.provider_name && typeof originalHost === 'string' ? originalHost : '')
     setKey('')
     setSubmitted(false)
@@ -114,7 +117,8 @@ function ProviderForm({
         const saved = data.data.models ?? []
         matches = saved.length === models.length && models.every(model => saved.some(item =>
           item.model_name === model.model_name && item.model_type === model.model_type &&
-          !!item.supports_vision === model.supports_vision))
+          !!item.supports_vision === model.supports_vision &&
+          (model.dimension === undefined || modelDimension(item) === model.dimension)))
         createdModels = saved.map(({ id, model_type }) => ({ id, model_type }))
       }
       if (!active.current) return
@@ -176,8 +180,12 @@ function ProviderForm({
               }}
             />
             <span id={`${id}-host-hint`} className="provider-hint">
-              可填写兼容网关地址。对话请求会自动追加 <code>{protocol.endpoint}</code>
-              {protocol.value === 'gemini' && '，流式请求使用 :streamGenerateContent'}
+              {protocol.value === 'dashscope' ? (
+                <>请填写 DashScope 服务根地址，可使用带路径前缀的兼容网关。请求会根据模型类型追加对应路径。</>
+              ) : (
+                <>可填写兼容网关地址。对话请求会自动追加 <code>{protocol.endpoint}</code>
+                  {protocol.value === 'gemini' && '，流式请求使用 :streamGenerateContent'}</>
+              )}
             </span>
             {hostError && <span className="form-field-error">{hostError}</span>}
           </div>

@@ -1,6 +1,9 @@
 package dataset
 
 import (
+	"context"
+	"errors"
+
 	providerSvc "github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
 	"github.com/allotroper/floqex/api/library/deepcore/model_provider/constant"
@@ -11,7 +14,10 @@ func attachEmbeddingProviderRuntime(workspaceId string, ds *store.Dataset, retri
 	if ds == nil {
 		return
 	}
-	providerId := providerIDForRuntime(retrievalMethod)
+	providerId := ""
+	if retrievalMethod.Weights != nil && retrievalMethod.Weights.Vector != nil {
+		providerId = retrievalMethod.Weights.Vector.EmbeddingProviderId
+	}
 
 	var (
 		host   string
@@ -38,26 +44,34 @@ func attachEmbeddingProviderRuntime(workspaceId string, ds *store.Dataset, retri
 	ds.ProviderSecret = secret
 }
 
-func providerIDForRuntime(rm knowledge.RetrievalMethod) string {
-	embeddingProviderID := ""
-	if rm.Weights != nil && rm.Weights.Vector != nil {
-		embeddingProviderID = rm.Weights.Vector.EmbeddingProviderId
+func attachRerankProviderRuntime(ctx context.Context, workspaceID string, ds *store.Dataset, rm *knowledge.RetrievalMethod) error {
+	if !rm.RerankEnable {
+		return nil
 	}
-	rerankProviderID := ""
-	if rm.RerankProviderId != nil {
-		rerankProviderID = *rm.RerankProviderId
+	providerID, modelID := optionalString(rm.RerankProviderId), optionalString(rm.RerankModelId)
+	// Older OpenAI-compatible configurations could omit model references
+	// and use the existing embedding gateway's rerank endpoint.
+	if providerID == "" && modelID == "" && ds.Provider != constant.DASHSCOPE {
+		return nil
 	}
-	if rm.SearchMethod == "keywords_search" {
-		if rm.RerankEnable && rerankProviderID != "" {
-			return rerankProviderID
+	if modelID == "" {
+		modelID = optionalString(rm.RerankModel)
+		if modelID == "" {
+			modelID = optionalString(rm.RerankModelOverride)
 		}
-		return embeddingProviderID
 	}
-	if embeddingProviderID != "" {
-		return embeddingProviderID
+	if providerID == "" || optionalString(rm.RerankModelId) == "" {
+		var err error
+		providerID, modelID, _, err = resolveProviderModelByIDOrName(workspaceID, providerID, modelID, constant.Reranker)
+		if err != nil {
+			return errors.New("此知识库的文本重排序模型不可用")
+		}
 	}
-	if rm.RerankEnable && rerankProviderID != "" {
-		return rerankProviderID
+	model, err := providerSvc.ResolveModelRuntime(ctx, workspaceID, providerID, modelID, constant.Reranker)
+	if err != nil {
+		return errors.New("此知识库的文本重排序模型不可用")
 	}
-	return ""
+	ds.RerankProvider, ds.RerankProviderHost, ds.RerankProviderSecret = model.Protocol, model.Host, model.SecretKey
+	rm.RerankModel, rm.RerankModelOverride = &model.Model, &model.Model
+	return nil
 }

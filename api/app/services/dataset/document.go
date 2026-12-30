@@ -37,6 +37,9 @@ func CreateDocument(
 	ctx context.Context, workspaceId, userId string, dataset core_dataset.CoreDataset,
 	sourceType, sourceId string, rule core_dataset_process_rule.CoreDatasetProcessRule,
 ) (core_dataset_document.CoreDatasetDocument, error) {
+	if dataset.DatasetType == core_dataset.DatasetTypeImage {
+		return core_dataset_document.CoreDatasetDocument{}, exceptions.ErrInvalidArgument
+	}
 	if rule.ID == "" || rule.DatasetId != dataset.ID {
 		return core_dataset_document.CoreDatasetDocument{}, exceptions.ErrCoreDatasetProcessRuleNotFound
 	}

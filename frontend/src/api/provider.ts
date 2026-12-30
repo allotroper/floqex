@@ -1,18 +1,19 @@
 import { api, type ApiResponse } from './client'
 import type { Provider, ProviderModel } from './workspace'
 
-export type ProviderModelType = 'llm' | 'text-embedding' | 'reranker'
+export type ProviderModelType = 'llm' | 'text-embedding' | 'reranker' | 'multimodal-embedding' | 'multimodal-reranker'
 export interface ProviderModelInput {
   model_name: string
   model_type: string
   supports_vision?: boolean
+  dimension?: number
 }
 
 export interface ProviderProtocol {
   value: string
   label: string
   baseUrl: string
-  endpoint: string
+  endpoint?: string
   modelTypes: ProviderModelType[]
 }
 
@@ -46,7 +47,18 @@ export const PROVIDER_PROTOCOLS: ProviderProtocol[] = [
     endpoint: '/models/{模型名称}:generateContent',
     modelTypes: ['llm'],
   },
+  {
+    value: 'dashscope',
+    label: 'DashScope',
+    baseUrl: 'https://dashscope.aliyuncs.com',
+    modelTypes: ['llm', 'text-embedding', 'reranker', 'multimodal-embedding', 'multimodal-reranker'],
+  },
 ]
+
+export function canTestProviderModel(provider: string, type: string) {
+  return type === 'llm' || provider === 'dashscope' &&
+    PROVIDER_PROTOCOLS.find(protocol => protocol.value === provider)?.modelTypes.some(modelType => modelType === type) === true
+}
 
 export function providerLabel(name: string) {
   return PROVIDER_PROTOCOLS.find((protocol) => protocol.value === name)?.label ?? name

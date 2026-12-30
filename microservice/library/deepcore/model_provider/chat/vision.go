@@ -117,6 +117,10 @@ func (p protocol) open(ctx context.Context, i input, stream bool, extend func(ob
 	} else if extend != nil {
 		client = roundClient
 	}
+	i, err := p.normalizeInput(i)
+	if err != nil {
+		return nil, err
+	}
 	spec, err := p.request(i, stream)
 	if err != nil {
 		if extend != nil {

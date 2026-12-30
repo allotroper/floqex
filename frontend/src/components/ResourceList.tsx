@@ -18,9 +18,9 @@ const catalogs = {
   },
   datasets: {
     title: '知识库',
-    description: '集中管理文档，让智能体在回答时引用团队资料。',
+    description: '集中管理文档与图片，让智能体检索团队资料。',
     empty: '还没有知识库',
-    hint: '上传一份文档，就能创建第一个知识库。',
+    hint: '点击「创建知识库」，选择文档或图片。',
     Icon: BookOpen,
   },
 }

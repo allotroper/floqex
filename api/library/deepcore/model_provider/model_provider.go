@@ -18,20 +18,20 @@ type Provider interface {
 	GetModel() map[string]any
 }
 
-// The persisted "openai" key also identifies existing embedding and rerank
-// configurations. The additional chat protocols only implement LLM inference.
+// Keep the allowed model types aligned with each protocol's runtime adapters.
 var protocols = []struct {
 	name       string
 	modelTypes []string
 }{
-	{constant.OPENAI, ProviderTypes()},
+	{constant.OPENAI, []string{constant.LLM, constant.TextEmbedding, constant.Reranker}},
 	{constant.OPENAI_RESPONSES, []string{constant.LLM}},
 	{constant.ANTHROPIC, []string{constant.LLM}},
 	{constant.GEMINI, []string{constant.LLM}},
+	{constant.DASHSCOPE, ProviderTypes()},
 }
 
 func ProviderTypes() []string {
-	return []string{constant.LLM, constant.TextEmbedding, constant.Reranker}
+	return []string{constant.LLM, constant.TextEmbedding, constant.Reranker, constant.MultimodalEmbedding, constant.MultimodalReranker}
 }
 
 func ProviderNames() []string {
@@ -58,7 +58,14 @@ func Plates(section string) map[string]map[string][]string {
 		case constant.CREDENTIAL:
 			result[protocol.name] = map[string][]string{"host": {"url"}, "secret_key": {"string"}}
 		case constant.MODEL:
-			result[protocol.name] = map[string][]string{"model_name": {"string"}, "model_type": {"provider_type"}, "supports_vision": {"boolean"}}
+			fields := map[string][]string{"model_name": {"string"}, "model_type": {"provider_type"}}
+			if slices.Contains(protocol.modelTypes, constant.LLM) {
+				fields["supports_vision"] = []string{"boolean"}
+			}
+			if protocol.name == constant.DASHSCOPE {
+				fields["dimension"] = []string{"integer"}
+			}
+			result[protocol.name] = fields
 		}
 	}
 	return result
@@ -87,6 +94,9 @@ func (p *Configuration) Validate(section string) error {
 		return err
 	}
 	if section == constant.MODEL {
+		if p.Type == constant.MultimodalEmbedding && p.Dimension == 0 {
+			p.Dimension = 2560
+		}
 		return ValidateModel(p.protocol, p.Model)
 	}
 	return nil
@@ -99,6 +109,16 @@ func ValidateModel(protocol string, model base.Model) error {
 	}
 	if model.SupportsVision != nil && *model.SupportsVision && model.Type != constant.LLM {
 		return errors.New("只有语言模型可以开启图片输入")
+	}
+	if model.Type == constant.MultimodalEmbedding {
+		if model.Dimension < 1 || model.Dimension > 4096 {
+			return errors.New("多模态向量维度须为 1 至 4096 的整数")
+		}
+		if model.Name == "qwen3-vl-embedding" && !slices.Contains([]int{256, 512, 768, 1024, 1536, 2048, 2560}, model.Dimension) {
+			return errors.New("qwen3-vl-embedding 支持 256、512、768、1024、1536、2048 或 2560 维")
+		}
+	} else if model.Dimension != 0 {
+		return errors.New("只有多模态向量模型可以配置维度")
 	}
 	if protocol == constant.GEMINI {
 		// Gemini places the model ID in a single path segment.

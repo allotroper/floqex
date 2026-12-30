@@ -62,7 +62,18 @@ func rerankResults(ds store.Dataset, query string, docs []document.Document, mod
 	if len(docs) == 0 {
 		return docs, nil
 	}
-	client := rerank.NewClient(ds.ProviderHost, ds.ProviderSecret)
+	host, secret := ds.ProviderHost, ds.ProviderSecret
+	if ds.RerankProvider != "" {
+		host, secret = ds.RerankProviderHost, ds.RerankProviderSecret
+	}
+	client := rerank.NewClient(host, secret)
+	if ds.RerankProvider == "dashscope" {
+		var err error
+		client, err = rerank.NewDashScopeClient(host, secret)
+		if err != nil {
+			return nil, err
+		}
+	}
 	ranked, err := client.RerankDocuments(query, docs, model, topK)
 	if err != nil || scoreThreshold == nil {
 		return ranked, err

@@ -182,3 +182,67 @@ func rerankDependencies(t *testing.T, calls *atomic.Int32) http.Handler {
 		}
 	})
 }
+
+func TestSearchSegmentsWithIndependentDashScopeReranker(t *testing.T) {
+	var fallbackCalls, dashScopeCalls atomic.Int32
+	dependencies := httptest.NewServer(rerankDependencies(t, &fallbackCalls))
+	defer dependencies.Close()
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		dashScopeCalls.Add(1)
+		var request struct {
+			Model string
+			Input struct {
+				Query     string
+				Documents []string
+			}
+		}
+		if r.URL.Path != "/api/v1/services/rerank/text-rerank/text-rerank" ||
+			r.Header.Get("Authorization") != "Bearer rerank-secret" ||
+			json.NewDecoder(r.Body).Decode(&request) != nil || request.Model != "fixture-reranker" ||
+			request.Input.Query != "fixture question" || len(request.Input.Documents) != 2 {
+			t.Error("rerank did not use the separately bound DashScope credentials and protocol")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		answer := 0
+		if request.Input.Documents[0] == "fixture background" {
+			answer = 1
+		}
+		fmt.Fprintf(w, `{"output":{"results":[{"index":%d,"relevance_score":0.86}]}}`, answer)
+	}))
+	defer model.Close()
+	t.Setenv("VECTOR_DRIVER", "weaviate")
+	vectorClient, err := weaviate.NewClient(weaviate.Config{Scheme: "http", Host: strings.TrimPrefix(dependencies.URL, "http://")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := vector.WeaviateStore
+	vector.WeaviateStore = vector.Weaviate{Client: vectorClient}
+	t.Cleanup(func() { vector.WeaviateStore = previous })
+	ds := store.Dataset{
+		ID: "fixture", Collection: store.Collection{Name: "Fixture"}, IndexingMethod: store.IndexingMethodExpensive,
+		Provider: "openai", Model: "text-embedding-3-large", ProviderHost: dependencies.URL + "/v1", ProviderSecret: "embedding-secret",
+		RerankProvider: "dashscope", RerankProviderHost: model.URL + "/compatible-mode/v1", RerankProviderSecret: "rerank-secret",
+	}
+	modelName := "fixture-reranker"
+	rm := knowledge.RetrievalMethod{SearchMethod: retrieval.HybridSearch, TopK: 3, RerankEnable: true, RerankModel: &modelName}
+	dsJSON, err := json.Marshal(ds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	methodJSON, err := json.Marshal(rm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := imageTestClient(t)
+	found, err := service.SearchSegments(t.Context(), &pb.SearchSegmentsRequest{
+		Dataset: string(dsJSON), Query: "fixture question", RetrievalMethod: string(methodJSON), SegmentType: "segment",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRetrievedIDs(t, found.Results, []string{"answer"}, true)
+	if dashScopeCalls.Load() != 1 || fallbackCalls.Load() != 0 {
+		t.Fatal("retrieval ignored the DashScope rerank configuration")
+	}
+}

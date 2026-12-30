@@ -46,7 +46,7 @@ func setupDatasetList(t *testing.T) {
 	old := database.DB
 	database.DB = db
 	t.Cleanup(func() { database.DB = old; conn.Close() })
-	if err := db.AutoMigrate(&user.User{}, &core_dataset.CoreDataset{}, &core_dataset_document.CoreDatasetDocument{},
+	if err := db.AutoMigrate(&user.User{}, &core_dataset.CoreDataset{}, &core_dataset.DatasetImage{}, &core_dataset_document.CoreDatasetDocument{},
 		&core_dataset_document_segment.CoreDatasetDocumentSegment{}, &core_dataset_process_rule.CoreDatasetProcessRule{}); err != nil {
 		t.Fatal(err)
 	}
@@ -183,6 +183,40 @@ func TestDatasetList(t *testing.T) {
 	for _, query := range []string{"?status=invalid", "?sort=invalid"} {
 		t.Run(query, func(t *testing.T) { get(t, base+query, 422) })
 	}
+	t.Run("image library activity", func(t *testing.T) {
+		db := database.DB
+		if err := db.Exec("INSERT INTO core_datasets(id, workspace_id, user_id, name, dataset_type, created_at) VALUES (18, ?, 1, '模型图库', 'image', ?)",
+			listSpace, listTime(1)).Error; err != nil {
+			t.Fatal(err)
+		}
+		for _, image := range []struct {
+			id, hour  int
+			workspace string
+			enabled   bool
+			status    string
+			deleted   any
+		}{
+			{1, 4, listSpace, true, "ready", nil},
+			{2, 7, listSpace, false, "disabled", nil},
+			{3, 8, listSpace, false, "disabled", listTime(8)},
+			{4, 9, otherSpace, true, "ready", nil},
+		} {
+			if err := db.Exec(`INSERT INTO core_dataset_images(id, workspace_id, dataset_id, upload_id, name, mime_type,
+				size_bytes, enabled, status, version, digest, updated_at, deleted_at)
+				VALUES (?, ?, 18, ?, 'sample.png', 'image/png', 100, ?, ?, 1, 'digest', ?, ?)`,
+				image.id, image.workspace, image.id, image.enabled, image.status, listTime(image.hour), image.deleted).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		query := "?q=" + url.QueryEscape("模型图库")
+		rows := get(t, base+query+"&status=ready", 200).Datasets
+		if len(rows) != 1 || rows[0].DatasetType != core_dataset.DatasetTypeImage ||
+			rows[0].Searchable == nil || !*rows[0].Searchable || rows[0].DocumentCount != 2 ||
+			rows[0].UpdatedAt == nil || !rows[0].UpdatedAt.Equal(listTime(7)) {
+			t.Fatalf("unexpected image library metadata: %+v", rows)
+		}
+	})
+
 	t.Run("content deletion", func(t *testing.T) {
 		// 删除已停用的内容，不对外派发索引任务。
 		old := cache.Cache

@@ -12,12 +12,20 @@
 | [OpenAI Responses](https://developers.openai.com/api/reference/resources/responses/methods/create/) | `https://api.openai.com/v1` | `/responses` | Bearer |
 | [Anthropic Messages](https://platform.claude.com/docs/en/api/messages/create) | `https://api.anthropic.com/v1` | `/messages` | `x-api-key`，版本 `2023-06-01` |
 | [Gemini API](https://ai.google.dev/api/generate-content) | `https://generativelanguage.googleapis.com/v1beta` | `/models/{模型ID}:generateContent`，流式使用 `:streamGenerateContent?alt=sse` | `x-goog-api-key` |
+| [DashScope](https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope) | `https://dashscope.aliyuncs.com` | `/compatible-mode/v1/chat/completions` | Bearer |
 
 - 使用兼容网关时，请填写推理微服务可以访问的受信任基址，保留网关前缀与版本路径。地址中不要填写完整的对话端点、密钥、查询参数或片段。Gemini 模型 ID 可以带一个 `models/` 前缀。
-- 四种协议都支持文本生成，可用于工作流 LLM、意图识别和记忆总结。Embedding 和 Reranker 仍在原有的 OpenAI Chat Completions 兼容供应下配置，实际能力取决于网关。
-- 在「管理模型」里，对已保存且启用的语言模型点击「测试连接」。系统会发送一次固定的简短请求，最多等待 30 秒，收到完整的非空文本后显示耗时。这次请求可能产生费用。要核对流式输出和思考模式，可在工作流中选择该模型调试。
+- 选择 DashScope 时可在同一供应下配置「对话」「嵌入」「重排序」「多模态嵌入」「多模态重排」。填写实际开通模型的地域或工作空间服务根地址。OpenAI Chat Completions 兼容供应也支持配置普通嵌入和重排序，具体模型取决于网关。
+- 「管理模型」提供语言模型和 DashScope 检索模型的连接测试。测试使用短文字或合成图片，最多等待 30 秒，可能产生费用。要核对流式输出和思考模式，可在工作流中选择该模型调试。
 - 思考模式取决于模型能力。Responses 请求推理摘要，Gemini 请求返回思考摘要。Claude 4.6 及更新系列使用自适应思考，手动思考模式预留 1024 个 token，最大输出需大于 1024。关闭开关时工作流隐藏独立的思考内容，模型仍可能在内部推理。
 - 编辑时保留协议与地址可留空密钥。更换协议或地址必须重新输入密钥，若已有模型类型不兼容，请另建供应。修改供应会影响引用同一供应 ID 的已发布工作流。
+
+| DashScope 模型类型 | 模型示例 | 接口 |
+| --- | --- | --- |
+| 嵌入 | `text-embedding-v4` | [OpenAI 兼容嵌入](https://www.alibabacloud.com/help/en/model-studio/text-embedding-synchronous-api) |
+| 重排序 | `qwen3-rerank` | [原生重排](https://www.alibabacloud.com/help/en/model-studio/text-rerank-api)，传入文字查询和候选文档 |
+| 多模态嵌入 | `qwen3-vl-embedding` | [原生多模态嵌入](https://www.alibabacloud.com/help/en/model-studio/multimodal-embedding-api-reference)，用于图片知识库 |
+| 多模态重排 | `qwen3-vl-rerank` | [原生重排](https://www.alibabacloud.com/help/en/model-studio/text-rerank-api)，可配置并执行连接测试 |
 
 ## 从模板创建工作流智能体
 
@@ -84,6 +92,12 @@
 节点运行失败时，画布会用红框标出该节点并显示原因。点击卡片里的错误提示或运行日志中的「定位节点」，可以查看对应配置。展开日志卡片可查看原始报错。
 
 例如，使用「完整对话」时留空 `text` 并点击「运行」，「记忆读取」会提示 `content` 为空。点击提示后，在运行面板标红的 `text` 输入框填入问题，再次运行即可。
+
+## 在工作流中检索图片
+
+在「知识库」节点选择当前空间的图片知识库。文本搜图的输入可来自开始节点的 `text` 或其他上游变量。以图搜图时，在开始节点添加单个文件参数，将知识库节点的图片来源指向该参数。调试或发布运行时在这个字段上传一张参考图。
+
+`image_results` 按相似度返回图片 ID、名称和分数，可以用在下游条件或结构化输出中。要把命中的原图交给视觉模型，请在模型的用户提示词中选择「知识库 → images」，并为该模型启用图片输入。模型最多接收 4 张图片和 12 MiB 原图。图像在模型调用前复核授权和可用状态，节点输出只保存引用。
 
 ## 广场对话
 

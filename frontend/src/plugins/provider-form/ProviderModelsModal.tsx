@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
-import { providerApi } from '@/api/provider'
+import { canTestProviderModel, providerApi } from '@/api/provider'
 import { getApiErrorMessage } from '@/api/client'
 import type { Provider } from '@/api/workspace'
 import ConfirmDialog from '@/components/ConfirmDialog'
 import { showToast } from '@/utils/toast'
-import ModelEditor, { modelInput, sameModel, type ModelRow } from './ModelEditor'
+import ModelEditor, { modelDimension, modelInput, sameModel, type ModelRow } from './ModelEditor'
 import ProviderDialog from './ProviderDialog'
 import { validateModels } from './plateValidation'
 import { useProviderProtocols } from './useProviderProtocols'
@@ -51,14 +51,14 @@ function ModelsForm({
   function testUnavailable(row: ModelRow) {
     const saved = provider.models?.find((m) => m.id === row.id)
     if (!provider.is_available) return '请先启用供应'
-    if (!saved || row.model_type !== 'llm' || !sameModel(row, saved)) return '请先保存更改'
+    if (!saved || !sameModel(row, saved)) return '请先保存更改'
     if (!saved.is_available) return '请先启用模型'
     return ''
   }
 
   async function testConnection(row: ModelRow) {
     const id = row.id
-    if (!id || request.current || saving || removeTarget || testUnavailable(row)) return
+    if (!id || !canTestProviderModel(provider.provider_name, row.model_type) || request.current || saving || removeTarget || testUnavailable(row)) return
     const controller = new AbortController()
     request.current = controller
     setTest({ id, state: 'testing', message: '正在测试…' })
@@ -78,7 +78,7 @@ function ModelsForm({
   }
 
   function renderTest(row: ModelRow) {
-    if (!row.id || row.model_type !== 'llm') return null
+    if (!row.id || !canTestProviderModel(provider.provider_name, row.model_type)) return null
     const reason = testUnavailable(row)
     const result = test?.id === row.id ? test : null
     return (
@@ -92,7 +92,7 @@ function ModelsForm({
           测试连接
         </button>
         <span role="status" data-state={result?.state}>
-          {reason || result?.message || '会发起一次简短请求，可能产生费用'}
+          {reason || result?.message || (row.model_type === 'multimodal-embedding' ? '会分别测试文字与图片向量，可能产生费用' : '会发起一次简短请求，可能产生费用')}
         </span>
       </div>
     )
@@ -106,7 +106,7 @@ function ModelsForm({
       await providerApi.deleteProviderModel(workspaceId, provider.id, removeTarget.id)
       if (!active.current) return
       const remaining = rows.filter((row) => row.id !== removeTarget.id)
-      setRows(remaining.length ? remaining : [{ model_name: '', model_type: 'llm' }])
+      setRows(remaining.length ? remaining : [{ model_name: '', model_type: protocol?.modelTypes[0] ?? 'llm' }])
       showToast('已删除模型', 'success')
       onSuccess?.()
     } catch (err) {
@@ -140,15 +140,18 @@ function ModelsForm({
           const { data } = await providerApi.updateProviderModel(workspaceId, provider.id, row.id, {
             model, is_available: row.is_available !== false,
           })
-          if (data.data?.id !== row.id || !!data.data.supports_vision !== model.supports_vision)
-            throw new Error('模型保存结果不一致，请刷新后核对图片输入设置')
+          if (data.data?.id !== row.id || !!data.data.supports_vision !== model.supports_vision ||
+            model.dimension !== undefined && modelDimension(data.data) !== model.dimension)
+            throw new Error('模型保存结果不一致，请刷新后核对配置')
         } else {
           const { data } = await providerApi.addProviderModel(workspaceId, provider.id, { model })
           if (!active.current) return
           if (!data.data?.id) throw new Error('未收到模型 ID，请刷新后核对')
           // 中途失败后重试时使用已成功写入的模型 ID，避免再次创建。
           setRows((current) => current.map((item) => item === row ? { ...data.data, ...model } : item))
-          if (!!data.data.supports_vision !== model.supports_vision) throw new Error('模型已创建，请刷新后核对图片输入设置')
+          if (!!data.data.supports_vision !== model.supports_vision ||
+            model.dimension !== undefined && modelDimension(data.data) !== model.dimension)
+            throw new Error('模型已创建，请刷新后核对配置')
         }
         if (!active.current) return
         changed = true

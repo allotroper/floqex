@@ -16,6 +16,7 @@ type Model struct {
 	Name           string `json:"model_name"`
 	Type           string `json:"model_type"`
 	SupportsVision *bool  `json:"supports_vision,omitempty"`
+	Dimension      int    `json:"dimension,omitempty"`
 }
 
 type BaseProvider struct {
@@ -37,6 +38,9 @@ func (p *BaseProvider) GetModel() map[string]any {
 	model := map[string]any{"model_name": p.Name, "model_type": p.Type}
 	if p.Type == constant.LLM {
 		model["supports_vision"] = p.SupportsVision != nil && *p.SupportsVision
+	}
+	if p.Type == constant.MultimodalEmbedding {
+		model["dimension"] = p.Dimension
 	}
 	return model
 }

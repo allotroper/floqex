@@ -68,6 +68,7 @@ function AppRoutes({ settings, refresh }: { settings: Bootstrap; refresh: () => 
         <Route path="workspaces/:workspaceId/apps/:appId/workflow" element={<WorkflowDetail />} />
         <Route path="workspaces/:workspaceId/apps/:appId/harness" element={<HarnessDetail />} />
         <Route path="workspaces/:workspaceId/datasets/:datasetId" element={<DatasetDetail />} />
+        <Route path="workspaces/:workspaceId/datasets/:datasetId/images/upload" element={<DatasetDetail mode="upload" />} />
         <Route
           path="workspaces/:workspaceId/datasets/:datasetId/documents/:documentId"
           element={<DocumentDetail />}

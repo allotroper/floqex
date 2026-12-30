@@ -46,3 +46,34 @@ func TestEmbeddingCompatibility(t *testing.T) {
 		t.Error("accepted empty embeddings")
 	}
 }
+
+func TestDashScopeTextEmbedding(t *testing.T) {
+	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload struct {
+			Model string
+			Input []string
+		}
+		if r.URL.Path != "/relay/compatible-mode/v1/embeddings" ||
+			r.Header.Get("Authorization") != "Bearer fixture" ||
+			json.NewDecoder(r.Body).Decode(&payload) != nil ||
+			payload.Model != "text-embedding-v4" || len(payload.Input) != 1 {
+			t.Error("unexpected DashScope text embedding request")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, `{"data":[{"index":0,"embedding":[0.25,0.5]}]}`)
+	}))
+	defer model.Close()
+	for _, suffix := range []string{"", "/v1", "/api/v1", "/compatible-mode/v1/", "/api/v1/services/embeddings/multimodal-embedding/multimodal-embedding"} {
+		p := model_provider.Make("dashscope", "text-embedding-v4", model_provider.RuntimeConfig{
+			Host: model.URL + "/relay" + suffix, SecretKey: "fixture",
+		})
+		if p == nil || model_provider.ProviderToName(p) != "dashscope" {
+			t.Fatal("DashScope embedding cache identity is missing")
+		}
+		values, err := p.TextEmbedding("sample")
+		if err != nil || len(values) != 2 || values[1] != 0.5 {
+			t.Fatalf("unexpected embedding for %q: %v, %v", suffix, values, err)
+		}
+	}
+}

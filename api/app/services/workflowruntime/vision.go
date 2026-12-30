@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/allotroper/floqex/api/app/models/core_dataset"
 	"github.com/allotroper/floqex/api/app/services/attachments"
 	"github.com/allotroper/floqex/api/app/services/provider"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/file_read"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/knowledge_base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/llm"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/start"
 	"gorm.io/gorm"
@@ -31,7 +33,10 @@ func AcceptsImages(g *workflow.Graph) bool {
 				(n.AttachmentSource == nil || !readerIDs[n.AttachmentSource.NodeID]) {
 				return true
 			}
-			if n, ok := node.(*llm.Node); ok && n.AcceptsImages() {
+			if n, ok := node.(*knowledge_base.Node); ok && n.SearchesImages() && n.ImageQuerySource != nil {
+				return true
+			}
+			if n, ok := node.(*llm.Node); ok && n.AcceptsImages() && !n.PromptImages {
 				return true
 			}
 		}
@@ -62,6 +67,25 @@ func bindImages(db *gorm.DB, g *workflow.Graph, workspace string, images *attach
 func (s sources) bindImages(db *gorm.DB, g *workflow.Graph, workspace string, images *attachments.ImageAccess, load llm.ImageLoader) error {
 	found := false
 	for _, node := range g.Nodes {
+		if search, ok := node.(*knowledge_base.Node); ok {
+			search.ImageAccess, search.LoadQueryImages = nil, nil
+			if !search.SearchesImages() {
+				continue
+			}
+			var ds core_dataset.CoreDataset
+			if workspace == "" || db == nil || db.Where("id = ? AND workspace_id = ?", search.DatabaseID, workspace).First(&ds).Error != nil || ds.DatasetType != "image" {
+				return InputError(fmt.Sprintf("知识库节点 %s（%s）引用的图片知识库不存在", search.Name, search.ID))
+			}
+			if source := search.ImageQuerySource; source != nil {
+				found = true
+				if s.fields != nil {
+					search.ImageAccess = s.fields[source.Field].images
+				} else {
+					search.ImageAccess, search.LoadQueryImages = images, load
+				}
+			}
+			continue
+		}
 		if reader, ok := node.(*file_read.Node); ok {
 			reader.Images, reader.LoadImages = nil, nil
 			if reader.AttachmentSource != nil && s.readers[reader.AttachmentSource.NodeID] != nil {
@@ -85,19 +109,22 @@ func (s sources) bindImages(db *gorm.DB, g *workflow.Graph, workspace string, im
 			continue
 		}
 		n.LoadImages = nil
-		n.PromptImages = s.prompts[n.ID].Images != nil
+		prompt := s.prompts[n.ID]
+		n.PromptImages = prompt.Images != nil || prompt.DatasetImages != nil
 		if n.Vision.Enable && n.Vision.Source != "" && !n.AcceptsImages() {
 			return InputError(fmt.Sprintf("节点 %s 的图片来源无效", n.ID))
 		}
 		if !n.AcceptsImages() {
 			continue
 		}
-		found = true
+		found = found || prompt.DatasetImages == nil
 		yes, err := provider.SupportsVision(db, workspace, n.ProviderConfig.ProviderID, n.ProviderConfig.ModelID)
 		if err != nil || !yes {
 			return InputError(fmt.Sprintf("节点 %s（%s）的模型未开启图片输入", n.Name, n.ID))
 		}
-		if reader := s.prompts[n.ID].Images; reader != nil {
+		if prompt.DatasetImages != nil {
+			n.LoadImages = prompt.DatasetImages.SelectedImages
+		} else if reader := prompt.Images; reader != nil {
 			n.LoadImages = reader.SelectedImages
 		} else if n.ImageSource != nil {
 			n.LoadImages = s.readers[n.ImageSource.NodeID].SelectedImages
@@ -108,7 +135,7 @@ func (s sources) bindImages(db *gorm.DB, g *workflow.Graph, workspace string, im
 		}
 	}
 	if !found && (images != nil || load != nil) {
-		return InputError("该工作流没有配置读取图片的文件读取节点")
+		return InputError("该工作流没有配置读取输入图片的节点")
 	}
 	return nil
 }

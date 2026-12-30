@@ -65,6 +65,10 @@ func (con *DatasetController) ShowProcessRule(c *gin.Context) {
 		response.Abort404(c)
 		return
 	}
+	if dataset.DatasetType == "image" {
+		response.Data(c, gin.H{"dataset": dataset, "process_rule": nil})
+		return
+	}
 	processRules, err := svc.GetDatasetProcessRule(dataset)
 	if err != nil {
 		response.Error(c, err)
@@ -177,6 +181,11 @@ func (con *DatasetController) Update(c *gin.Context) {
 		return
 	}
 
+	if dataset.ID == "" || dataset.WorkspaceId != c.Param("workspace_id") {
+		response.Abort404(c)
+		return
+	}
+
 	retrievalMethod := knowledge.RetrievalMethod{}
 	rmBytes, err := normalizeRetrievalModelIDs(dataset.WorkspaceId, request.RetrievalMethod)
 	if err != nil {
@@ -232,6 +241,10 @@ func (con *DatasetController) Destroy(c *gin.Context) {
 		return
 	}
 
+	if dataset.ID == "" || dataset.WorkspaceId != c.Param("workspace_id") {
+		response.Abort404(c)
+		return
+	}
 	err = svc.DeleteDataset(dataset)
 	if err != nil {
 		response.Error(c, err)

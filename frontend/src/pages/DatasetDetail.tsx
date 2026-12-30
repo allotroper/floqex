@@ -1,6 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
-import { useParams, Link, useNavigate } from 'react-router-dom'
+import { useParams, Link, Navigate, useNavigate } from 'react-router-dom'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
+import { datasetImages, type DatasetProfile } from '@/api/datasetImages'
+import ImageDatasetDetail from './ImageDatasetDetail'
+import ImageDatasetUpload from './image-dataset/ImageDatasetUpload'
 import { getApiErrorMessage } from '@/api/client'
 import type { UploadStorage } from '@/api/datasetUpload'
 import DatasetFileUpload from '@/components/DatasetFileUpload'
@@ -181,11 +184,44 @@ function renderRichContent(content: string) {
   return parts.length ? parts : <span className="hit-rich-text">{text}</span>
 }
 
-export default function DatasetDetail() {
+export default function DatasetDetail({ mode = 'detail' }: { mode?: 'detail' | 'upload' }) {
   const { workspaceId, datasetId } = useParams()
   const { currentId } = useWorkspace()
   if (!workspaceId || !datasetId || currentId !== workspaceId) return null
-  return <DatasetView key={`${workspaceId}/${datasetId}`} workspaceId={workspaceId} datasetId={datasetId} />
+  return <DatasetDetailRoute key={`${workspaceId}/${datasetId}/${mode}`} workspaceId={workspaceId} datasetId={datasetId} mode={mode} />
+}
+
+function DatasetDetailRoute({ workspaceId, datasetId, mode }: { workspaceId: string; datasetId: string; mode: 'detail' | 'upload' }) {
+  const [dataset, setDataset] = useState<DatasetProfile | null>(null)
+  const [error, setError] = useState('')
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    void datasetImages.getDataset(workspaceId, datasetId, controller.signal).then(({ data }) => {
+      if (controller.signal.aborted) return
+      const item = data.data?.dataset
+      if (item?.id !== datasetId || item.workspace_id !== workspaceId) throw new Error('无法确认知识库')
+      setDataset(item)
+    }).catch(err => {
+      if (!controller.signal.aborted) setError(getApiErrorMessage(err, '无法加载知识库'))
+    })
+    return () => controller.abort()
+  }, [workspaceId, datasetId, attempt])
+  if (!dataset) return <div className="page">
+    <Link className="back-link" to="/datasets">← 返回知识库</Link>
+    {error ? <>
+      <p role="alert" className="error-msg">{error}</p>
+      <button type="button" className="btn btn-secondary" onClick={() => { setError(''); setAttempt(value => value + 1) }}>重试</button>
+    </> : <p role="status">正在加载知识库…</p>}
+  </div>
+  if (mode === 'upload') {
+    return dataset.dataset_type === 'image'
+      ? <ImageDatasetUpload workspaceId={workspaceId} dataset={dataset} />
+      : <Navigate to={`/workspaces/${workspaceId}/datasets/${datasetId}`} replace />
+  }
+  return dataset.dataset_type === 'image'
+    ? <ImageDatasetDetail workspaceId={workspaceId} dataset={dataset} />
+    : <DatasetView workspaceId={workspaceId} datasetId={datasetId} />
 }
 
 function DatasetView({ workspaceId, datasetId }: { workspaceId: string; datasetId: string }) {

@@ -3,6 +3,10 @@ package knowledge_base
 import (
 	"context"
 	"strings"
+	"sync"
+
+	pb "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
+	"github.com/allotroper/floqex/api/app/services/attachments"
 
 	"github.com/allotroper/floqex/api/app/services/dataset"
 	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
@@ -14,6 +18,14 @@ import (
 
 type Node struct {
 	base.Node
+
+	DatasetType      string                                          `json:"dataset_type,omitempty"`
+	ImageQueryMode   string                                          `json:"image_query_mode,omitempty"`
+	ImageQuerySource *base.AttachmentSource                          `json:"image_query_source,omitempty"`
+	ImageAccess      *attachments.ImageAccess                        `json:"-"`
+	LoadQueryImages  func(context.Context) ([]*pb.ImageInput, error) `json:"-"`
+	selectionMu      sync.RWMutex
+	selectedImages   func(context.Context) ([]*pb.ImageInput, error)
 
 	DatabaseID      string                     `json:"database_id"`
 	RetrievalMethod *knowledge.RetrievalMethod `json:"retrieval_method,omitempty"`
@@ -107,6 +119,10 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 	finalCh := make(chan base.FinalResult, 1)
 	close(events)
 
+	node.selectionMu.Lock()
+	node.selectedImages = nil
+	node.selectionMu.Unlock()
+
 	go func() {
 		out := node.Outputs
 		if out == nil {
@@ -129,6 +145,15 @@ func (node *Node) Run(ctx context.Context) base.NodeRunResult {
 		}
 		if ds.ID == "" || node.WorkspaceID == "" || ds.WorkspaceId != node.WorkspaceID {
 			finalCh <- nodeutils.FailField(node.Inputs, out, "database_id", "知识库不存在")
+			return
+		}
+
+		if node.SearchesImages() != (ds.DatasetType == "image") {
+			finalCh <- nodeutils.FailField(node.Inputs, out, "database_id", "知识库类型与节点配置不一致，请重新选择知识库")
+			return
+		}
+		if node.SearchesImages() {
+			finalCh <- node.runImageSearch(ctx, out)
 			return
 		}
 

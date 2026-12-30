@@ -65,18 +65,24 @@ func Paginate(c *gin.Context, perPage int, workspaceID string, opts ListOptions)
 	rules := db.Table("core_dataset_process_rules").
 		Select("dataset_id, MAX(COALESCE(updated_at, created_at)) AS rule_at").
 		Group("dataset_id")
-	latest := models.LatestTimeSQL(db, "k.created_at", "k.updated_at", "docs.document_at", "docs.segment_at", "docs.indexed_at", "rules.rule_at")
+	images := db.Table("core_dataset_images AS i").
+		Select("i.dataset_id, COUNT(*) AS images, MAX(CASE WHEN i.enabled AND i.status = 'ready' THEN 1 ELSE 0 END) AS ready, MAX(i.updated_at) AS updated_at").
+		Where("i.workspace_id = ? AND i.deleted_at IS NULL", workspaceID).
+		Group("i.dataset_id")
+	latest := models.LatestTimeSQL(db, "k.created_at", "k.updated_at", "docs.document_at", "docs.segment_at", "docs.indexed_at", "rules.rule_at", "images.updated_at")
+	count := "CASE WHEN k.dataset_type = 'image' THEN COALESCE(images.images, 0) ELSE COALESCE(docs.documents, 0) END"
+	ready := "(CASE WHEN k.dataset_type = 'image' THEN COALESCE(images.ready, 0) ELSE COALESCE(docs.ready, 0) END) = 1"
 	rows := db.Table("core_datasets AS k").
-		Select(`k.*, u.name AS author_name, COALESCE(docs.documents, 0) AS documents,
-			COALESCE(docs.ready, 0) = 1 AS searchable, `+latest+" AS activity_at").
+		Select("k.*, u.name AS author_name, "+count+" AS documents, "+ready+" AS searchable, "+latest+" AS activity_at").
 		Joins("LEFT JOIN users AS u ON u.id = k.user_id").
 		Joins("LEFT JOIN (?) AS docs ON docs.dataset_id = k.id", content).
 		Joins("LEFT JOIN (?) AS rules ON rules.dataset_id = k.id", rules).
+		Joins("LEFT JOIN (?) AS images ON images.dataset_id = k.id", images).
 		Where("k.workspace_id = ?", workspaceID)
 
 	params := url.Values{}
 	if opts.Status != "" {
-		rows = rows.Where("(COALESCE(docs.ready, 0) = 1) = ?", opts.Status == "ready")
+		rows = rows.Where("("+ready+") = ?", opts.Status == "ready")
 		params.Set("status", opts.Status)
 	}
 	if opts.Search != "" {

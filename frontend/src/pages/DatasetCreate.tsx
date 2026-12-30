@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { useAuth } from '@/contexts/AuthContext'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useWorkspace } from '@/contexts/WorkspaceContext'
 import { getApiErrorMessage } from '@/api/client'
 import type { UploadStorage } from '@/api/datasetUpload'
@@ -20,6 +19,8 @@ import {
 } from '@/api/dataset'
 import { getModelTypeLabel } from '@/utils/modelTypeLabels'
 import { ProviderUpsertModal } from '@/plugins/provider-form'
+import ImageDatasetCreate from './ImageDatasetCreate'
+import './dataset-images.css'
 
 const PREVIEW_CACHE_SIZE = 5
 
@@ -60,20 +61,34 @@ const DEFAULT_RETRIEVAL_METHOD: RetrievalMethodPayload = {
 }
 
 export default function DatasetCreate() {
-  const { user } = useAuth()
+  const { search, hash } = useLocation()
   const { currentId, workspaces } = useWorkspace()
-  if (!currentId || !workspaces.some(space => space.id === currentId)) {
-    return (
-      <div className="page">
-        <h1>创建知识库</h1>
-        <p className="text-muted">请先从左上角选择工作空间</p>
-      </div>
-    )
+  const params = new URLSearchParams(search)
+  const type = params.get('type')
+  params.delete('type')
+  const returnTo = { pathname: '/datasets', search: params.size ? '?' + params : '', hash }
+
+  if (type !== 'document' && type !== 'image') {
+    return <Navigate to={returnTo} state={{ openCreate: true }} replace />
   }
-  return <DatasetCreateForm key={`${user?.id}:${currentId}`} currentId={currentId} />
+
+  return <div className="page">
+    <div className="page-header">
+      <Link to={returnTo} replace className="back-link">← 返回知识库</Link>
+      <h1>{type === 'image' ? '创建图片知识库' : '创建文档知识库'}</h1>
+    </div>
+    {!currentId || !workspaces.some(workspace => workspace.id === currentId)
+      ? <p className="text-muted">请先从左上角选择工作空间</p>
+      : type === 'image'
+        ? <ImageDatasetCreate key={`image:${currentId}`} workspaceId={currentId} returnTo={returnTo} />
+        : <DatasetCreateForm key={`document:${currentId}`} currentId={currentId} returnTo={returnTo} />}
+  </div>
 }
 
-function DatasetCreateForm({ currentId }: { currentId: string }) {
+function DatasetCreateForm({ currentId, returnTo }: {
+  currentId: string
+  returnTo: { pathname: string; search: string; hash: string }
+}) {
   const navigate = useNavigate()
   const [step, setStep] = useState<1 | 2 | 3>(1)
   const [error, setError] = useState('')
@@ -97,6 +112,7 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
   const [previewLoading, setPreviewLoading] = useState(false)
   const [saveLoading, setSaveLoading] = useState(false)
   const leftFormRef = useRef<HTMLDivElement>(null)
+  const stepsRef = useRef<HTMLOListElement>(null)
   const [leftFormHeight, setLeftFormHeight] = useState<number | null>(null)
   const pendingEmbeddingModelId = useRef<string | null>(null)
   const pendingRerankerModelId = useRef<string | null>(null)
@@ -283,6 +299,10 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
 
   useEffect(() => () => saveRequest.current?.abort(), [])
 
+  useEffect(() => {
+    if (step !== 1) stepsRef.current?.focus()
+  }, [step])
+
   const scrollToPreview = () => {
     if (window.matchMedia('(max-width: 900px)').matches) {
       previewPanel.current?.scrollIntoView({ block: 'nearest' })
@@ -347,7 +367,7 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
   }
 
   const handleSaveAndProcess = async () => {
-    if (!storage || ruleError || saveLoading || previewLoading) return
+    if (!storage || ruleError || saveRequest.current || previewLoading) return
     if (!embeddingModel || !embeddingProviderId) {
       setError('请先选择 Embedding 模型')
       return
@@ -377,6 +397,7 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
             : '',
         },
       }, controller.signal)
+      if (controller.signal.aborted) return
       const data = res.data.data
       if (res.data.status === 0 && data?.dataset?.id && data?.document?.id) {
         setCreatedDataset(data.dataset)
@@ -387,9 +408,12 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
         setError('未能确认创建结果，请返回知识库列表查看。')
       }
     } catch (err) {
-      setError(getApiErrorMessage(err, '创建知识库失败'))
+      if (!controller.signal.aborted) setError(getApiErrorMessage(err, '创建知识库失败'))
     } finally {
-      setSaveLoading(false)
+      saveRequest.current = null
+      if (!controller.signal.aborted) {
+        setSaveLoading(false)
+      }
     }
   }
 
@@ -419,19 +443,13 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
   }
 
   return (
-    <div className="page">
-      <div className="page-header">
-        <Link to="/datasets" className="back-link">
-          ← 返回知识库
-        </Link>
-        <h1>创建知识库</h1>
-        <p className="text-muted">
-          {step === 1 && '先上传一份文档，再设置分段和检索方式。'}
-          {step === 2 && '配置文本分段、索引与检索方式后保存并处理。'}
-          {step === 3 && '文档索引已提交，处理完成后可检索。'}
-        </p>
-      </div>
-      <ol className="kb-create-steps" aria-label="创建步骤">
+    <div>
+      <p className="text-muted">
+        {step === 1 && '先上传一份文档，再设置分段和检索方式。'}
+        {step === 2 && '配置文本分段、索引与检索方式后保存并处理。'}
+        {step === 3 && '文档索引已提交，处理完成后可检索。'}
+      </p>
+      <ol className="kb-create-steps" ref={stepsRef} tabIndex={-1} aria-label="创建步骤">
         {['上传文档', '分段与检索', '提交处理'].map((label, index) => (
           <li className="kb-step" key={label} aria-current={step === index + 1 ? 'step' : undefined}>
             <span className="kb-step-index">{index + 1}</span>
@@ -681,10 +699,11 @@ function DatasetCreateForm({ currentId }: { currentId: string }) {
           )}
 
           <div className="kb-step3-actions">
+            <Link className="btn btn-secondary" to={returnTo} replace>完成</Link>
             <button
               type="button"
               className="btn btn-primary kb-step3-btn-primary"
-              onClick={() => navigate(`/workspaces/${currentId}/datasets/${createdDataset.id}`)}
+              onClick={() => navigate(`/workspaces/${currentId}/datasets/${createdDataset.id}`, { replace: true })}
             >
               前往文档 →
             </button>

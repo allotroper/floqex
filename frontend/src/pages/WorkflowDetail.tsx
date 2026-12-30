@@ -24,6 +24,8 @@ import {
   promptReaderReferences,
   attachmentSourceOptions,
   isFileReaderDisabled,
+  imageQuerySourceOptions,
+  hasImageQueryInput,
   isFileInputType,
   updateWorkflowNode,
   hasAttachmentInput,
@@ -62,6 +64,7 @@ import ChatAttachments, { useDebugAttachmentAccess, useAttachmentDraft } from '@
 import Select from '@/components/Select'
 import type { GroupedSelectGroup } from '@/components/GroupedSelect'
 import KnowledgeBaseRetrievalSettings from '@/components/KnowledgeBaseRetrievalSettings'
+import KnowledgeBaseRetrievalParameters from '@/components/KnowledgeBaseRetrievalParameters'
 import WorkspaceGroupedModelSelect from '@/components/WorkspaceGroupedModelSelect'
 import MemoryManagement from '@/components/MemoryManagement'
 import CodeEditor from '@/components/CodeEditor'
@@ -687,7 +690,8 @@ function NodeEditorPanel({
 
   const upstreamNodes = getUpstreamNodes(graph, node.id)
   const readerReferences = node.slug === 'llm' ? promptReaderReferences(node.user_prompt)
-    .filter(ref => graph.nodes.find(source => source.id === ref.id)?.slug === 'file_read') : []
+    .filter(ref => graph.nodes.some(source => source.id === ref.id && (source.slug === 'file_read' ||
+      ref.field === 'images' && source.slug === 'knowledge_base' && source.dataset_type === 'image'))) : []
   const promptUsesImages = readerReferences.some(ref => ref.field === 'images')
   const userPromptReaders = node.slug === 'llm' ? fileReaderPromptNodes(graph, node.id) : []
   const userPromptNodes = new Map(upstreamNodes.map(source => [source.id, source]))
@@ -699,6 +703,7 @@ function NodeEditorPanel({
   const [dsPage, setDsPage] = useState(1)
   const [dsTotalPage, setDsTotalPage] = useState(1)
   const [dsLoading, setDsLoading] = useState(false)
+  const datasetSelection = useRef(0)
 
   const loadDatasets = useCallback(
     async (page: number, append: boolean) => {
@@ -757,6 +762,7 @@ function NodeEditorPanel({
               name: ds.name || fallbackName,
               workspace_id: ds.workspace_id || workspaceId,
               indexing_method: ds.indexing_method,
+              dataset_type: ds.dataset_type,
             },
             ...prev,
           ]
@@ -822,6 +828,13 @@ function NodeEditorPanel({
   const outputs = attachmentReaderOutputs(node)
   const isIntentRecognitionNode = slug === 'intent_recognition'
   const isKnowledgeBaseNode = slug === 'knowledge_base'
+  const isImageSearchNode = isKnowledgeBaseNode && node.dataset_type === 'image'
+  const queryByImage = isImageSearchNode && node.image_query_mode === 'image'
+  const imageSources = queryByImage ? imageQuerySourceOptions(graph, node.id) : []
+  const validImageSource = queryByImage && hasImageQueryInput(graph, node)
+  const imageRetrieval = (node.retrieval_method ?? {}) as {
+    top_k?: number; score_threshold_enable?: boolean; score_threshold?: number
+  }
   const isMemoryWriteNode = slug === 'memory_write'
   const isMemoryReadNode = slug === 'memory_read'
   const hasRetrievalSettings = isKnowledgeBaseNode || isMemoryReadNode
@@ -973,7 +986,10 @@ function NodeEditorPanel({
   const messageInputIndex = isOutputMessageNode ? inputs.findIndex(input => input.name === 'output') : -1
   const messageValue = inputs[messageInputIndex]?.value
   const compatibleInputs = isFileReadNode ? legacyReaderInputs(node) : undefined
-  const inputCount = compatibleInputs?.length ?? inputs.length - Number(messageInputIndex >= 0)
+  const inputCount = compatibleInputs?.length ?? (
+    inputs.filter((input, index) => index !== messageInputIndex && !(queryByImage && input.name === 'query')).length +
+    Number(queryByImage)
+  )
   const primaryOutputs = isFileReadNode ? outputs.filter(output => !isLegacyReaderOutput(output)) : outputs
   const hasDedicatedConfig = ['llm', 'intent_recognition', 'code', 'file_read', 'knowledge_base', 'memory_read', 'memory_write'].includes(slug)
   const fieldsSummary = (count: number) => count ? count + ' 个' : '未配置'
@@ -1162,42 +1178,60 @@ function NodeEditorPanel({
                 id="wf-database"
                 value={selectedDatabaseId}
                 placeholder="请选择知识库"
-                options={datasets.map((ds) => ({ value: ds.id, label: ds.name }))}
+                options={datasets.map(ds => ({ value: ds.id, label: ds.name,
+                  hint: ds.dataset_type === 'image' ? '图片知识库' : '文档知识库' }))}
                 hasMore={dsPage < dsTotalPage}
                 loadingMore={dsLoading}
                 onLoadMore={() => loadDatasets(dsPage + 1, true)}
                 onChange={async (val) => {
-                  if (!val) {
-                    onUpdate({
-                      database_id: '',
-                      retrieval_method: undefined,
-                    } as Partial<WorkflowNode>)
-                    return
-                  }
-                  if (!workspaceId) {
-                    setField('database_id', val)
-                    return
-                  }
-                  try {
-                    const { data } = await datasetApi.getProcessRule(workspaceId, val)
-                    const ds = data.data?.dataset as { retrieval_method?: unknown } | undefined
-                    const rm = ds?.retrieval_method
-                    const parsed = parseRetrievalMethodFromApi(
-                      rm,
-                      kbEmbedMeta,
-                      kbRerankMeta,
-                      DEFAULT_RETRIEVAL_METHOD,
-                    )
+                  const selection = ++datasetSelection.current
+                  const nextType = datasets.find(ds => ds.id === val)?.dataset_type ?? 'document'
+                  if (val && nextType === 'image') {
                     onUpdate({
                       database_id: val,
-                      retrieval_method: retrievalMethodPayloadToGoShape(parsed),
-                    } as Partial<WorkflowNode>)
+                      dataset_type: 'image',
+                      image_query_mode: node.image_query_mode ?? 'text',
+                      retrieval_method: isImageSearchNode ? node.retrieval_method : { top_k: 3 },
+                      outputs: { data: [{ name: 'image_results', type: 'array' }, { name: 'images', type: 'array' }] },
+                    })
+                    return
+                  }
+                  const update: Partial<WorkflowNode> = {
+                    database_id: val,
+                    dataset_type: val ? 'document' : undefined,
+                    image_query_mode: undefined,
+                    image_query_source: undefined,
+                    retrieval_method: undefined,
+                    ...(isImageSearchNode ? { outputs: { data: [
+                      { name: 'segment_results', type: 'array' }, { name: 'segment_text', type: 'string' },
+                    ] } } : {}),
+                  }
+                  onUpdate(update)
+                  if (!val || !workspaceId) return
+                  try {
+                    const { data } = await datasetApi.getProcessRule(workspaceId, val)
+                    if (selection !== datasetSelection.current) return
+                    const parsed = parseRetrievalMethodFromApi(
+                      data.data?.dataset.retrieval_method, kbEmbedMeta, kbRerankMeta, DEFAULT_RETRIEVAL_METHOD,
+                    )
+                    onUpdate({ retrieval_method: retrievalMethodPayloadToGoShape(parsed) })
                   } catch {
-                    setField('database_id', val)
+                    // Leave the retrieval settings available for manual configuration.
                   }
                 }}
               />
             </div>
+            {isImageSearchNode && (
+              <div className="form-group">
+                <label htmlFor="wf-image-query-mode">查询方式</label>
+                <Select id="wf-image-query-mode" value={node.image_query_mode ?? 'text'}
+                  options={[{ value: 'text', label: '文字搜图' }, { value: 'image', label: '图片搜图' }]}
+                  onChange={value => onUpdate({
+                    image_query_mode: value === 'image' ? 'image' : 'text',
+                    image_query_source: value === 'image' ? node.image_query_source : undefined,
+                  })} />
+              </div>
+            )}
           </NodeSettingsSection>
         )}
 
@@ -1284,7 +1318,26 @@ function NodeEditorPanel({
           <NodeSettingsSection title="检索设置" icon={Search} alwaysOpen={isMemoryReadNode}
             summary={isKnowledgeBaseNode && !selectedDatabaseId ? '等待选择知识库' : undefined}
             {...issueProps('retrieval_method')} invalidBody={failure?.field === 'retrieval_method'}>
-            {isMemoryReadNode || selectedDatabaseId ? (
+            {isImageSearchNode ? (
+              <div className="wf-kb-retrieval-popover wf-kb-retrieval-popover--inline"
+                role="group" aria-label="知识库检索设置">
+                <KnowledgeBaseRetrievalParameters
+                  value={{
+                    top_k: imageRetrieval.top_k ?? 3,
+                    score_threshold_enabled: imageRetrieval.score_threshold_enable ?? false,
+                    score_threshold: imageRetrieval.score_threshold ?? 0.5,
+                  }}
+                  thresholdStep={0.01}
+                  onChange={patch => setField('retrieval_method', {
+                    ...imageRetrieval,
+                    top_k: patch.top_k ?? imageRetrieval.top_k ?? 3,
+                    score_threshold_enable: patch.score_threshold_enabled ?? imageRetrieval.score_threshold_enable ?? false,
+                    score_threshold: patch.score_threshold ?? imageRetrieval.score_threshold ?? 0.5,
+                  })}
+                />
+                <p className="ci-hint">下游模型引用原图（images）时，Top K 最大为 4。</p>
+              </div>
+            ) : isMemoryReadNode || selectedDatabaseId ? (
               <KnowledgeBaseRetrievalSettings
                 workspaceId={workspaceId}
                 databaseId={selectedDatabaseId}
@@ -1349,20 +1402,37 @@ function NodeEditorPanel({
 
         {(!(isFileReadNode || isOutputMessageNode) || inputCount > 0) &&
           <NodeSettingsSection title={isFileReadNode ? '旧版筛选参数' : isOutputMessageNode ? '其他输入参数' : '输入参数'}
-            icon={Brackets} alwaysOpen={!hasDedicatedConfig && !isOutputMessageNode}
+            icon={Brackets} alwaysOpen={queryByImage || (!hasDedicatedConfig && !isOutputMessageNode)}
             summary={fieldsSummary(inputCount)}
             {...(isOutputMessageNode ? issueProps(...inputs.flatMap((input, i) => (
               i === messageInputIndex ? [] : ['inputs.' + input.name]
-            ))) : issueProps('inputs'))}
+            ))) : issueProps('inputs', ...(queryByImage ? ['image_query_source'] : [])))}
             add={isFileReadNode || isOutputMessageNode ? undefined : { label: '添加输入参数', run: addInput }}>
           {!inputCount && (
             <p className="text-muted wf-editor-empty">暂无输入参数</p>
+          )}
+          {queryByImage && (
+            <div className="wf-editor-param-card" {...fieldProps('image_query_source')}>
+              <div className="wf-editor-param-row">
+                <input type="text" aria-label="输入参数名" value="file" readOnly className="wf-editor-readonly" />
+                <span className="wf-editor-fixed-type wf-param-type">文件</span>
+                <span className="wf-editor-builtin-badge" title="内置参数，不可删除">内置</span>
+              </div>
+              <div className="wf-editor-param-value">
+                <AttachmentSourceSelect label="输入参数 file 的值"
+                  source={validImageSource ? node.image_query_source : undefined}
+                  options={imageSources} placeholder="请选择开始节点的单文件参数"
+                  emptyMessage="请连接开始节点并添加单文件参数"
+                  onChange={image_query_source => onUpdate({ image_query_source })} />
+              </div>
+            </div>
           )}
           {compatibleInputs?.some(input => input.name === 'ordinal') && (
             <p className="wf-editor-empty">ordinal 按上传顺序选择附件，从 1 开始。选择图片时，留空或填 0 表示读取全部图片。</p>
           )}
           {inputs.map((inp, i) => {
-            if (i === messageInputIndex || compatibleInputs && !compatibleInputs.includes(inp)) return null
+            if (i === messageInputIndex || queryByImage && inp.name === 'query' ||
+              compatibleInputs && !compatibleInputs.includes(inp)) return null
             const isStart = slug === 'start'
             const isFile = isStart && isFileInputType(inp.type)
             const isBuiltIn = isFileReadNode || (!isFile && builtInInputNames.has(inp.name) &&
@@ -1508,7 +1578,7 @@ function NodeEditorPanel({
         {!isStartNode && !isIntentRecognitionNode && !isOutputMessageNode && (
         <NodeSettingsSection title="输出参数" icon={Braces} summary={fieldsSummary(primaryOutputs.length)}
           {...(isFileReadNode ? issueProps('outputs.text', 'outputs.images') : issueProps('outputs'))}
-          add={isCodeNode || isFileReadNode ? undefined : { label: '添加输出参数', run: addOutput }}>
+          add={isCodeNode || isFileReadNode || isImageSearchNode ? undefined : { label: '添加输出参数', run: addOutput }}>
           {isCodeNode && (
             <p className="text-muted wf-editor-empty" style={{ fontSize: '0.75rem' }}>
               根据代码 return 语句自动解析字段名，请选择实际返回类型
@@ -1518,7 +1588,7 @@ function NodeEditorPanel({
             <p className="text-muted wf-editor-empty">暂无输出参数</p>
           )}
           {primaryOutputs.map((out, i) => {
-            const isBuiltIn = isFileReadNode || builtInOutputNames.has(out.name)
+            const isBuiltIn = isFileReadNode || isImageSearchNode || builtInOutputNames.has(out.name)
             const isAutoDetected = isCodeNode
             const isReadOnly = isBuiltIn || isAutoDetected
             return (

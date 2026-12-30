@@ -9,8 +9,18 @@ import (
 	"github.com/allotroper/floqex/api/library/deepcore/knowledge"
 )
 
+const (
+	DatasetTypeDocument = "document"
+	DatasetTypeImage    = "image"
+)
+
 type CoreDataset struct {
 	models.BaseModel
+
+	DatasetType             string `gorm:"not null;default:document" json:"dataset_type"`
+	ImageProviderID         string `gorm:"not null;default:''" json:"image_provider_id,omitempty"`
+	ImageModelID            string `gorm:"not null;default:''" json:"image_model_id,omitempty"`
+	ImageProfileFingerprint string `gorm:"not null;default:''" json:"-"`
 
 	WorkspaceId     string           `json:"workspace_id"`
 	UserId          string           `json:"user_id"`

@@ -13,6 +13,7 @@ import (
 	"github.com/allotroper/floqex/api/app/define"
 	"github.com/allotroper/floqex/api/app/models/core_provider"
 	"github.com/allotroper/floqex/api/app/models/core_provider_model"
+	dataset "github.com/allotroper/floqex/api/app/rpc/pb/client/dataset"
 	inference "github.com/allotroper/floqex/api/app/rpc/pb/client/inference"
 	rpc "github.com/allotroper/floqex/api/library/grpc"
 	"google.golang.org/grpc"
@@ -58,11 +59,14 @@ func (s *connectionStub) ChatGenerateWorker(ctx context.Context, req *inference.
 	return nil, status.Error(code[req.Model], "fixture-key")
 }
 
-func setupRPC(t *testing.T) *connectionStub {
+func setupRPC(t *testing.T, retrieval ...dataset.DatasetServiceServer) *connectionStub {
 	t.Helper()
 	stub := &connectionStub{calls: make(chan *inference.ChatGenerateWorkerRequest, 32), canceled: make(chan struct{})}
 	server := grpc.NewServer(grpc.WaitForHandlers(true))
 	inference.RegisterInferenceServiceServer(server, stub)
+	for _, service := range retrieval {
+		dataset.RegisterDatasetServiceServer(server, service)
+	}
 	listener := bufconn.Listen(1024 * 1024)
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); _ = server.Serve(listener) }()
@@ -81,7 +85,7 @@ func TestProviderConnection(t *testing.T) {
 	r := setup(t)
 	stub := setupRPC(t)
 	var p core_provider.CoreProvider
-	for _, protocol := range []string{"gemini", "anthropic", "openai-responses", "openai"} {
+	for _, protocol := range []string{"gemini", "anthropic", "openai-responses", "dashscope", "openai"} {
 		call(t, r, "POST", providers, payload(protocol, host, "fixture-key", `,"models":[`+llm+`]`), 201, &p)
 		path := providers + "/" + p.ID + "/models/" + p.Models[0].ID + "/test"
 		var result map[string]int64

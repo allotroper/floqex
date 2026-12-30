@@ -18,6 +18,7 @@ export interface GroupedSelectFooterAction {
 }
 
 interface GroupedSelectProps {
+  'aria-labelledby'?: string
   value: string
   onChange: (value: string) => void
   groups: GroupedSelectGroup[]
@@ -28,6 +29,7 @@ interface GroupedSelectProps {
 }
 
 export default function GroupedSelect({
+  'aria-labelledby': labelledBy,
   value,
   onChange,
   groups,
@@ -90,6 +92,7 @@ export default function GroupedSelect({
           if (!isDisabled) setOpen((prev) => !prev)
         }}
         aria-haspopup="listbox"
+        aria-labelledby={labelledBy}
         aria-expanded={open}
         disabled={isDisabled}
       >

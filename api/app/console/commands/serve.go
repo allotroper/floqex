@@ -1,6 +1,9 @@
 package commands
 
 import (
+	"context"
+
+	"github.com/allotroper/floqex/api/app/services/dataset"
 	"github.com/allotroper/floqex/api/core"
 	"github.com/allotroper/floqex/api/library/config"
 	"github.com/allotroper/floqex/api/library/console"
@@ -26,6 +29,10 @@ func runWeb(cmd *cobra.Command, args []string) {
 
 	core.SetupRoute(router)
 	grpc.SetupGrpcServer()
+
+	ctx, cancel := context.WithCancel(cmd.Context())
+	defer cancel()
+	go dataset.RunImageIndexWorker(ctx)
 
 	err := router.Run(":" + config.Get("app.port"))
 	if err != nil {

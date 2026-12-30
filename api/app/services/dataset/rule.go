@@ -12,6 +12,9 @@ import (
 )
 
 func GetDatasetProcessRule(dataset core_dataset.CoreDataset) (core_dataset_process_rule.CoreDatasetProcessRule, error) {
+	if dataset.DatasetType == core_dataset.DatasetTypeImage {
+		return core_dataset_process_rule.CoreDatasetProcessRule{}, exceptions.ErrInvalidArgument
+	}
 	if dataset.ID == "" {
 		return core_dataset_process_rule.CoreDatasetProcessRule{}, exceptions.ErrCoreDatasetNotFound
 	}
@@ -39,6 +42,9 @@ func normalizeProcessRule(rule *knowledge.ProcessRule) error {
 }
 
 func UpdateDatasetProcessRule(dataset core_dataset.CoreDataset, processRule knowledge.ProcessRule) error {
+	if dataset.DatasetType == core_dataset.DatasetTypeImage {
+		return exceptions.ErrInvalidArgument
+	}
 	if dataset.ID == "" {
 		return exceptions.ErrCoreDatasetNotFound
 	}

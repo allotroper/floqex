@@ -39,6 +39,21 @@ import (
 func setupTemplateRPC(t *testing.T, unary func(req, resp any) error) *inferenceStub {
 	t.Helper()
 	stub := setupInference(t, "openai")
+	wrapWorkflowUnary(t, unary)
+	if err := database.DB.AutoMigrate(&core_dataset.CoreDataset{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.DB.Create(&core_dataset.CoreDataset{
+		BaseModel: models.BaseModel{ID: "63"}, WorkspaceId: "42", Model: new("test-model"),
+		RetrievalMethod: new(json.RawMessage(`{"search_method":"semantic_search"}`)),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	return stub
+}
+
+func wrapWorkflowUnary(t *testing.T, unary func(req, resp any) error) {
+	t.Helper()
 	old := rpc.Connection
 	conn, err := grpc.NewClient("passthrough:///workflow", grpc.WithTransportCredentials(insecure.NewCredentials()),
 		grpc.WithUnaryInterceptor(func(_ context.Context, _ string, req, resp any, _ *grpc.ClientConn, _ grpc.UnaryInvoker, _ ...grpc.CallOption) error {
@@ -52,16 +67,6 @@ func setupTemplateRPC(t *testing.T, unary func(req, resp any) error) *inferenceS
 	}
 	rpc.Connection = conn
 	t.Cleanup(func() { conn.Close(); rpc.Connection = old })
-	if err := database.DB.AutoMigrate(&core_dataset.CoreDataset{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := database.DB.Create(&core_dataset.CoreDataset{
-		BaseModel: models.BaseModel{ID: "63"}, WorkspaceId: "42", Model: new("test-model"),
-		RetrievalMethod: new(json.RawMessage(`{"search_method":"semantic_search"}`)),
-	}).Error; err != nil {
-		t.Fatal(err)
-	}
-	return stub
 }
 
 func runTemplate(t *testing.T, graph *workflow.Graph, rc workflow.RunContext, text, conversation string) workflow.RunResult {

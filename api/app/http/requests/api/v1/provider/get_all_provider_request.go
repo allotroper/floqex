@@ -1,11 +1,13 @@
 package provider
 
 import (
+	"strings"
+
 	"github.com/gin-gonic/gin"
 	"github.com/thedevsaddam/govalidator"
 
 	"github.com/allotroper/floqex/api/app/http/requests"
-	"github.com/allotroper/floqex/api/library/deepcore/model_provider/constant"
+	"github.com/allotroper/floqex/api/library/deepcore/model_provider"
 )
 
 type GetAllProviderRequest struct {
@@ -17,7 +19,7 @@ func GetAllProvider(data interface{}, c *gin.Context) map[string][]string {
 
 	rules := govalidator.MapData{
 		"workspace_id": []string{"required", "snowflake"},
-		"model_type":   []string{"in:" + constant.LLM + "," + constant.TextEmbedding + "," + constant.Reranker},
+		"model_type":   []string{"in:" + strings.Join(model_provider.ProviderTypes(), ",")},
 	}
 	messages := govalidator.MapData{
 		"workspace_id": []string{
@@ -25,7 +27,7 @@ func GetAllProvider(data interface{}, c *gin.Context) map[string][]string {
 			"snowflake:工作空间 ID 格式无效",
 		},
 		"model_type": []string{
-			"in:model_type 仅支持 llm、text-embedding 或 reranker",
+			"in:模型类型无效",
 		},
 	}
 	return requests.Validation(data, rules, messages)

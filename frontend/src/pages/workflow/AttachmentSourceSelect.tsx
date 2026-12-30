@@ -10,12 +10,13 @@ interface Props {
   options: { node: WorkflowNode; fields: WorkflowNodeInput[] }[]
   onChange: (value: WorkflowAttachmentSource) => void
   disabled?: boolean
+  label?: string
   placeholder?: string
   emptyMessage?: string
 }
 
 export default function AttachmentSourceSelect({
-  source, options, onChange, disabled, placeholder, emptyMessage = '暂无可选上游节点',
+  source, options, onChange, disabled, label = '附件来源', placeholder, emptyMessage = '暂无可选上游节点',
 }: Props) {
   const id = useId()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -135,7 +136,7 @@ export default function AttachmentSourceSelect({
   }, [id, expanded, active, stage, count])
 
   return <div className={disabled ? 'tf-select tf-select--disabled' : 'tf-select'}>
-    <button ref={trigger} type="button" role="combobox" aria-label="附件来源"
+    <button ref={trigger} type="button" role="combobox" aria-label={label}
       disabled={disabled} aria-expanded={expanded} aria-controls={expanded ? id : undefined}
       aria-activedescendant={expanded && active >= 0 && active < count ? id + '-' + active : undefined}
       className={'tf-select-trigger' + (expanded ? ' tf-select-trigger--open' : '')}

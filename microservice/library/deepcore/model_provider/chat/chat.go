@@ -46,8 +46,11 @@ type protocol struct {
 	decode  func(*output, []byte, bool) (bool, error)
 }
 
+const dashscopeProtocolName = "DashScope"
+
 var protocols = map[string]protocol{
 	"openai":           {"OpenAI Chat Completions", completionsRequest, decodeCompletions},
+	"dashscope":        {dashscopeProtocolName, dashscopeCompletionsRequest, decodeCompletions},
 	"openai-responses": {"OpenAI Responses", responsesRequest, decodeResponses},
 	"anthropic":        {"Anthropic Messages", messagesRequest, decodeMessages},
 	"gemini":           {"Gemini API", geminiRequest, decodeGemini},
@@ -215,6 +218,9 @@ func (p protocol) generate(ctx context.Context, raw base.ChatGenerateInput, stre
 	if err != nil {
 		return "", "", err
 	}
+	// DashScope requires SSE for thinking-enabled models. Aggregate it
+	// internally for callers using the unary API.
+	stream = stream || p.name == dashscopeProtocolName && i.thinking()
 	body, err := p.open(ctx, i, stream, nil)
 	if err != nil {
 		return "", "", err

@@ -146,6 +146,13 @@ func GenerateRoundWithPreviews(ctx context.Context, provider string, raw base.Ch
 		return Turn{}, ErrRoundInput
 	}
 	stream := onText != nil
+	if provider == "dashscope" {
+		provider = "openai"
+		if !stream && i.thinking() {
+			stream = true
+			onText = func(string) error { return nil }
+		}
+	}
 	body, err := p.open(ctx, i, stream, func(body object) {
 		addRound(provider, body, tools, history)
 	})

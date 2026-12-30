@@ -106,7 +106,7 @@ func TestProviderProtocols(t *testing.T) {
 	for kind, field := range map[string]string{"credential": "host", "model": "model_type"} {
 		var plates map[string]map[string][]string
 		call(t, r, "GET", "/plates/"+kind, "", 200, &plates)
-		if len(plates) != len(protocols) {
+		if len(plates) != len(protocols)+1 || len(plates["dashscope"][field]) != 1 {
 			t.Fatalf("%s has %d protocols", kind, len(plates))
 		}
 		for _, protocol := range protocols {

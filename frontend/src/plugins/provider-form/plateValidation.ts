@@ -31,6 +31,13 @@ export function validateKey(raw: string, canReuse: boolean): string | null {
   return null
 }
 
+export function supportsModelDrafts(protocol: ProviderProtocol, models: ProviderModelInput[]) {
+  return models.every(model => {
+    const configured = model.model_name.trim() || model.supports_vision === true || model.dimension !== undefined
+    return !configured || protocol.modelTypes.some(type => type === model.model_type)
+  })
+}
+
 export function validateModels(models: ProviderModelInput[], protocol: ProviderProtocol) {
   const seen = new Set<string>()
   for (const [index, model] of models.entries()) {
@@ -44,6 +51,13 @@ export function validateModels(models: ProviderModelInput[], protocol: ProviderP
       }
     }
     if (!protocol.modelTypes.some((t) => t === type)) return `模型 ${index + 1} 的类型与协议不匹配`
+    if (type === 'multimodal-embedding') {
+      const dimension = model.dimension ?? 2560
+      if (!Number.isInteger(dimension) || dimension < 1 || dimension > 4096) return '向量维度须为 1 至 4096 的整数'
+      if (name === 'qwen3-vl-embedding' && ![256, 512, 768, 1024, 1536, 2048, 2560].includes(dimension)) {
+        return 'qwen3-vl-embedding 支持 256、512、768、1024、1536、2048 或 2560 维'
+      }
+    }
     const id = `${type}:${name}`
     if (seen.has(id)) return `模型 ${index + 1} 与已有配置重复，请修改名称或类型`
     seen.add(id)

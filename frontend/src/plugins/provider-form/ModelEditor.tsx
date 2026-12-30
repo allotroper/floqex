@@ -8,16 +8,25 @@ import { getModelTypeLabel } from '@/utils/modelTypeLabels'
 export interface ModelRow extends ProviderModelInput {
   id?: string
   is_available?: boolean
+  configs?: Record<string, unknown>
+}
+
+export function modelDimension(row: ModelRow) {
+  return row.dimension ?? (typeof row.configs?.dimension === 'number' ? row.configs.dimension : 2560)
 }
 
 export function modelInput(row: ModelRow): ProviderModelInput {
-  return { model_name: row.model_name.trim(), model_type: row.model_type,
-    supports_vision: row.model_type === 'llm' && row.supports_vision === true }
+  return {
+    model_name: row.model_name.trim(), model_type: row.model_type,
+    supports_vision: row.model_type === 'llm' && row.supports_vision === true,
+    ...(row.model_type === 'multimodal-embedding' && { dimension: modelDimension(row) }),
+  }
 }
 
 export function sameModel(row: ModelRow, saved: ModelRow) {
   return saved.model_type === row.model_type && saved.model_name === row.model_name &&
-    saved.is_available === row.is_available && !!saved.supports_vision === !!row.supports_vision
+    saved.is_available === row.is_available && !!saved.supports_vision === !!row.supports_vision &&
+    (row.model_type !== 'multimodal-embedding' || modelDimension(saved) === modelDimension(row))
 }
 
 interface ModelEditorProps {
@@ -34,6 +43,7 @@ export default function ModelEditor({
   rows, protocol, initialType = 'llm', optional, onChange, onRemove, renderFooter,
 }: ModelEditorProps) {
   const prefix = useId()
+  const rowType = protocol.modelTypes.includes(initialType) ? initialType : protocol.modelTypes[0]
 
   const update = (index: number, next: Partial<ModelRow>) =>
     onChange(rows.map((row, i) => (i === index ? { ...row, ...next } : row)))
@@ -47,7 +57,7 @@ export default function ModelEditor({
           className="btn-add-model"
           title="增加模型"
           aria-label="增加模型"
-          onClick={() => onChange([...rows, { model_name: '', model_type: initialType }])}
+          onClick={() => onChange([...rows, { model_name: '', model_type: rowType }])}
         >
           <Plus size={17} aria-hidden />
         </button>
@@ -102,6 +112,12 @@ export default function ModelEditor({
                   onChange={(event) => update(index, { model_name: event.target.value })}
                 />
               </div>
+              {row.model_type === 'multimodal-embedding' && <div className="form-group">
+                <label htmlFor={`${id}-dimension`}>向量维度</label>
+                <input id={`${id}-dimension`} type="number" min={1} max={4096} step={1}
+                  value={Number.isNaN(modelDimension(row)) ? '' : modelDimension(row)}
+                  onChange={(event) => update(index, { dimension: event.target.valueAsNumber })} />
+              </div>}
               <div className="form-group">
                 <label htmlFor={`${id}-type`}>模型类型</label>
                 <Select

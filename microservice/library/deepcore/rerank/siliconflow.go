@@ -2,9 +2,12 @@ package rerank
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strings"
@@ -16,9 +19,10 @@ import (
 const defaultRerankHost = "https://api.siliconflow.cn/v1"
 
 type Client struct {
-	Host       string
-	SecretKey  string
-	HTTPClient *http.Client
+	Host            string
+	SecretKey       string
+	HTTPClient      *http.Client
+	nativeDashScope bool
 }
 
 type request struct {
@@ -35,6 +39,7 @@ type result struct {
 }
 
 type response struct {
+	Code    string   `json:"code"`
 	Results []result `json:"results"`
 	Output  struct {
 		Results []result `json:"results"`
@@ -50,19 +55,24 @@ func NewClient(host, secretKey string) *Client {
 		Host:      strings.TrimRight(h, "/"),
 		SecretKey: strings.TrimSpace(secretKey),
 		HTTPClient: &http.Client{
-			Timeout: 20 * time.Second,
+			Timeout:       20 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 }
 
 func (c *Client) RerankDocuments(query string, docs []document.Document, model string, topN int) ([]document.Document, error) {
+	return c.RerankDocumentsContext(context.Background(), query, docs, model, topN)
+}
+
+func (c *Client) RerankDocumentsContext(ctx context.Context, query string, docs []document.Document, model string, topN int) ([]document.Document, error) {
 	if strings.TrimSpace(query) == "" {
 		return nil, errors.New("query is required")
 	}
 	if strings.TrimSpace(model) == "" {
 		return nil, errors.New("rerank model is required")
 	}
-	if strings.TrimSpace(c.SecretKey) == "" {
+	if strings.TrimSpace(c.SecretKey) == "" || strings.ContainsAny(c.SecretKey, "\r\n") {
 		return nil, errors.New("rerank secret key is required")
 	}
 	if len(docs) == 0 {
@@ -85,12 +95,20 @@ func (c *Client) RerankDocuments(query string, docs []document.Document, model s
 		TopN:            topN,
 		ReturnDocuments: false,
 	}
-	body, err := json.Marshal(reqBody)
+	var (
+		payload  any = reqBody
+		endpoint     = c.Host + "/rerank"
+	)
+	if c.nativeDashScope {
+		endpoint = c.Host
+		payload = dashScopeRequest(reqBody)
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, c.Host+"/rerank", bytes.NewBuffer(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -99,7 +117,10 @@ func (c *Client) RerankDocuments(query string, docs []document.Document, model s
 
 	resp, err := c.HTTPClient.Do(req)
 	if err != nil {
-		return nil, err
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("rerank request failed")
 	}
 	defer resp.Body.Close()
 
@@ -108,8 +129,13 @@ func (c *Client) RerankDocuments(query string, docs []document.Document, model s
 	}
 
 	var rerankResp response
-	if err = json.NewDecoder(resp.Body).Decode(&rerankResp); err != nil {
-		return nil, err
+	const maxResponseBytes = 2 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil || len(raw) > maxResponseBytes || json.Unmarshal(raw, &rerankResp) != nil || rerankResp.Code != "" {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, errors.New("invalid rerank response")
 	}
 
 	results := rerankResp.Results
@@ -121,10 +147,13 @@ func (c *Client) RerankDocuments(query string, docs []document.Document, model s
 	}
 
 	ranked := make([]document.Document, 0, len(results))
+	seen := make(map[int]bool, len(results))
 	for _, item := range results {
-		if item.Index == nil || *item.Index < 0 || *item.Index >= len(docs) || item.RelevanceScore == nil {
+		if item.Index == nil || *item.Index < 0 || *item.Index >= len(docs) || item.RelevanceScore == nil ||
+			seen[*item.Index] || math.IsNaN(float64(*item.RelevanceScore)) || math.IsInf(float64(*item.RelevanceScore), 0) {
 			return nil, errors.New("rerank result has an invalid index or relevance score")
 		}
+		seen[*item.Index] = true
 		doc := docs[*item.Index]
 		doc.MetaData.Score = item.RelevanceScore
 		ranked = append(ranked, doc)

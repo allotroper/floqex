@@ -226,13 +226,14 @@
 }
 
 .resource-icon[data-agent-mode='workflow'],
-.resource-dialog [data-agent-mode='workflow'] {
+.resource-dialog .resource-type-card__icon[data-tone='teal'] {
   color: #087b93;
 }
 
-[data-theme='dark'] [data-agent-mode='workflow'] { color: #5ed5e6; }
+[data-theme='dark'] [data-agent-mode='workflow'],
+[data-theme='dark'] .resource-dialog .resource-type-card__icon[data-tone='teal'] { color: #5ed5e6; }
 
-.resource-dialog .agent-type-card__icon[data-agent-mode='workflow'] {
+.resource-dialog .resource-type-card__icon[data-tone='teal'] {
   background: color-mix(in srgb, currentColor 11%, transparent);
   border-color: color-mix(in srgb, currentColor 24%, transparent);
 }
@@ -322,24 +323,24 @@ dialog.resource-dialog {
 .resource-dialog::backdrop { background: rgb(17 15 43 / 42%); }
 .resource-dialog form { padding: 26px; }
 .resource-dialog .modal-close { padding: 8px; line-height: 0; }
-.resource-dialog .agent-type-card { position: relative; }
-.resource-dialog .agent-type-card input {
+.resource-dialog .resource-type-card { position: relative; }
+.resource-dialog .resource-type-card input {
   position: absolute;
   top: 14px;
   right: 14px;
   margin: 0;
   accent-color: var(--color-accent);
 }
-.resource-dialog .agent-type-card--disabled { opacity: .75; }
-.resource-dialog .agent-type-card__title { display: block; }
-.resource-dialog .agent-type-card__subtitle {
+.resource-dialog .resource-type-card--disabled { opacity: .75; }
+.resource-dialog .resource-type-card__title { display: block; }
+.resource-dialog .resource-type-card__subtitle {
   display: block;
   line-height: 1.6;
   word-break: keep-all;
   overflow-wrap: anywhere;
   text-wrap: balance;
 }
-.resource-dialog .agent-type-card__icon { width: 40px; height: 40px; }
+.resource-dialog .resource-type-card__icon { width: 40px; height: 40px; }
 
 .agent-templates {
   margin: 1.25rem 0 0;
@@ -406,11 +407,11 @@ dialog.resource-dialog {
   .resource-list .pagination { justify-content: center; gap: 6px; font-size: 12px; }
   .resource-list .pagination button { flex: none; padding: 7px 10px; font-size: 12px; }
   .resource-dialog form { padding: 20px; }
-  .resource-dialog .agent-type-grid { grid-template-columns: 1fr; gap: 10px; }
-  .resource-dialog .agent-type-card { flex-direction: row; align-items: center; padding: 12px 32px 12px 12px; }
-  .resource-dialog .agent-type-card__icon { flex: none; }
-  .resource-dialog .agent-type-card__title { font-size: 14px; margin-bottom: 0; }
-  .resource-dialog .agent-create-form__input { font-size: 16px; }
+  .resource-dialog .resource-type-grid { grid-template-columns: 1fr; gap: 10px; }
+  .resource-dialog .resource-type-card { flex-direction: row; align-items: center; padding: 12px 32px 12px 12px; }
+  .resource-dialog .resource-type-card__icon { flex: none; }
+  .resource-dialog .resource-type-card__title { font-size: 14px; margin-bottom: 0; }
+  .resource-dialog .resource-create-form__input { font-size: 16px; }
 }
 
 @media (max-width: 460px) {

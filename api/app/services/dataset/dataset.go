@@ -116,6 +116,9 @@ func recordContentDeletion(tx *gorm.DB, dataset core_dataset.CoreDataset) error 
 }
 
 func ValidateDatasetSetting(dataset core_dataset.CoreDataset) error {
+	if dataset.DatasetType == core_dataset.DatasetTypeImage {
+		return exceptions.ErrInvalidArgument
+	}
 	if dataset.IndexingMethod != store.IndexingMethodExpensive {
 		return nil
 	}
@@ -148,7 +151,7 @@ func ValidateDatasetSetting(dataset core_dataset.CoreDataset) error {
 		if dataset.Provider == "" {
 			return errors.New("provider is empty")
 		}
-		modelType = model.BelongToType(*dataset.Model)
+		modelType = constant.TextEmbedding
 		providerName = dataset.Provider
 		modelName = *dataset.Model
 	}
@@ -160,6 +163,10 @@ func ValidateDatasetSetting(dataset core_dataset.CoreDataset) error {
 func DeleteDataset(dataset core_dataset.CoreDataset) error {
 	if dataset.ID == "" {
 		return exceptions.ErrCoreDatasetNotFound
+	}
+
+	if dataset.DatasetType == core_dataset.DatasetTypeImage {
+		return deleteImageDataset(context.Background(), dataset)
 	}
 
 	var collectionName string
@@ -248,6 +255,10 @@ func UpdateRetrievalMethod(
 	dataset core_dataset.CoreDataset,
 	retrievalMethod knowledge.RetrievalMethod,
 	indexingMethod string, provider string, embeddingModel string) error {
+	if dataset.DatasetType == core_dataset.DatasetTypeImage {
+		return exceptions.ErrInvalidArgument
+	}
+
 	if dataset.ID == "" {
 		return exceptions.ErrInvalidArgument
 	}

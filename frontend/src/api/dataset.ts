@@ -144,6 +144,7 @@ export interface DocumentSegmentsData {
 
 export interface DatasetProcessRuleResponse {
   dataset: {
+    dataset_type?: 'document' | 'image'
     id: string
     workspace_id: string
     name: string

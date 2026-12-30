@@ -27,6 +27,12 @@ type DatasetServiceClient interface {
 	WriteSegment(ctx context.Context, in *WriteSegmentRequest, opts ...grpc.CallOption) (*WriteSegmentResponse, error)
 	DeleteSegmentNodes(ctx context.Context, in *DeleteSegmentNodesRequest, opts ...grpc.CallOption) (*DeleteSegmentNodesResponse, error)
 	DeleteDatasetCollection(ctx context.Context, in *DeleteDatasetCollectionRequest, opts ...grpc.CallOption) (*DeleteDatasetCollectionResponse, error)
+	IndexImage(ctx context.Context, in *IndexImageRequest, opts ...grpc.CallOption) (*IndexImageResponse, error)
+	SearchImages(ctx context.Context, in *SearchImagesRequest, opts ...grpc.CallOption) (*SearchImagesResponse, error)
+	DeleteImages(ctx context.Context, in *DeleteImagesRequest, opts ...grpc.CallOption) (*DeleteImagesResponse, error)
+	ProbeImageEmbedding(ctx context.Context, in *ProbeImageEmbeddingRequest, opts ...grpc.CallOption) (*ProbeImageEmbeddingResponse, error)
+	ProbeMultimodalRerank(ctx context.Context, in *ProbeMultimodalRerankRequest, opts ...grpc.CallOption) (*ProbeMultimodalRerankResponse, error)
+	ProbeTextRetrieval(ctx context.Context, in *ProbeTextRetrievalRequest, opts ...grpc.CallOption) (*ProbeTextRetrievalResponse, error)
 }
 
 type datasetServiceClient struct {
@@ -82,6 +88,60 @@ func (c *datasetServiceClient) DeleteDatasetCollection(ctx context.Context, in *
 	return out, nil
 }
 
+func (c *datasetServiceClient) IndexImage(ctx context.Context, in *IndexImageRequest, opts ...grpc.CallOption) (*IndexImageResponse, error) {
+	out := new(IndexImageResponse)
+	err := c.cc.Invoke(ctx, "/dataset.DatasetService/IndexImage", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *datasetServiceClient) SearchImages(ctx context.Context, in *SearchImagesRequest, opts ...grpc.CallOption) (*SearchImagesResponse, error) {
+	out := new(SearchImagesResponse)
+	err := c.cc.Invoke(ctx, "/dataset.DatasetService/SearchImages", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *datasetServiceClient) DeleteImages(ctx context.Context, in *DeleteImagesRequest, opts ...grpc.CallOption) (*DeleteImagesResponse, error) {
+	out := new(DeleteImagesResponse)
+	err := c.cc.Invoke(ctx, "/dataset.DatasetService/DeleteImages", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *datasetServiceClient) ProbeImageEmbedding(ctx context.Context, in *ProbeImageEmbeddingRequest, opts ...grpc.CallOption) (*ProbeImageEmbeddingResponse, error) {
+	out := new(ProbeImageEmbeddingResponse)
+	err := c.cc.Invoke(ctx, "/dataset.DatasetService/ProbeImageEmbedding", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *datasetServiceClient) ProbeMultimodalRerank(ctx context.Context, in *ProbeMultimodalRerankRequest, opts ...grpc.CallOption) (*ProbeMultimodalRerankResponse, error) {
+	out := new(ProbeMultimodalRerankResponse)
+	err := c.cc.Invoke(ctx, "/dataset.DatasetService/ProbeMultimodalRerank", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *datasetServiceClient) ProbeTextRetrieval(ctx context.Context, in *ProbeTextRetrievalRequest, opts ...grpc.CallOption) (*ProbeTextRetrievalResponse, error) {
+	out := new(ProbeTextRetrievalResponse)
+	err := c.cc.Invoke(ctx, "/dataset.DatasetService/ProbeTextRetrieval", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // DatasetServiceServer is the server API for DatasetService service.
 // All implementations must embed UnimplementedDatasetServiceServer
 // for forward compatibility
@@ -91,6 +151,12 @@ type DatasetServiceServer interface {
 	WriteSegment(context.Context, *WriteSegmentRequest) (*WriteSegmentResponse, error)
 	DeleteSegmentNodes(context.Context, *DeleteSegmentNodesRequest) (*DeleteSegmentNodesResponse, error)
 	DeleteDatasetCollection(context.Context, *DeleteDatasetCollectionRequest) (*DeleteDatasetCollectionResponse, error)
+	IndexImage(context.Context, *IndexImageRequest) (*IndexImageResponse, error)
+	SearchImages(context.Context, *SearchImagesRequest) (*SearchImagesResponse, error)
+	DeleteImages(context.Context, *DeleteImagesRequest) (*DeleteImagesResponse, error)
+	ProbeImageEmbedding(context.Context, *ProbeImageEmbeddingRequest) (*ProbeImageEmbeddingResponse, error)
+	ProbeMultimodalRerank(context.Context, *ProbeMultimodalRerankRequest) (*ProbeMultimodalRerankResponse, error)
+	ProbeTextRetrieval(context.Context, *ProbeTextRetrievalRequest) (*ProbeTextRetrievalResponse, error)
 	mustEmbedUnimplementedDatasetServiceServer()
 }
 
@@ -112,6 +178,24 @@ func (UnimplementedDatasetServiceServer) DeleteSegmentNodes(context.Context, *De
 }
 func (UnimplementedDatasetServiceServer) DeleteDatasetCollection(context.Context, *DeleteDatasetCollectionRequest) (*DeleteDatasetCollectionResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method DeleteDatasetCollection not implemented")
+}
+func (UnimplementedDatasetServiceServer) IndexImage(context.Context, *IndexImageRequest) (*IndexImageResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method IndexImage not implemented")
+}
+func (UnimplementedDatasetServiceServer) SearchImages(context.Context, *SearchImagesRequest) (*SearchImagesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SearchImages not implemented")
+}
+func (UnimplementedDatasetServiceServer) DeleteImages(context.Context, *DeleteImagesRequest) (*DeleteImagesResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method DeleteImages not implemented")
+}
+func (UnimplementedDatasetServiceServer) ProbeImageEmbedding(context.Context, *ProbeImageEmbeddingRequest) (*ProbeImageEmbeddingResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ProbeImageEmbedding not implemented")
+}
+func (UnimplementedDatasetServiceServer) ProbeMultimodalRerank(context.Context, *ProbeMultimodalRerankRequest) (*ProbeMultimodalRerankResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ProbeMultimodalRerank not implemented")
+}
+func (UnimplementedDatasetServiceServer) ProbeTextRetrieval(context.Context, *ProbeTextRetrievalRequest) (*ProbeTextRetrievalResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method ProbeTextRetrieval not implemented")
 }
 func (UnimplementedDatasetServiceServer) mustEmbedUnimplementedDatasetServiceServer() {}
 
@@ -216,6 +300,114 @@ func _DatasetService_DeleteDatasetCollection_Handler(srv interface{}, ctx contex
 	return interceptor(ctx, in, info, handler)
 }
 
+func _DatasetService_IndexImage_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(IndexImageRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DatasetServiceServer).IndexImage(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/dataset.DatasetService/IndexImage",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DatasetServiceServer).IndexImage(ctx, req.(*IndexImageRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DatasetService_SearchImages_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SearchImagesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DatasetServiceServer).SearchImages(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/dataset.DatasetService/SearchImages",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DatasetServiceServer).SearchImages(ctx, req.(*SearchImagesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DatasetService_DeleteImages_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteImagesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DatasetServiceServer).DeleteImages(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/dataset.DatasetService/DeleteImages",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DatasetServiceServer).DeleteImages(ctx, req.(*DeleteImagesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DatasetService_ProbeImageEmbedding_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProbeImageEmbeddingRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DatasetServiceServer).ProbeImageEmbedding(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/dataset.DatasetService/ProbeImageEmbedding",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DatasetServiceServer).ProbeImageEmbedding(ctx, req.(*ProbeImageEmbeddingRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DatasetService_ProbeMultimodalRerank_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProbeMultimodalRerankRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DatasetServiceServer).ProbeMultimodalRerank(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/dataset.DatasetService/ProbeMultimodalRerank",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DatasetServiceServer).ProbeMultimodalRerank(ctx, req.(*ProbeMultimodalRerankRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _DatasetService_ProbeTextRetrieval_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ProbeTextRetrievalRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(DatasetServiceServer).ProbeTextRetrieval(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/dataset.DatasetService/ProbeTextRetrieval",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(DatasetServiceServer).ProbeTextRetrieval(ctx, req.(*ProbeTextRetrievalRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // DatasetService_ServiceDesc is the grpc.ServiceDesc for DatasetService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -242,6 +434,30 @@ var DatasetService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteDatasetCollection",
 			Handler:    _DatasetService_DeleteDatasetCollection_Handler,
+		},
+		{
+			MethodName: "IndexImage",
+			Handler:    _DatasetService_IndexImage_Handler,
+		},
+		{
+			MethodName: "SearchImages",
+			Handler:    _DatasetService_SearchImages_Handler,
+		},
+		{
+			MethodName: "DeleteImages",
+			Handler:    _DatasetService_DeleteImages_Handler,
+		},
+		{
+			MethodName: "ProbeImageEmbedding",
+			Handler:    _DatasetService_ProbeImageEmbedding_Handler,
+		},
+		{
+			MethodName: "ProbeMultimodalRerank",
+			Handler:    _DatasetService_ProbeMultimodalRerank_Handler,
+		},
+		{
+			MethodName: "ProbeTextRetrieval",
+			Handler:    _DatasetService_ProbeTextRetrieval_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

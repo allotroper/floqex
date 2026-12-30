@@ -8,6 +8,7 @@ import (
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/constant"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/file_read"
+	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/knowledge_base"
 	"github.com/allotroper/floqex/api/library/deepcore/workflow/nodes/start"
 	"gorm.io/gorm"
 )
@@ -23,6 +24,12 @@ func (readers fileReaders) add(source *base.AttachmentSource, reader *file_read.
 	field.AcceptsImages = field.AcceptsImages || reader.ReadsImages()
 	field.AcceptsFiles = field.AcceptsFiles || reader.ReadsFiles()
 	readers[*source] = field
+}
+
+func (readers fileReaders) addImage(source base.AttachmentSource) {
+	field := readers[source]
+	field.AcceptsImages = true
+	readers[source] = field
 }
 
 func (readers fileReaders) bound(id string, fields []FileField) []FileField {
@@ -51,6 +58,10 @@ func graphFileFields(g *workflow.Graph) []FileField {
 			}
 		case *file_read.Node:
 			readers.add(n.AttachmentSource, n)
+		case *knowledge_base.Node:
+			if source := n.ImageQuerySource; n.SearchesImages() && source != nil {
+				readers.addImage(*source)
+			}
 		}
 	}
 	return readers.bound(id, fields)
@@ -80,7 +91,7 @@ func selectFileInputs(fields []FileField, in attachments.Inputs) (map[string]fil
 		if name != "" {
 			f, ok := byName[name]
 			if !ok {
-				return nil, InputError(fmt.Sprintf("attachments[%d].field 未绑定文件读取节点", i))
+				return nil, InputError(fmt.Sprintf("attachments[%d].field 未绑定附件读取节点", i))
 			}
 			if f.Type == string(constant.ParameterTypeFile) && len(group.images)+len(group.files) > 0 {
 				return nil, InputError(fmt.Sprintf("单文件参数 %.80q 只能接收一个附件", name))

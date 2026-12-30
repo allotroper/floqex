@@ -167,6 +167,12 @@ func parseModel(protocol string, data json.RawMessage, previous *core_provider_m
 		if cfg.SupportsVision == nil && strings.TrimSpace(cfg.Type) == constant.LLM {
 			cfg.SupportsVision = &previous.SupportsVision
 		}
+		if fields["dimension"] == nil && previous.ModelType == constant.MultimodalEmbedding && strings.TrimSpace(cfg.Type) == previous.ModelType {
+			cfg.Dimension = embeddingDimension(previous.ConfigsData)
+		}
+	}
+	if fields["dimension"] != nil && cfg.Dimension == 0 {
+		return core_provider_model.CoreProviderModel{}, errors.New("向量维度必须为正整数")
 	}
 	if err := cfg.Validate(constant.MODEL); err != nil {
 		return core_provider_model.CoreProviderModel{}, err

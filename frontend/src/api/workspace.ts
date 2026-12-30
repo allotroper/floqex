@@ -1,5 +1,6 @@
 import type { ChatAttachment, AttachmentRef, FileLimits } from './chatAttachments'
 import { api, postStream, type ApiResponse } from './client'
+import type { ProviderModelType } from './provider'
 
 export type AgentMode = 'harness' | 'workflow'
 
@@ -88,6 +89,7 @@ export interface PlazaConversationDetailData {
 }
 
 export interface Dataset {
+  dataset_type?: 'document' | 'image'
   created_at?: string
   id: string
   name: string
@@ -260,8 +262,10 @@ export const workspaceApi = {
       skipErrorToast: options !== undefined,
     }),
 
-  getProviders: (workspaceId: string, params?: { model_type?: 'llm' | 'text-embedding' | 'reranker' }) =>
-    api.get<ApiResponse<Provider[]>>(`/v1/workspace/${workspaceId}/providers`, { params }),
+  getProviders: (workspaceId: string, options?: { model_type?: ProviderModelType; signal?: AbortSignal }) =>
+    api.get<ApiResponse<Provider[]>>(`/v1/workspace/${workspaceId}/providers`, {
+      params: { model_type: options?.model_type }, signal: options?.signal, skipErrorToast: !!options?.signal,
+    }),
 
   getInviteCode: (workspaceId: string) =>
     api.get<ApiResponse<WorkspaceInviteCode>>(`/v1/workspace/${workspaceId}/invite-code`),

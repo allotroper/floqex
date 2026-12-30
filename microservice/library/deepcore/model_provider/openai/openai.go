@@ -48,6 +48,10 @@ func embeddingClientConfig(p *Provider) (openai.ClientConfig, error) {
 }
 
 func (p *Provider) TextEmbedding(text string) ([]float32, error) {
+	return p.TextEmbeddingContext(context.Background(), text)
+}
+
+func (p *Provider) TextEmbeddingContext(ctx context.Context, text string) ([]float32, error) {
 	cfg, err := embeddingClientConfig(p)
 	if err != nil {
 		return nil, err
@@ -55,13 +59,16 @@ func (p *Provider) TextEmbedding(text string) ([]float32, error) {
 
 	client := openai.NewClientWithConfig(cfg)
 	resp, err := client.CreateEmbeddings(
-		context.Background(),
+		ctx,
 		openai.EmbeddingRequest{
 			Input: []string{text},
 			Model: openai.EmbeddingModel(p.Model),
 		},
 	)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, errors.New("embedding request failed")
 	}
 
